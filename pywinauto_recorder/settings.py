@@ -1,6 +1,7 @@
 """
 This module contains the settings that the user changes in the Settings window of Pywinauto Recorder: the output folder
-of the recorded scripts, and the options of the generated code. They are saved in the configuration file 'config.ini'.
+of the recorded scripts, the options of the generated code, and the keyboard shortcuts. They are saved in the
+configuration file 'config.ini'.
 
 The other lines of 'config.ini', like the window filtering read by core.read_config_file, are kept when the settings are
 saved.
@@ -10,8 +11,10 @@ import configparser
 import locale
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, normalize_shortcut
 
 __all__ = ['DEFAULT_OUTPUT_FOLDER', 'CONFIG_FILE', 'DEFAULT_CONFIG_TEXT', 'Settings', 'expand_folder',
            'is_default_folder', 'read_config_text', 'load_settings', 'save_settings']
@@ -33,6 +36,8 @@ _OUTPUT_SECTION = 'output'
 _OUTPUT_COMMENTS = ['# Folder of the recorded scripts (empty: the folder of this file)']
 _CODE_SECTION = 'generated_code'
 _CODE_COMMENTS = ['# Options of the code written in the recorded scripts (yes or no)']
+_SHORTCUTS_SECTION = 'keyboard_shortcuts'
+_SHORTCUTS_COMMENTS = ['# Keyboard shortcuts, like CTRL+ALT+R (empty: no keyboard shortcut)']
 
 _SECTION_PATTERN = re.compile(r'^\s*\[(?P<name>[^\]]*)\]')
 _OPTION_PATTERN = re.compile(r'^(?P<indent>\s*)(?P<key>[^=:\s][^=:]*?)\s*[=:]')
@@ -50,6 +55,12 @@ class Settings:
 
 	menu_click: bool = False
 	"""True to write the selection of a menu item in one menu_click instruction (Recorder.process_menu_click_mode)."""
+
+	keyboard_shortcuts: dict = field(default_factory=lambda: dict(DEFAULT_SHORTCUTS))
+	"""
+	The keyboard shortcuts of the actions, by action name (see keyboard_shortcuts.ACTIONS): texts like 'CTRL+ALT+R',
+	empty for no keyboard shortcut (Recorder.keyboard_shortcuts).
+	"""
 
 	@property
 	def output_folder_path(self):
@@ -134,6 +145,16 @@ def load_settings(config_file=CONFIG_FILE):
 			setattr(settings, name, config.getboolean(_CODE_SECTION, name, fallback=getattr(settings, name)))
 		except ValueError:
 			print("Error in '" + str(config_file) + "': '" + name + "' must be 'yes' or 'no'.")
+	for action in ACTIONS:
+		text = config.get(_SHORTCUTS_SECTION, action.name, fallback=None)
+		if text is None:
+			continue
+		try:
+			settings.keyboard_shortcuts[action.name] = normalize_shortcut(text)
+		except ValueError as error:
+			print(
+				"Error in '" + str(config_file) + "', keyboard shortcut '" + action.name + "': " + str(error) +
+				" The default keyboard shortcut " + action.default + " is used.")
 	return settings
 
 
@@ -144,6 +165,7 @@ def save_settings(settings, config_file=CONFIG_FILE):
 	:param settings: The settings
 	:param config_file: The configuration file
 	:raises OSError: if the file cannot be written
+	:raises ValueError: if a keyboard shortcut is unknown or not allowed
 	"""
 	config_file = Path(config_file)
 	try:
@@ -155,6 +177,9 @@ def save_settings(settings, config_file=CONFIG_FILE):
 	text = _set_options(text, _CODE_SECTION, {
 		'relative_coordinates': _yes_no(settings.relative_coordinates),
 		'menu_click': _yes_no(settings.menu_click)}, _CODE_COMMENTS)
+	text = _set_options(text, _SHORTCUTS_SECTION, {
+		action.name: normalize_shortcut(settings.keyboard_shortcuts.get(action.name, action.default))
+		for action in ACTIONS}, _SHORTCUTS_COMMENTS)
 	try:
 		data = text.encode(encoding)
 	except UnicodeEncodeError:

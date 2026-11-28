@@ -26,6 +26,7 @@ from .core import find_elements as not_ttl_cached_find_elements
 #from .core import find_elements
 from .player import playback
 from .settings import DEFAULT_OUTPUT_FOLDER
+from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, parse_shortcut
 from cachetools import func
 
 
@@ -217,24 +218,24 @@ def _write_in_file(events, relative_coordinate_mode=False, output_folder=None):
 	return record_file_name
 
 
-def _clean_events(events, remove_first_up=False):
+def _clean_events(events, released_modifiers=()):
 	""""
 	removes duplicate or useless events
-	removes all the last down events due or not to (CTRL+ALT+r) when ending record mode
-	:param remove_first_up: when True, removes the 2 first up events due to (CTRL+ALT+r) when starting record mode
+	removes all the last down events due or not to the keyboard shortcut (CTRL+ALT+R) that ends the record mode
 	:param events: the copy of recorded event list
+	:param released_modifiers: the modifier keys of the keyboard shortcut that started the record mode, like
+		{'ctrl', 'alt'} for CTRL+ALT+R: their first releases are removed
 	"""
-	if remove_first_up:
-		i = 0
-		i_up = 0
-		while i < len(events):
-			if isinstance(events[i], keyboard.KeyboardEvent) and events[i].event_type == 'up':
-				i_up = i_up + 1
-				events.pop(i)
-				if i_up == 2:
-					break
-			else:
-				i = i + 1
+	released_modifiers = set(released_modifiers)
+	i = 0
+	while released_modifiers and i < len(events):
+		event = events[i]
+		modifier = _modifier(event) if isinstance(event, keyboard.KeyboardEvent) and event.event_type == 'up' else None
+		if modifier in released_modifiers:
+			released_modifiers.discard(modifier)
+			events.pop(i)
+		else:
+			i = i + 1
 	i = 0
 	previous_event_type = None
 	while i < len(events):
@@ -256,8 +257,17 @@ def _clean_events(events, remove_first_up=False):
 		i = i - 1
 
 
-def _process_events(events, process_menu_click=True):
-	send_keys_writer = _SendKeysWriter()
+def _process_events(events, process_menu_click=True, shortcut_keys=None):
+	"""
+	It processes the recorded events: the keyboard events are written in strings of send_keys, and the mouse events in
+	clicks, drag and drops and turns of the mouse wheel.
+
+	:param events: the copy of recorded event list
+	:param process_menu_click: True to write the selection of a menu item in one menu_click instruction
+	:param shortcut_keys: the keys of the keyboard shortcuts of Pywinauto Recorder, which are not written (see
+		_shortcut_keys)
+	"""
+	send_keys_writer = _SendKeysWriter(shortcut_keys)
 	i = 0
 	while i < len(events):
 		if isinstance(events[i], keyboard.KeyboardEvent):
@@ -590,23 +600,80 @@ def _typed_key(event):
 	return ('{' + code + '}', False) if code else (None, False)
 
 
-HOTKEY_RECORD = "CTRL+ALT+R"
-"""Keyboard shortcut that starts or stops the recording (handled by Recorder.__key_on)."""
-HOTKEY_SMART_MODE = "CTRL+ALT+S"
-"""Keyboard shortcut that starts or stops the Smart mode (handled by Recorder.__key_on)."""
-HOTKEY_ELEMENT_INFO = "CTRL+SHIFT+D"
-"""Keyboard shortcut that starts or stops displaying element information (handled by Recorder.__key_on)."""
-HOTKEY_COPY_CODE = "CTRL+SHIFT+F"
-"""Keyboard shortcut that copies the Python code finding the element to the clipboard (handled by Recorder.__key_on)."""
+HOTKEY_RECORD = DEFAULT_SHORTCUTS['record']
+"""Default keyboard shortcut that starts or stops the recording (see Recorder.keyboard_shortcuts)."""
+HOTKEY_SMART_MODE = DEFAULT_SHORTCUTS['smart_mode']
+"""Default keyboard shortcut that starts or stops the Smart mode (see Recorder.keyboard_shortcuts)."""
+HOTKEY_ELEMENT_INFO = DEFAULT_SHORTCUTS['element_info']
+"""Default keyboard shortcut that starts or stops displaying element information (see Recorder.keyboard_shortcuts)."""
+HOTKEY_COPY_CODE = DEFAULT_SHORTCUTS['copy_code']
+"""
+Default keyboard shortcut that copies the Python code finding the element to the clipboard (see
+Recorder.keyboard_shortcuts).
+"""
 
 
-def _is_recorder_hotkey(character, modifiers):
-	"""Returns True if a character typed with modifier keys is a keyboard shortcut of the recorder, like CTRL+ALT+R."""
-	for hotkey in (HOTKEY_RECORD, HOTKEY_SMART_MODE, HOTKEY_ELEMENT_INFO, HOTKEY_COPY_CODE):
-		keys = hotkey.lower().split('+')
-		if character.lower() == keys[-1] and set(keys[:-1]) <= modifiers:
-			return True
-	return False
+_ShortcutKey = namedtuple('_ShortcutKey', ['scan_code', 'virtual_key', 'is_keypad', 'modifiers'])
+"""
+The key of a keyboard shortcut, as the 'keyboard' library gives it: its scan code in the keyboard layout of the
+recorder, its virtual-key code, True for a key of the numeric keypad, and the modifier keys, like {'ctrl', 'alt'}.
+"""
+
+_MODIFIER_VIRTUAL_KEYS = {
+	0x10: 'shift', 0xA0: 'shift', 0xA1: 'shift', 0x11: 'ctrl', 0xA2: 'ctrl', 0xA3: 'ctrl', 0x12: 'alt', 0xA4: 'alt',
+	0xA5: 'alt', 0x5B: 'windows', 0x5C: 'windows'}
+"""
+The modifier keys, by virtual-key code: the 'keyboard' library gives the opposite of the virtual-key code as the scan
+code of a key sent by an application without its scan code.
+"""
+
+
+def _shortcut_keys(keyboard_shortcuts):
+	"""
+	Returns the keys of the keyboard shortcuts.
+
+	:param keyboard_shortcuts: The texts of the keyboard shortcuts, like 'CTRL+ALT+R', by action name (see
+		keyboard_shortcuts.ACTIONS). A text that is empty or unknown is not a keyboard shortcut.
+	:return: The keys of the keyboard shortcuts (_ShortcutKey) by action name, in the order of
+		keyboard_shortcuts.ACTIONS
+	"""
+	keys = {}
+	for action in ACTIONS:
+		try:
+			shortcut = parse_shortcut(keyboard_shortcuts.get(action.name, ''))
+		except ValueError:
+			shortcut = None
+		if shortcut is not None:
+			keys[action.name] = _ShortcutKey(
+				win32api.MapVirtualKey(shortcut.virtual_key, 0), shortcut.virtual_key, shortcut.is_keypad,
+				frozenset(modifier.lower() for modifier in shortcut.modifiers))  # MapVirtualKey: MAPVK_VK_TO_VSC
+	return keys
+
+
+def _shortcut_action(event, shortcut_keys, modifiers):
+	"""
+	Returns the action of the keyboard shortcut of a keyboard event, or None.
+
+	The modifier keys must be the ones of the keyboard shortcut: CTRL+ALT+SHIFT+R is not CTRL+ALT+R, and ALT GR+R is
+	not CTRL+ALT+R.
+
+	:param event: A keyboard event
+	:param shortcut_keys: The keys of the keyboard shortcuts (see _shortcut_keys)
+	:param modifiers: The modifier keys that are pressed, like {'ctrl', 'alt'}
+	:return: The name of the action, or None
+	"""
+	for name, key in shortcut_keys.items():
+		if event.scan_code in (key.scan_code, -key.virtual_key) and bool(event.is_keypad) == key.is_keypad and \
+				set(modifiers) == key.modifiers:
+			return name
+	return None
+
+
+def _pressed_modifiers():
+	"""Returns the modifier keys that are pressed, like {'ctrl', 'alt'} (see _MODIFIER_SCAN_CODES)."""
+	pressed = keyboard._pressed_events
+	return {modifier for scan_code, modifier in _MODIFIER_SCAN_CODES.items() if scan_code in pressed} | {
+		modifier for virtual_key, modifier in _MODIFIER_VIRTUAL_KEYS.items() if -virtual_key in pressed}
 
 
 class _SendKeysWriter:
@@ -625,7 +692,9 @@ class _SendKeysWriter:
 	no character were written with names that send_keys does not know, like {f4}.
 	"""
 
-	def __init__(self):
+	def __init__(self, shortcut_keys=None):
+		self.shortcut_keys = shortcut_keys or {}
+		"""The keys of the keyboard shortcuts of Pywinauto Recorder, which are not written (see _shortcut_keys)."""
 		self.held = set()
 		"""The modifier keys that are pressed: 'ctrl', 'alt', 'shift', 'windows' or 'alt gr'."""
 		self.combined = set()
@@ -700,7 +769,7 @@ class _SendKeysWriter:
 		"""Processes the press of a key that is not a modifier key."""
 		self.combined.update(self.held)
 		key, is_character = _typed_key(event)
-		if key is None or (is_character and _is_recorder_hotkey(key, self.held)):
+		if key is None or _shortcut_action(event, self.shortcut_keys, self.held):
 			return
 		modifiers = [modifier for modifier in ('ctrl', 'alt', 'windows') if modifier in self.held]
 		if 'shift' in self.held and (modifiers or not is_character or key == ' '):
@@ -819,6 +888,11 @@ class Recorder(Thread):
 		self.common_path_info_tip = ""
 		self.last_element_event = None
 		self.started_recording_with_keyboard = False
+		self._recording_shortcut_modifiers = frozenset()
+		"""The modifier keys of the keyboard shortcut that started the recording, like {'ctrl', 'alt'}."""
+		self._keyboard_shortcuts = {}
+		self._shortcut_keys = {}
+		self.keyboard_shortcuts = DEFAULT_SHORTCUTS
 		self._window_handle = None
 		self.element_info_tooltip = ElementInfoTooltip()
 		self.start()
@@ -903,6 +977,8 @@ class Recorder(Thread):
 	def __start_stop_recording_by_key(self):
 		if self.mode != "Record":
 			self.started_recording_with_keyboard = True
+			record_key = self._shortcut_keys.get('record')
+			self._recording_shortcut_modifiers = record_key.modifiers if record_key else frozenset()
 			self.start_recording()
 		else:
 			self.stop_recording()
@@ -935,25 +1011,22 @@ class Recorder(Thread):
 				self.event_list.append(FindEvent(path=l_e_e.path, dx=dx, dy=dy, time=time.time()))
 				
 	def __key_on(self, e):
-		key_to_scan_codes = keyboard.key_to_scan_codes
-		if (
-				(e.name, e.event_type) == ('r', 'up') and
-				set([key_to_scan_codes("alt")[0], key_to_scan_codes("ctrl")[0]]).issubset(keyboard._pressed_events)):
+		foreground_window = win32gui.GetForegroundWindow()
+		if _is_window_of_this_process(foreground_window) and win32gui.IsWindowVisible(foreground_window):
+			# The keyboard shortcuts typed in the Settings window are not the ones of Pywinauto Recorder, and the keys
+			# typed in a window of Pywinauto Recorder are not recorded. The hidden window of the tray icon stays in the
+			# foreground after its menu: the keyboard shortcuts are not ignored then.
+			return
+		action = _shortcut_action(e, self._shortcut_keys, _pressed_modifiers()) if e.event_type == 'up' else None
+		if action == 'record':
 			self.__start_stop_recording_by_key()
-		elif (
-				(e.name, e.event_type) == ('s', 'up') and
-				set([key_to_scan_codes("alt")[0], key_to_scan_codes("ctrl")[0]]).issubset(keyboard._pressed_events)):
+		elif action == 'smart_mode':
 			self.smart_mode = not self.smart_mode
-		elif (
-				(e.name, e.event_type) == ('F', 'up') and
-				set([key_to_scan_codes("shift")[0], key_to_scan_codes("ctrl")[0]]).issubset(keyboard._pressed_events)):
+		elif action == 'copy_code':
 			self.__display_found_element_by_key()
-		elif (
-				(e.name, e.event_type) == ('D', 'up') and
-				set([key_to_scan_codes("shift")[0], key_to_scan_codes("ctrl")[0]]).issubset(keyboard._pressed_events)):
+		elif action == 'element_info':
 			self.__start_stop_displaying_info_by_key()
-		elif self.mode == "Record" and not _is_window_of_this_process(win32gui.GetForegroundWindow()):
-			# The keys typed in a window of Pywinauto Recorder, like its Settings window, are not recorded
+		elif self.mode == "Record" and not _is_window_of_this_process(foreground_window):
 			self.event_list.append(e)
 
 
@@ -1184,6 +1257,27 @@ class Recorder(Thread):
 		print("Run end")
 
 	@property
+	def keyboard_shortcuts(self):
+		"""
+		The keyboard shortcuts of the actions, by action name (see keyboard_shortcuts.ACTIONS): texts like 'CTRL+ALT+R',
+		empty for no keyboard shortcut. They are changed in the Settings window.
+
+		:return: A copy of the keyboard shortcuts
+		"""
+		return dict(self._keyboard_shortcuts)
+
+	@keyboard_shortcuts.setter
+	def keyboard_shortcuts(self, value):
+		"""
+		It sets the keyboard shortcuts.
+
+		:param value: The keyboard shortcuts, by action name. A missing action has its default keyboard shortcut.
+		"""
+		keyboard_shortcuts = dict(DEFAULT_SHORTCUTS, **value)
+		self._shortcut_keys = _shortcut_keys(keyboard_shortcuts)
+		self._keyboard_shortcuts = keyboard_shortcuts
+
+	@property
 	def process_menu_click_mode(self):
 		"""
 		If True, the process menu events are recorded else they are ignored.
@@ -1280,11 +1374,11 @@ class Recorder(Thread):
 			self.mode = "Stop"
 			time.sleep(0.6)  # wait the recorder to be fully ready
 			if self.started_recording_with_keyboard:
-				_clean_events(events, remove_first_up=True)
+				_clean_events(events, released_modifiers=self._recording_shortcut_modifiers)
 			else:
 				_clean_events(events)
 			self.started_recording_with_keyboard = False
-			_process_events(events, process_menu_click=self.process_menu_click_mode)
+			_process_events(events, process_menu_click=self.process_menu_click_mode, shortcut_keys=self._shortcut_keys)
 			_clean_events(events)
 			return _write_in_file(
 				events, relative_coordinate_mode=self.relative_coordinate_mode, output_folder=self.output_folder)
