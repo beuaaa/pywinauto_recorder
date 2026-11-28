@@ -139,9 +139,9 @@ The position in the element
 :func:`~pywinauto_recorder.player.move`, :func:`~pywinauto_recorder.player.click` and the other functions that move the
 mouse. ``dx`` and ``dy`` are percentages of the half width and of the half height of the element, from its center:
 ``%(0,0)`` is the center, ``%(-100,-100)`` the top left corner, and ``%(100,0)`` the middle of the right side. The
-recorder writes them when the option "% relative coordinates" of its menu is checked, to click where the user clicked:
-``click("Address and search bar||Edit%(-87.50,-20.00)")``. :func:`~pywinauto_recorder.player.find` ignores them. In an
-absolute path, ``%(dx,dy)`` is before ``~Absolute_UIPath``.
+recorder writes them when the option "Position of the click in the element, in %" of its Settings window is checked, to
+click where the user clicked: ``click("Address and search bar||Edit%(-87.50,-20.00)")``.
+:func:`~pywinauto_recorder.player.find` ignores them. In an absolute path, ``%(dx,dy)`` is before ``~Absolute_UIPath``.
 
 Other ways to identify an element
 ---------------------------------

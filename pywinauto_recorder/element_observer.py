@@ -4,6 +4,7 @@ The tooltip that displays information about the element under the mouse cursor.
 The tooltip runs in its own process, so that the slow requests of UI Automation do not slow down the recorder.
 """
 
+import os
 import overlay_arrows_and_more as oaam
 from pywinauto_recorder.core import path_separator, get_wrapper_path, get_entry
 from pywinauto import Desktop
@@ -149,7 +150,7 @@ def _add_text(info_overlay, left, top, height, text, text_color, brush_color):
 		geometry=oaam.Shape.rectangle, thickness=0)
 
 
-def _display_info_tooltip(desktop, info_overlay, screen_width):
+def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id=None):
 	"""
 	Displays the tooltip of the element under the mouse cursor, unless it is the element already displayed.
 
@@ -160,12 +161,20 @@ def _display_info_tooltip(desktop, info_overlay, screen_width):
 	:param desktop: The pywinauto Desktop
 	:param info_overlay: The overlay where the tooltip is drawn
 	:param screen_width: The width of the screen: the tooltip is on the side of the screen that is opposite to the mouse
+	:param recorder_process_id: The process id of Pywinauto Recorder: its windows, like its Settings window, are not
+		described
 	"""
 	global wrapper_old_info_tip
 	global common_path_info_tip
 	x, y = GetCursorPos()
 	wrapper = desktop.from_point(x, y)
 	if wrapper is None:
+		return
+	if recorder_process_id is not None and wrapper.element_info.process_id == recorder_process_id:
+		if wrapper_old_info_tip is not None:  # the tooltip of the previous element is erased
+			wrapper_old_info_tip = None
+			info_overlay.clear_all()
+			info_overlay.refresh()
 		return
 	common_path_info_tip = ''
 	if wrapper == wrapper_old_info_tip:
@@ -210,12 +219,13 @@ TOOLTIP_STOP_TIMEOUT = 5
 """Maximum duration, in seconds, of the wait for the end of the process of the tooltip when it is deleted."""
 
 
-def task(info_mode_event, info_mode_quit_event):
+def task(info_mode_event, info_mode_quit_event, recorder_process_id=None):
 	"""
 	The loop of the process of the tooltip: it displays the tooltip while info_mode_event is set.
 
 	:param info_mode_event: The event set to display the tooltip
 	:param info_mode_quit_event: The event set to end the loop
+	:param recorder_process_id: The process id of Pywinauto Recorder: its windows are not described
 	"""
 	global wrapper_old_info_tip
 	global common_path_info_tip
@@ -225,7 +235,7 @@ def task(info_mode_event, info_mode_quit_event):
 	while not info_mode_quit_event.is_set():
 		try:
 			if info_mode_event.is_set():
-				_display_info_tooltip(desktop, info_overlay, screen_width)
+				_display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id)
 			else:
 				info_overlay.clear_all()
 				info_overlay.refresh()
@@ -254,7 +264,8 @@ class ElementInfoTooltip:
 		self.info_mode = Event()
 		self.info_mode.clear()
 		# daemon process: it is terminated when the application exits, even if the tooltip was not deleted
-		self.process = Process(target=task, args=(self.info_mode, self.info_mode_quit), daemon=True)
+		# It is given the process id of Pywinauto Recorder: the tooltip does not describe the windows of Pywinauto Recorder
+		self.process = Process(target=task, args=(self.info_mode, self.info_mode_quit, os.getpid()), daemon=True)
 		self.process.start()
 
 	def show(self):

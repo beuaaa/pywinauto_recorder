@@ -25,6 +25,8 @@ import threading
 import webbrowser
 from .recorder import Recorder, RecorderMode, IconSet, _overlay_add_mode_icon, _overlay_add_progress_icon
 from .recorder import HOTKEY_RECORD, HOTKEY_SMART_MODE, HOTKEY_ELEMENT_INFO, HOTKEY_COPY_CODE
+from .settings import DEFAULT_OUTPUT_FOLDER, load_settings, save_settings
+from .settings_window import open_settings_window, close_settings_window, open_folder
 from win32api import GetSystemMetrics, GetCursorPos
 import time
 
@@ -38,8 +40,6 @@ EXIT_FILE_NOT_FOUND = 2
 
 ICONS_FOLDER = Path(__file__).parent.absolute() / "Icons"
 """Folder of the icons of the package."""
-OUTPUT_FOLDER = Path.home() / "Pywinauto recorder"
-"""Folder where the recorder writes the recorded scripts."""
 WEB_SITE = "https://pywinauto-recorder.readthedocs.io"
 """Web site of Pywinauto Recorder, opened by the 'Web site' entry of the tray menu."""
 
@@ -491,11 +491,55 @@ def show_about(recorder):
 	display_splash_screen()
 
 
-def open_output_folder():
-	"""It opens the folder of the recorded scripts in the Windows Explorer, after creating it if needed."""
-	OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
-	# Bandit B606 (process started without a shell): startfile is how Windows opens a folder in the Explorer
-	os.startfile(str(OUTPUT_FOLDER))  # nosec B606
+def open_output_folder(recorder):
+	"""
+	It opens the folder of the recorded scripts in the Windows Explorer, after creating it if needed.
+
+	:param recorder: The Recorder: its output folder is the one of the settings
+	"""
+	folder = recorder.output_folder or DEFAULT_OUTPUT_FOLDER
+	try:
+		open_folder(folder)
+	except OSError as error:
+		print("Cannot open the output folder '" + str(folder) + "': " + str(error))
+
+
+def apply_settings(recorder, settings):
+	"""
+	It applies the settings of the Settings window to the recorder.
+
+	:param recorder: The Recorder
+	:param settings: The settings (see pywinauto_recorder.settings)
+	"""
+	recorder.output_folder = settings.output_folder_path
+	recorder.relative_coordinate_mode = settings.relative_coordinates
+	recorder.process_menu_click_mode = settings.menu_click
+
+
+def open_settings(recorder, icons_folder=ICONS_FOLDER):
+	"""
+	It opens the Settings window ("Settings..." in the tray menu). When its OK button is pressed, the new settings are
+	saved in config.ini and applied to the recorder.
+
+	:param recorder: The Recorder
+	:param icons_folder: The folder of the icons
+	:return: The SettingsWindow
+	"""
+	def save_and_apply(settings):
+		save_settings(settings)
+		apply_settings(recorder, settings)
+
+	return open_settings_window(load_settings(), on_ok=save_and_apply, icons_folder=icons_folder)
+
+
+def quit_recorder(recorder):
+	"""
+	It closes the Settings window if it is displayed, and stops the recorder ("Quit" in the tray menu).
+
+	:param recorder: The Recorder
+	"""
+	close_settings_window()
+	recorder.quit()
 
 
 def open_web_site():
@@ -542,16 +586,8 @@ def build_menu(recorder, clipboard_replay, icons):
 			lambda: icons.stop if recorder.smart_mode else icons.light_on,
 			action=lambda tray: setattr(recorder, "smart_mode", not recorder.smart_mode), enabled=no_replay),
 		MENU_SEPARATOR,
-		MenuItem("Open output folder", icons.folder, action=lambda tray: open_output_folder()),
-		MenuItem("Process events", icons.settings, submenu=[
-			MenuItem(
-				"% relative coordinates", lambda: icons.check if recorder.relative_coordinate_mode else icons.cross,
-				action=lambda tray: setattr(recorder, "relative_coordinate_mode", not recorder.relative_coordinate_mode)),
-			MenuItem(
-				"menu_click", lambda: icons.check if recorder.process_menu_click_mode else icons.cross,
-				action=lambda tray: setattr(recorder, "process_menu_click_mode", not recorder.process_menu_click_mode)),
-			MenuItem("set_text (not implemented yet)", icons.cross, enabled=False),
-			MenuItem("set_combobox (not implemented yet)", icons.cross, enabled=False)]),
+		MenuItem("Open output folder", icons.folder, action=lambda tray: open_output_folder(recorder)),
+		MenuItem("Settings...", icons.settings, action=lambda tray: open_settings(recorder)),
 		MENU_SEPARATOR,
 		MenuItem("Help", icons.help, submenu=[
 			MenuItem("About", icons.comments, action=lambda tray: show_about(recorder), enabled=no_replay),
@@ -835,6 +871,7 @@ def run_interactive(args):
 	:return: EXIT_OK
 	"""
 	recorder = Recorder()
+	apply_settings(recorder, load_settings())
 	if not args.no_splash_screen:
 		display_splash_screen()
 	icons = TrayIcons()
@@ -846,7 +883,7 @@ def run_interactive(args):
 
 	tray = SysTrayIcon(
 		icons.pywinauto_recorder, "Pywinauto recorder", build_menu(recorder, clipboard_replay, icons),
-		on_quit=lambda tray: recorder.quit(), default_action=double_click)
+		on_quit=lambda tray: quit_recorder(recorder), default_action=double_click)
 	recorder.is_on_tray_icon = tray.contains  # the clicks on the tray icon start or stop the recording: not recorded
 	tray.run()
 	return EXIT_OK

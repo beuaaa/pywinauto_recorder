@@ -21,11 +21,13 @@ from collections import namedtuple
 from enum import Enum
 import pyperclip
 import codecs
+from pathlib import Path
 from .core import path_separator, type_separator, Strategy, is_int, \
 	get_wrapper_path, get_entry_list, get_entry, get_sorted_rectangles, \
 	read_config_file, SPECIAL_CHARACTERS, ABSOLUTE_PATH_SUFFIX, COMError
 from .core import find_elements as not_ttl_cached_find_elements
 from .player import playback
+from .settings import DEFAULT_OUTPUT_FOLDER
 from cachetools import func
 
 
@@ -118,24 +120,46 @@ _SCRIPT_EVENT_TYPES = (SendKeysEvent, MouseWheelEvent) + _USER_EVENT_TYPES
 """The events written in the scripts."""
 
 
-def _write_in_file(events, relative_coordinate_mode=False):
+def _write_script(script, output_folder=None):
 	"""
-	Writes the script that replays the events in a new file of the folder "Pywinauto recorder" of the home folder.
+	It writes a recorded script in a new file "recorded <date>.py".
+
+	:param script: The Python code of the script
+	:param output_folder: The folder of the file, or None for DEFAULT_OUTPUT_FOLDER. If this folder cannot be created or
+		written, on a disconnected drive for example, the file is written in DEFAULT_OUTPUT_FOLDER.
+	:return: The path of the file
+	"""
+	file_name = 'recorded ' + time.asctime().replace(':', '_') + '.py'
+	folders = [Path(output_folder), DEFAULT_OUTPUT_FOLDER] if output_folder else [DEFAULT_OUTPUT_FOLDER]
+	for folder in folders:
+		record_file_name = folder / file_name
+		try:
+			folder.mkdir(parents=True, exist_ok=True)
+			with codecs.open(str(record_file_name), "w", encoding=sys.getdefaultencoding()) as f:
+				f.write(script)
+		except OSError as error:
+			if folder is folders[-1]:
+				raise
+			print("Cannot write in the output folder '" + str(folder) + "' (" + str(error) + "): the script is "
+			      "written in '" + str(DEFAULT_OUTPUT_FOLDER) + "'.")
+			continue
+		print('Recording in file: ' + str(record_file_name.absolute()))
+		return record_file_name
+
+
+def _write_in_file(events, relative_coordinate_mode=False, output_folder=None):
+	"""
+	Writes the script that replays the events in a new file of the output folder.
 
 	The script is also copied to the clipboard.
 
 	:param events: The processed events of the recording
 	:param relative_coordinate_mode: True if the relative coordinates of the clicks are written
+	:param output_folder: The folder of the file, or None for the default folder (see _write_script)
 	:return: The path of the file
 	"""
-	from pathlib import Path
-	home_dir = Path.home() / 'Pywinauto recorder'
-	home_dir.mkdir(parents=True, exist_ok=True)
-	record_file_name = home_dir / Path('recorded ' + time.asctime().replace(':', '_') + '.py')
-	print('Recording in file: ' + str(record_file_name.absolute()))
 	script = _get_script(events, relative_coordinate_mode)
-	with codecs.open(record_file_name, "w", encoding=sys.getdefaultencoding()) as f:
-		f.write(script)
+	record_file_name = _write_script(script, output_folder)
 	pyperclip.copy(script)
 	return record_file_name
 
@@ -1203,16 +1227,26 @@ def _no_tray_icon(x, y):
 	return False
 
 
-_MENU_WINDOW_CLASS = "#32768"
-"""The class of the windows of the menus, like the menu of the tray icon of Pywinauto Recorder."""
+def _is_window_of_this_process(window_handle):
+	"""
+	Returns True if a window belongs to Pywinauto Recorder, like its Settings window or the menu of its tray icon: the
+	actions in these windows are not recorded.
 
-
-def _is_menu_of_this_process(x, y):
-	"""Returns True if the window at a position of the screen is a menu of this process, like the menu of the tray icon."""
+	:param window_handle: The handle of a window, or of one of its controls
+	:return: True if the window belongs to this process
+	"""
+	if not window_handle:
+		return False
 	try:
-		window = win32gui.WindowFromPoint((x, y))
-		return win32gui.GetClassName(window) == _MENU_WINDOW_CLASS and \
-			win32process.GetWindowThreadProcessId(window)[1] == os.getpid()
+		return win32process.GetWindowThreadProcessId(window_handle)[1] == os.getpid()
+	except Exception:  # pywintypes.error, for a window that does not exist any more for example
+		return False
+
+
+def _is_window_of_this_process_at(x, y):
+	"""Returns True if the window at a position of the screen belongs to Pywinauto Recorder (see _is_window_of_this_process)."""
+	try:
+		return _is_window_of_this_process(win32gui.WindowFromPoint((x, y)))
 	except Exception:  # pywintypes.error, for example if there is no window at the position
 		return False
 
@@ -1343,6 +1377,8 @@ class Recorder(Thread):
 		self._process_menu_click_mode = False
 		self._smart_mode = False
 		self._relative_coordinate_mode = False
+		self.output_folder = None
+		"""The folder of the recorded scripts, or None for settings.DEFAULT_OUTPUT_FOLDER (see the Settings window)."""
 		self.wrapper_old_info_tip = None
 		self.common_path_info_tip = ""
 		self.last_element_event = None
@@ -1454,11 +1490,15 @@ class Recorder(Thread):
 
 	def __is_ignored(self, mouse_event):
 		"""
-		Returns True if a mouse event must not be recorded: a press on Pywinauto Recorder, or the release of this press.
+		Returns True if a mouse event must not be recorded: a press on Pywinauto Recorder, or the release of this press, or
+		a turn of the mouse wheel on Pywinauto Recorder.
 
 		The presses on its tray icon (see is_on_tray_icon) and on the windows of its menus start or stop the recording:
-		before, they were recorded, and the replay failed on them.
+		before, they were recorded, and the replay failed on them. The actions in its Settings window are not recorded
+		either.
 		"""
+		if isinstance(mouse_event, mouse.WheelEvent):
+			return _is_window_of_this_process_at(*(self._mouse_position or win32api.GetCursorPos()))
 		if not isinstance(mouse_event, mouse.ButtonEvent):
 			return False
 		if mouse_event.event_type == 'up':
@@ -1466,7 +1506,7 @@ class Recorder(Thread):
 			self._ignored_buttons.discard(mouse_event.button)
 			return ignored
 		x, y = self._mouse_position or win32api.GetCursorPos()
-		if self.is_on_tray_icon(x, y) or _is_menu_of_this_process(x, y):
+		if self.is_on_tray_icon(x, y) or _is_window_of_this_process_at(x, y):
 			self._ignored_buttons.add(mouse_event.button)
 			return True
 		self._ignored_buttons.discard(mouse_event.button)
@@ -1513,7 +1553,8 @@ class Recorder(Thread):
 			self.__display_found_element_by_key()
 		elif _is_hotkey_released(e, 'D', ("shift", "ctrl")):
 			self.__start_stop_displaying_info_by_key()
-		elif self.mode == RecorderMode.RECORD:
+		elif self.mode == RecorderMode.RECORD and not _is_window_of_this_process(win32gui.GetForegroundWindow()):
+			# The keys typed in a window of Pywinauto Recorder, like its Settings window, are not recorded
 			self.event_list.append(e)
 
 	def run(self):
@@ -1607,6 +1648,11 @@ class Recorder(Thread):
 		# The elements are searched in the window under the mouse cursor. Before, this window was set with
 		# set_native_window_handle, which also restricted the searches of a replay to this window.
 		self._window_handle = _top_level_window(wrapper).handle
+		if _is_window_of_this_process(self._window_handle):
+			# A window of Pywinauto Recorder, like its Settings window: its elements are neither colored nor recorded
+			self.main_overlay.refresh()
+			time.sleep(0.1)  # same pace as a loop
+			return
 		wrapper_path = get_wrapper_path(wrapper)
 		if not wrapper_path:
 			time.sleep(0.01)
@@ -1836,7 +1882,8 @@ class Recorder(Thread):
 			self.started_recording_with_keyboard = False
 			_process_events(events, process_menu_click=self.process_menu_click_mode)
 			_clean_events(events)
-			return _write_in_file(events, relative_coordinate_mode=self.relative_coordinate_mode)
+			return _write_in_file(
+				events, relative_coordinate_mode=self.relative_coordinate_mode, output_folder=self.output_folder)
 		self.main_overlay.clear_all()
 		_overlay_add_mode_icon(self.main_overlay, IconSet.hicon_stop, 10, 10)
 		self.main_overlay.refresh()

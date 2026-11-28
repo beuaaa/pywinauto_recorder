@@ -32,7 +32,8 @@ Usage
 - If the element below the mouse cursor can be uniquely identified, it will turn green or orange.
 - You can then click or perform another action on the user interface and it will be recorded in the generated Python script.
 - Repeat this process performing a few actions on the user interface and when you're done press CTRL+ALT+r to end recording.
-- The generated Python script is saved in the "Pywinauto recorder" folder in your home folder and copied in the clipboard.
+- The generated Python script is saved in the output folder, by default the "Pywinauto recorder" folder in your home
+  folder (see Settings_), and copied in the clipboard.
 - Click on "Quit" in the tray menu.
 - To replay a Python script, you can drag and drop it to "pywinauto_recorder.exe_"
 
@@ -45,6 +46,30 @@ Usage
 .. warning::  Pywinauto_recorder_exe does not work on all PCs. If it doesn't work use the Python version. Help me to find a solution by filling this form_.
 
 .. _form: https://docs.google.com/forms/d/e/1FAIpQLSdvxXJCYfoFUaTVHCDzGxkMbc_8qq68pTb_7hPbaPUDyYlOeQ/viewform
+
+
+Settings
+--------
+Click on "Settings..." in the tray menu to open the Settings window. Press OK to save and apply the settings.
+
+- **Output folder**: each recording is saved in a new file "recorded <date>.py" of this folder. "Browse..." chooses
+  another folder, "Open" opens it in the Explorer, and "Default" gives back the default folder, "Pywinauto recorder" in
+  your home folder. If the output folder cannot be written, on a disconnected drive for example, the script is saved in
+  the default folder.
+- **Generated code**: how your actions are written in the recorded script. Under each option, the window displays the
+  code that the option writes.
+
+  - "Position of the click in the element, in %" writes where you clicked in the element, otherwise the clicks are at the
+    center of the elements: ``click("...||Button%(25.00,-50.00)")`` (see :doc:`element_paths`). The code copied with
+    CTRL+SHIFT+f has this position too.
+  - "Menu selection in one instruction" writes the clicks on the items of a menu in one
+    :func:`~pywinauto_recorder.player.menu_click`: ``menu_click("File->Save As...")``.
+  - "Text typed in an edit box in one instruction" (:func:`~pywinauto_recorder.player.set_text`) and "Combo box
+    selection in one instruction" (:func:`~pywinauto_recorder.player.set_combobox`) are not implemented yet.
+
+The settings are saved in the file "config.ini" of the "Pywinauto recorder" folder in your home folder, in the sections
+``[output]`` and ``[generated_code]``. This file also has the window filtering, in the section ``[window_filtering]``.
+The actions done in the Settings window are not recorded.
 
 
 Icons
