@@ -508,13 +508,12 @@ def display_splash_screen(keyboard_shortcuts=None):
 			)
 			i = i + 1
 		for line, left_text, right_text in columns:
-			for text, x, alignment in (
-					(left_text, splash_left + 120, 'LEFT'), (right_text, splash_left + 220, 'RIGHT')):
-				text_format = 'win32con.DT_' + alignment + ' | win32con.DT_SINGLELINE | win32con.DT_VCENTER'
+			for text, alignment in ((left_text, 'LEFT'), (right_text, 'RIGHT')):
+				# A text without shape: the rectangle of a shape would erase the text of the other column
 				splash_foreground.add(
-					x=x, y=splash_top + line * line_height, width=splash_width - 340, height=line_height, text=text,
-					font_size=20, text_color=(254, 255, 255), color=(255, 255, 255), geometry=oaam.Shape.rectangle,
-					thickness=0, text_format=text_format)
+					x=splash_left + 120, y=splash_top + line * line_height, width=splash_width - 240,
+					height=line_height, text=text, font_size=20, text_color=(254, 255, 255),
+					text_format='win32con.DT_' + alignment + ' | win32con.DT_SINGLELINE | win32con.DT_VCENTER')
 		if n % 6 in [0, 1, 2]:
 			_overlay_add_mode_icon(splash_foreground, IconSet.hicon_record, splash_left + 50, splash_top + line_height * 8.7)
 		else:
