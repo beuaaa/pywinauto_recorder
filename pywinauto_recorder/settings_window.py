@@ -3,6 +3,7 @@ This module contains the Settings window of Pywinauto Recorder, opened with "Set
 
 It is a native dialog box of Windows. Its check boxes are drawn with the icon check.ico, in a box larger than the box of
 the standard check boxes, but they are standard check boxes for the keyboard, the accessibility tools and Pywinauto.
+Its errors are displayed with the icon error.ico, in a task dialog of Windows.
 """
 
 import ctypes
@@ -19,7 +20,9 @@ import win32gui
 
 from .settings import DEFAULT_OUTPUT_FOLDER, Settings, expand_folder
 
-__all__ = ['TITLE', 'SettingsWindow', 'open_settings_window', 'close_settings_window', 'open_folder', 'choose_folder']
+__all__ = [
+	'TITLE', 'SettingsWindow', 'open_settings_window', 'close_settings_window', 'open_folder', 'choose_folder',
+	'show_error']
 
 TITLE = 'Pywinauto Recorder settings'
 """The title of the Settings window."""
@@ -73,8 +76,10 @@ _BUTTON_ICONS = (
 """The small icons of the buttons. The default folder is in the home folder of the user."""
 _CHECK_ICON = 'check.ico'
 """The icon drawn in the box of a checked check box."""
-_ICON_NAMES = (_WINDOW_ICON, _CHECK_ICON) + tuple(name for _, name in _SECTION_ICONS + _BUTTON_ICONS)
-"""The icons of the window: they must be in the folder of the icons."""
+_ERROR_ICON = 'error.ico'
+"""The icon of the error messages."""
+_ICON_NAMES = (_WINDOW_ICON, _CHECK_ICON, _ERROR_ICON) + tuple(name for _, name in _SECTION_ICONS + _BUTTON_ICONS)
+"""The icons of the window and of its error messages: they must be in the folder of the icons."""
 
 _CHECK_BOX_SIZE = 24
 """The size of the boxes of the check boxes, in pixels at 100 % (the box of a standard check box is 13 pixels)."""
@@ -122,6 +127,12 @@ _HCF_HIGHCONTRASTON = 0x0001
 _SWP_NOZORDER = 0x0004
 _SWP_NOACTIVATE = 0x0010
 _FW_SEMIBOLD = 600
+_TDF_USE_HICON_MAIN = 0x0002
+_TDF_ALLOW_DIALOG_CANCELLATION = 0x0008
+_TDF_POSITION_RELATIVE_TO_WINDOW = 0x1000
+_TDCBF_OK_BUTTON = 0x0001
+_TD_ERROR_ICON = 0xFFFE  # MAKEINTRESOURCE(-2): the error icon of Windows
+_S_OK = 0
 
 
 class _RECT(ctypes.Structure):
@@ -153,6 +164,21 @@ class _LOGFONTW(ctypes.Structure):
 
 class _HIGHCONTRASTW(ctypes.Structure):
 	_fields_ = [('cbSize', wintypes.UINT), ('dwFlags', wintypes.DWORD), ('lpszDefaultScheme', wintypes.LPWSTR)]
+
+
+class _TASKDIALOGCONFIG(ctypes.Structure):
+	_layout_ = 'ms'  # the layout of Windows, also on the other systems (Python 3.14 or later)
+	_pack_ = 1  # like in CommCtrl.h
+	_fields_ = [
+		('cbSize', wintypes.UINT), ('hwndParent', wintypes.HWND), ('hInstance', wintypes.HINSTANCE),
+		('dwFlags', ctypes.c_int), ('dwCommonButtons', ctypes.c_int), ('pszWindowTitle', wintypes.LPCWSTR),
+		('hMainIcon', ctypes.c_void_p), ('pszMainInstruction', wintypes.LPCWSTR), ('pszContent', wintypes.LPCWSTR),
+		('cButtons', wintypes.UINT), ('pButtons', ctypes.c_void_p), ('nDefaultButton', ctypes.c_int),
+		('cRadioButtons', wintypes.UINT), ('pRadioButtons', ctypes.c_void_p), ('nDefaultRadioButton', ctypes.c_int),
+		('pszVerificationText', wintypes.LPCWSTR), ('pszExpandedInformation', wintypes.LPCWSTR),
+		('pszExpandedControlText', wintypes.LPCWSTR), ('pszCollapsedControlText', wintypes.LPCWSTR),
+		('hFooterIcon', ctypes.c_void_p), ('pszFooter', wintypes.LPCWSTR), ('pfCallback', ctypes.c_void_p),
+		('lpCallbackData', ctypes.c_ssize_t), ('cxWidth', wintypes.UINT)]
 
 
 def _functions():
@@ -223,6 +249,11 @@ def _functions():
 	                                         ctypes.c_ssize_t)
 	if hasattr(user32, 'GetDpiForWindow'):  # Windows 10 1607 or later
 		functions['GetDpiForWindow'] = declare(user32, 'GetDpiForWindow', wintypes.UINT, wintypes.HWND)
+	comctl32 = ctypes.WinDLL('comctl32', use_last_error=True)
+	if hasattr(comctl32, 'TaskDialogIndirect'):  # version 6 of the common controls, asked by the manifest of Python
+		functions['TaskDialogIndirect'] = declare(
+			comctl32, 'TaskDialogIndirect', ctypes.c_long, ctypes.POINTER(_TASKDIALOGCONFIG),
+			ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(wintypes.BOOL))
 	return type('_Functions', (), functions)
 
 
@@ -275,6 +306,15 @@ def _window_dpi(hwnd):
 		return win.GetDeviceCaps(hdc, _LOGPIXELSY) or 96
 	finally:
 		win.ReleaseDC(None, hdc)
+
+
+def _load_icon_file(path, size):
+	"""Loads an icon file at a size in pixels. Returns None if the icon cannot be loaded."""
+	try:
+		return win32gui.LoadImage(0, str(path), win32con.IMAGE_ICON, size, size, win32con.LR_LOADFROMFILE)
+	except Exception:  # pywintypes.error: the icon is not found
+		traceback.print_exc()
+		return None
 
 
 def _safe(handler):
@@ -431,6 +471,48 @@ def choose_folder(owner=None, initial_folder=None, title=None):
 		interfaces.CoTaskMemFree(address)
 
 
+def show_error(owner, instruction, details='', icons_folder=ICONS_FOLDER, title=TITLE):
+	"""
+	Displays an error message with the icon error.ico, in a task dialog of Windows. Without the task dialogs (version 5
+	of the common controls), the message is displayed in a message box, with the error icon of Windows.
+
+	:param owner: The handle of the window disabled until the message is closed, or None
+	:param instruction: What cannot be done, displayed in large characters
+	:param details: The details of the error
+	:param icons_folder: The folder of the icons
+	:param title: The title of the message
+	"""
+	win = _windows_functions()
+	if hasattr(win, 'TaskDialogIndirect') and _show_task_dialog(
+			win, owner, instruction, details, Path(icons_folder) / _ERROR_ICON, title):
+		return
+	message = instruction + '\n\n' + details if details else instruction
+	win.MessageBoxW(owner, message, title, win32con.MB_OK | win32con.MB_ICONERROR)
+
+
+def _show_task_dialog(win, owner, instruction, details, icon_path, title):
+	"""Displays a task dialog with an OK button and the icon of a file. Returns False if it cannot be displayed."""
+	config = _TASKDIALOGCONFIG()
+	config.cbSize = ctypes.sizeof(config)
+	config.hwndParent = owner
+	config.dwFlags = _TDF_ALLOW_DIALOG_CANCELLATION | _TDF_POSITION_RELATIVE_TO_WINDOW
+	config.dwCommonButtons = _TDCBF_OK_BUTTON
+	config.pszWindowTitle = title
+	config.pszMainInstruction = instruction
+	config.pszContent = details or None
+	icon = _load_icon_file(icon_path, _scaled(32, _window_dpi(owner)))
+	if icon:
+		config.dwFlags |= _TDF_USE_HICON_MAIN
+		config.hMainIcon = icon
+	else:
+		config.hMainIcon = _TD_ERROR_ICON
+	try:
+		return win.TaskDialogIndirect(ctypes.pointer(config), None, None, None) >= _S_OK
+	finally:
+		if icon:
+			win32gui.DestroyIcon(icon)
+
+
 def _initialize_com():
 	"""Initializes COM in the thread of the window, for the folder dialog box. Returns True if it must be uninitialized."""
 	try:
@@ -567,13 +649,9 @@ class SettingsWindow(object):
 
 	def _load_icon(self, name, size):
 		"""Loads an icon of the folder of the icons, at a size in pixels. The icon is destroyed with the window."""
-		try:
-			icon = win32gui.LoadImage(
-				0, str(self.icons_folder / name), win32con.IMAGE_ICON, size, size, win32con.LR_LOADFROMFILE)
-		except Exception:  # pywintypes.error: the icon is not found
-			traceback.print_exc()
-			return None
-		self._icons.append(icon)
+		icon = _load_icon_file(self.icons_folder / name, size)
+		if icon:
+			self._icons.append(icon)
 		return icon
 
 	def _on_init_dialog(self, hwnd, msg, wparam, lparam):
@@ -766,7 +844,7 @@ class SettingsWindow(object):
 			try:
 				open_folder(folder)
 			except OSError as error:
-				self._error('The folder cannot be opened:\n' + str(folder) + '\n\n' + str(error))
+				self._error('The folder cannot be opened', str(folder) + '\n\n' + str(error))
 		elif control_id == IDC_DEFAULT:
 			_windows_functions().SetWindowTextW(self._item(IDC_FOLDER_EDIT), str(DEFAULT_OUTPUT_FOLDER))
 		elif control_id == IDC_HELP:
@@ -789,7 +867,7 @@ class SettingsWindow(object):
 		try:
 			folder = choose_folder(self.hwnd, expand_folder(self._folder_text()), 'Output folder of the recorded scripts')
 		except Exception as error:
-			self._error('The folder cannot be chosen:\n\n' + str(error))
+			self._error('The folder cannot be chosen', str(error))
 			return
 		if folder:
 			_windows_functions().SetWindowTextW(self._item(IDC_FOLDER_EDIT), folder)
@@ -801,7 +879,7 @@ class SettingsWindow(object):
 		try:
 			folder.mkdir(parents=True, exist_ok=True)
 		except OSError as error:
-			self._error('The output folder cannot be created:\n' + str(folder) + '\n\n' + str(error))
+			self._error('The output folder cannot be created', str(folder) + '\n\n' + str(error))
 			_windows_functions().SetFocus(self._item(IDC_FOLDER_EDIT))
 			return
 		values = {option.name: self._is_checked(option.check_box_id) for option in _CODE_OPTIONS if option.implemented}
@@ -810,13 +888,14 @@ class SettingsWindow(object):
 			try:
 				self.on_ok(new_settings)
 			except Exception as error:
-				self._error('The settings cannot be saved:\n\n' + str(error))
+				self._error('The settings cannot be saved', str(error))
 				return
 		self.result = new_settings
 		win32gui.EndDialog(self.hwnd, win32con.IDOK)
 
-	def _error(self, message):
-		_windows_functions().MessageBoxW(self.hwnd, message, TITLE, win32con.MB_OK | win32con.MB_ICONERROR)
+	def _error(self, instruction, details):
+		"""Displays an error with the icon error.ico. The window is disabled until the error is closed."""
+		show_error(self.hwnd, instruction, details, self.icons_folder)
 
 
 _lock = threading.Lock()

@@ -5,6 +5,7 @@ Tests of the Pywinauto Recorder application (pywinauto_recorder/app.py).
 They need no application under test and no user interaction, so they run in the CI.
 """
 
+import ctypes
 import pathlib
 import warnings
 
@@ -29,7 +30,7 @@ def test_icons_are_in_the_package():
 	for name in (
 			"IconPyRec.ico", "record.ico", "stop.ico", "play.ico", "folder.ico", "search.ico", "light-on.ico",
 			"settings.ico", "check.ico", "cross.ico", "power.ico", "help.ico", "comments.ico", "favourite.ico",
-			"paste.ico", "folder-with-contents.ico", "components.ico", "home.ico"):
+			"paste.ico", "folder-with-contents.ico", "components.ico", "home.ico", "error.ico"):
 		assert (icons_dir / name).is_file(), name
 	assert pathlib.Path(recorder.IconSet.path_icons).resolve() == PACKAGE_DIR
 
@@ -748,7 +749,7 @@ def test_icons_of_the_tray_menu_and_of_the_settings_window_are_in_the_icons_fold
 	from pywinauto_recorder import settings_window
 	icons = app.TrayIcons()
 	assert icons.folder_with_contents.endswith("folder-with-contents.ico")  # "Open output folder"
-	assert {"components.ico", "home.ico"} <= set(settings_window._ICON_NAMES)
+	assert {"components.ico", "home.ico", "error.ico"} <= set(settings_window._ICON_NAMES)
 	for path in vars(icons).values():
 		assert pathlib.Path(path).is_file(), path
 	for name in settings_window._ICON_NAMES:
@@ -764,6 +765,69 @@ def test_open_folder_creates_the_folder(monkeypatch, tmp_path):
 	settings_window.open_folder(output_folder)
 	assert output_folder.is_dir()
 	assert opened == [str(output_folder)]
+
+
+def test_task_dialog_configuration_has_the_size_given_by_windows():
+	"""Tests that the configuration of a task dialog has the size of TASKDIALOGCONFIG in CommCtrl.h (packed)."""
+	from pywinauto_recorder import settings_window
+	assert ctypes.sizeof(settings_window._TASKDIALOGCONFIG) == (160 if ctypes.sizeof(ctypes.c_void_p) == 8 else 96)
+
+
+@pytest.mark.parametrize("icon", [1234, None])
+def test_show_error_displays_a_task_dialog_with_the_icon_error_ico(monkeypatch, icon):
+	"""
+	Tests that an error is displayed in a task dialog of Windows, with the icon error.ico at the size given by the DPI,
+	or with the error icon of Windows if error.ico cannot be loaded.
+	"""
+	from pywinauto_recorder import settings_window
+	task_dialogs, loaded_icons, destroyed_icons = [], [], []
+
+	def task_dialog_indirect(config, button, radio_button, verification_flag_checked):
+		fields = config.contents
+		task_dialogs.append((
+			fields.cbSize, fields.hwndParent, fields.dwFlags, fields.dwCommonButtons, fields.hMainIcon,
+			fields.pszWindowTitle, fields.pszMainInstruction, fields.pszContent))
+		return 0  # S_OK
+
+	def load_icon_file(path, size):
+		loaded_icons.append((pathlib.Path(path), size))
+		return icon
+
+	functions = types.SimpleNamespace(TaskDialogIndirect=task_dialog_indirect, GetDpiForWindow=lambda hwnd: 144)
+	monkeypatch.setattr(settings_window, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(settings_window, "_load_icon_file", load_icon_file)
+	monkeypatch.setattr(settings_window.win32gui, "DestroyIcon", destroyed_icons.append)
+	settings_window.show_error(42, "The settings cannot be saved", "The disk is full.", icons_folder="Icons")
+	assert loaded_icons == [(pathlib.Path("Icons", "error.ico"), 48)]  # 32 pixels at 150 %
+	flags = settings_window._TDF_ALLOW_DIALOG_CANCELLATION | settings_window._TDF_POSITION_RELATIVE_TO_WINDOW
+	if icon:
+		flags |= settings_window._TDF_USE_HICON_MAIN
+	assert task_dialogs == [(
+		ctypes.sizeof(settings_window._TASKDIALOGCONFIG), 42, flags, settings_window._TDCBF_OK_BUTTON,
+		icon or settings_window._TD_ERROR_ICON, settings_window.TITLE, "The settings cannot be saved",
+		"The disk is full.")]
+	assert destroyed_icons == ([icon] if icon else [])  # the icon is destroyed once the error is closed
+
+
+@pytest.mark.parametrize("task_dialog_result", [None, -2147024809])  # no task dialogs, E_INVALIDARG
+def test_show_error_displays_a_message_box_without_task_dialog(monkeypatch, task_dialog_result):
+	"""
+	Tests that an error is displayed in a message box, with the error icon of Windows, without the task dialogs (version
+	5 of the common controls) or if the task dialog cannot be displayed.
+	"""
+	from pywinauto_recorder import settings_window
+	message_boxes = []
+	functions = types.SimpleNamespace(
+		MessageBoxW=lambda *args: message_boxes.append(args), GetDpiForWindow=lambda hwnd: 96)
+	if task_dialog_result is not None:
+		functions.TaskDialogIndirect = lambda *args: task_dialog_result
+	monkeypatch.setattr(settings_window, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(settings_window, "_load_icon_file", lambda path, size: None)
+	settings_window.show_error(None, "The folder cannot be chosen", "The folder dialog box is not available.")
+	error_style = settings_window.win32con.MB_OK | settings_window.win32con.MB_ICONERROR
+	assert message_boxes == [(
+		None, "The folder cannot be chosen\n\nThe folder dialog box is not available.", settings_window.TITLE,
+		error_style)]
 
 
 def test_open_web_site(monkeypatch):
@@ -2661,43 +2725,60 @@ def test_settings_window_default_button(tmp_path):
 	assert window.close(2) is None
 
 
-def _message_boxes(window):
-	"""Returns the message boxes displayed by the Settings window."""
+def _error_messages(window):
+	"""Returns the error messages displayed by the Settings window: the other dialog boxes of its thread."""
 	thread_id = recorder.win32process.GetWindowThreadProcessId(window.window.hwnd)[0]
-	boxes = []
+	messages = []
 
-	def add_message_box(hwnd, extra):
-		# A message box is visible once its controls are created
+	def add_error_message(hwnd, extra):
+		# A dialog box is visible once its controls are created
 		if hwnd != window.window.hwnd and recorder.win32gui.GetClassName(hwnd) == "#32770" and \
 				recorder.win32gui.IsWindowVisible(hwnd):
-			boxes.append(hwnd)
+			messages.append(hwnd)
 		return True
 
-	recorder.win32gui.EnumThreadWindows(thread_id, add_message_box, None)
-	return boxes
+	recorder.win32gui.EnumThreadWindows(thread_id, add_error_message, None)
+	return messages
 
 
 @_windows_only
-def test_settings_window_stays_open_when_the_settings_cannot_be_saved(tmp_path):
-	"""Tests that an error of on_ok is displayed, and that the window stays open."""
+def test_settings_window_stays_open_when_the_settings_cannot_be_saved(monkeypatch, tmp_path):
+	"""
+	Tests that an error of on_ok is displayed in a task dialog of Windows, with the icon error.ico, and that the window
+	stays open.
+	"""
+	from pywinauto_recorder import settings_window
+	win = settings_window._windows_functions()
+	assert hasattr(win, "TaskDialogIndirect"), "The version 6 of the common controls is not loaded."
+	task_dialog_indirect = win.TaskDialogIndirect
+	task_dialogs, results = [], []
+
+	def displayed_task_dialog(config, *args):
+		fields = config.contents
+		error_icon = bool(fields.dwFlags & settings_window._TDF_USE_HICON_MAIN and fields.hMainIcon)
+		task_dialogs.append((fields.pszWindowTitle, fields.pszMainInstruction, fields.pszContent, error_icon))
+		results.append(task_dialog_indirect(config, *args))
+		return results[-1]
+
+	monkeypatch.setattr(win, "TaskDialogIndirect", displayed_task_dialog)
+
 	def on_ok(settings):
 		raise OSError("The disk is full.")
 
 	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=on_ok)
-	window.click(1, wait=False)  # IDOK: the message box is displayed in the thread of the window
+	window.click(1, wait=False)  # IDOK: the error is displayed in the thread of the window
 	deadline = time.time() + 20
-	while not _message_boxes(window):
+	while not _error_messages(window):
 		assert time.time() < deadline, "The error is not displayed."
 		time.sleep(0.05)
-	message_box, = _message_boxes(window)
-	message = recorder.win32gui.GetWindowText(recorder.win32gui.GetDlgItem(message_box, 0xFFFF))
-	assert "The settings cannot be saved" in message and "The disk is full." in message
-	ok_button = recorder.win32gui.FindWindowEx(message_box, 0, "Button", None)  # its id is not always IDOK
-	recorder.win32gui.PostMessage(message_box, 0x0111, recorder.win32gui.GetDlgCtrlID(ok_button), ok_button)  # WM_COMMAND
+	assert task_dialogs == [(settings_window.TITLE, "The settings cannot be saved", "The disk is full.", True)]
+	task_dialog, = _error_messages(window)
+	recorder.win32gui.PostMessage(task_dialog, 0x0466, 1, 0)  # TDM_CLICK_BUTTON: the OK button (IDOK) is pressed
 	deadline = time.time() + 20
-	while _message_boxes(window):
+	while _error_messages(window) or not results:
 		assert time.time() < deadline, "The error is not closed."
 		time.sleep(0.05)
+	assert results == [0]  # S_OK: the task dialog has been displayed
 	assert window.thread.is_alive()
 	assert window.close(2) is None
 
