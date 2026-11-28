@@ -2882,6 +2882,11 @@ def test_settings_window_has_the_tabs_general_and_keyboard_shortcuts(tmp_path):
 			recorder.win32gui.SendMessage(window.tabs, 0x133C, index, ctypes.addressof(item))  # TCM_GETITEMW
 			titles.append(buffer.value)
 		assert titles == ["General", "Keyboard shortcuts"]
+		item_rect = module._RECT()
+		recorder.win32gui.SendMessage(window.tabs, 0x130A, 0, ctypes.addressof(item_rect))  # TCM_GETITEMRECT
+		tabs_left, tabs_top = recorder.win32gui.ClientToScreen(window.tabs, (0, 0))
+		for page in window.window.pages:  # the pages are below the tabs: a click on a tab selects it
+			assert recorder.win32gui.GetWindowRect(page)[1] >= tabs_top + item_rect.bottom
 		assert (window.selected_tab, window.page_is_visible(0), window.page_is_visible(1)) == (0, True, False)
 		window.select_tab(1)
 		assert (window.selected_tab, window.page_is_visible(0), window.page_is_visible(1)) == (1, False, True)

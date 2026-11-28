@@ -891,16 +891,17 @@ class SettingsWindow(object):
 		self._image_list = win.ImageList_Create(icon_size, icon_size, _ILC_COLOR32 | _ILC_MASK, 2, 0)
 		if self._image_list:
 			win.SendMessageW(tab, _TCM_SETIMAGELIST, 0, self._image_list)
-		pages = (
-			('General', self._general_template(), self._on_init_general_page),
-			('Keyboard shortcuts', self._shortcuts_template(), self._on_init_shortcuts_page))
-		rect = self._client_rect(tab)
-		win.SendMessageW(tab, _TCM_ADJUSTRECT, False, ctypes.addressof(rect))
-		for index, ((title, template, on_init_dialog), icon_name) in enumerate(zip(pages, _TAB_ICONS)):
+		for index, (title, icon_name) in enumerate(zip(('General', 'Keyboard shortcuts'), _TAB_ICONS)):
 			icon = self._load_icon(icon_name, icon_size)
 			image = win.ImageList_ReplaceIcon(self._image_list, -1, icon) if icon and self._image_list else -1
 			item = _TCITEMW(mask=_TCIF_TEXT | _TCIF_IMAGE, pszText=title, iImage=image)
 			win.SendMessageW(tab, _TCM_INSERTITEMW, index, ctypes.addressof(item))
+		# The display area of the tab control is below its tabs: they are inserted before
+		rect = self._client_rect(tab)
+		win.SendMessageW(tab, _TCM_ADJUSTRECT, False, ctypes.addressof(rect))
+		for template, on_init_dialog in (
+				(self._general_template(), self._on_init_general_page),
+				(self._shortcuts_template(), self._on_init_shortcuts_page)):
 			message_map = self._page_message_map(on_init_dialog)
 			self._message_maps.append(message_map)
 			page = win32gui.CreateDialogIndirect(win32gui.GetModuleHandle(None), template, self.hwnd, message_map, 0)

@@ -634,7 +634,8 @@ def _shortcut_keys(keyboard_shortcuts):
 
 	:param keyboard_shortcuts: The texts of the keyboard shortcuts, like 'CTRL+ALT+R', by action name (see
 		keyboard_shortcuts.ACTIONS). A text that is empty or unknown is not a keyboard shortcut.
-	:return: The keys of the keyboard shortcuts (_ShortcutKey) by action name, in the order of keyboard_shortcuts.ACTIONS
+	:return: The keys of the keyboard shortcuts (_ShortcutKey) by action name, in the order of
+		keyboard_shortcuts.ACTIONS
 	"""
 	keys = {}
 	for action in ACTIONS:

@@ -75,6 +75,8 @@ def field(window, name):
 
 
 def error_window(window, timeout=10):
+	if not window.hwnd:
+		return 0
 	thread_id = win32process.GetWindowThreadProcessId(window.hwnd)[0]
 	deadline = time.time() + timeout
 	while time.time() < deadline:
@@ -125,6 +127,10 @@ def keyboard_shortcuts_tab():
 	tab_item.click_input()
 	time.sleep(0.8)
 	say("selected tab:", window._selected_page(), "visible pages:", [win32gui.IsWindowVisible(page) for page in window.pages])
+	if window._selected_page() != 1:
+		say("THE TAB IS NOT SELECTED BY A CLICK: selected with CTRL+TAB")
+		pywinauto.keyboard.send_keys("^{TAB}")
+		time.sleep(0.6)
 	shot("k2_keyboard_shortcuts", window.hwnd)
 	say("fields:", {action.name: field(window, action.name) for action in ks.ACTIONS})
 
@@ -164,6 +170,9 @@ def ctrl_tab():
 
 
 def duplicate_error():
+	click(hotkey(window, "record"))
+	pywinauto.keyboard.send_keys("^%k")
+	time.sleep(0.4)
 	click(hotkey(window, "smart_mode"))
 	pywinauto.keyboard.send_keys("^%k")
 	time.sleep(0.4)
