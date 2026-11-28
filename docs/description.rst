@@ -18,3 +18,11 @@ The functions of the generated Python script return Pywinauto_ wrappers so it ca
 .. _Pywinauto: https://github.com/pywinauto/pywinauto/
 .. _methods: https://pywinauto.readthedocs.io/en/latest/controls_overview.html
 
+Credits
+-------
+Most of the icons of Pywinauto Recorder come from `Ravenna 3D Icons`_ by `Double-J Design`_, licensed under
+`Creative Commons Attribution 3.0`_.
+
+.. _Ravenna 3D Icons: https://www.softicons.com/toolbar-icons/ravenna-3d-icons-by-double-j-design
+.. _Double-J Design: http://www.doublejdesign.co.uk/
+.. _Creative Commons Attribution 3.0: https://creativecommons.org/licenses/by/3.0/
