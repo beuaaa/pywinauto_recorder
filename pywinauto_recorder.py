@@ -81,6 +81,7 @@ if "__compiled__" in globals():
 
 from pywinauto_recorder.recorder import Recorder, IconSet, _overlay_add_mode_icon, _overlay_add_progress_icon  # noqa: E402
 from pywinauto_recorder.settings import DEFAULT_OUTPUT_FOLDER, load_settings, save_settings  # noqa: E402
+from pywinauto_recorder.keyboard_shortcuts import DEFAULT_SHORTCUTS  # noqa: E402
 from pywinauto_recorder.settings_window import open_settings_window, close_settings_window, open_folder  # noqa: E402
 from win32api import GetSystemMetrics, GetCursorPos
 import time
@@ -220,11 +221,12 @@ class SysTrayIcon(object):
 
 	def create_menu(self, menu, menu_options):
 		if len(menu_options) > 9:
+			shortcuts = recorder.keyboard_shortcuts
 			if recorder.mode != "Record":
-				menu_options[0][0] = "Start recording\t\tCTRL+ALT+R"
+				menu_options[0][0] = menu_label("Start recording", shortcuts['record'], "\t\t")
 				menu_options[0][1] = icon_record
 			else:
-				menu_options[0][0] = "Stop recording\t\tCTRL+ALT+R"
+				menu_options[0][0] = menu_label("Stop recording", shortcuts['record'], "\t\t")
 				menu_options[0][1] = icon_stop
 			if recorder.mode == "Play":
 				menu_options[1][0] = "Wait end of replay" # disabled
@@ -233,16 +235,16 @@ class SysTrayIcon(object):
 				menu_options[1][0] = "Start replaying clipboard"
 				menu_options[1][1] = icon_play
 			if not recorder.mode == "Info":
-				menu_options[2][0] = "Start displaying element information\tCTRL+SHIFT+D"
+				menu_options[2][0] = menu_label("Start displaying element information", shortcuts['element_info'])
 				menu_options[2][1] = icon_search
 			else:
-				menu_options[2][0] = "Stop displaying element information\tCTRL+SHIFT+D"
+				menu_options[2][0] = menu_label("Stop displaying element information", shortcuts['element_info'])
 				menu_options[2][1] = icon_stop
 			if not recorder.smart_mode:
-				menu_options[3][0] = "Start Smart mode\t\tCTRL+ALT+S"
+				menu_options[3][0] = menu_label("Start Smart mode", shortcuts['smart_mode'], "\t\t")
 				menu_options[3][1] = icon_light_on
 			else:
-				menu_options[3][0] = "Stop Smart mode\t\tCTRL+ALT+S"
+				menu_options[3][0] = menu_label("Stop Smart mode", shortcuts['smart_mode'], "\t\t")
 				menu_options[3][1] = icon_stop
 		for option_text, option_icon, option_action, option_id in menu_options[::-1]:
 			if option_icon:
@@ -405,7 +407,45 @@ def check_version():
 	return version_line
 
 
-def display_splash_screen():
+def menu_label(label, keyboard_shortcut, tabs="\t"):
+	"""
+	It returns the label of an item of the tray menu, with its keyboard shortcut.
+
+	:param label: The label of the item
+	:param keyboard_shortcut: The keyboard shortcut, like 'CTRL+ALT+R', empty if the action has no keyboard shortcut
+	:param tabs: The tabulations between the label and the keyboard shortcut
+	:return: The label of the item
+	"""
+	return label + tabs + keyboard_shortcut if keyboard_shortcut else label
+
+
+def splash_screen_columns(keyboard_shortcuts=None):
+	"""
+	It returns the texts of the 2 columns of the splash screen, between the icons of the actions: their titles, and
+	their keyboard shortcuts.
+
+	:param keyboard_shortcuts: The keyboard shortcuts of the actions, by action name (see Recorder.keyboard_shortcuts),
+		None for the default ones
+	:return: The lines of the columns: (the line of the splash screen, the text of the left column, the text of the
+		right column)
+	"""
+	shortcuts = dict(DEFAULT_SHORTCUTS, **(keyboard_shortcuts or {}))
+	return [
+		(9, 'Record / Stop', 'Smart mode On / Off'),
+		(10, shortcuts['record'], shortcuts['smart_mode']),
+		(12, 'Search algorithm speed', 'Display / Hide information'),
+		(13, '', shortcuts['element_info']),
+		(15, 'Copy python code in clipboard', 'Click on "Quit" in'),
+		(16, shortcuts['copy_code'], 'tray menu to quit')]
+
+
+def display_splash_screen(keyboard_shortcuts=None):
+	"""
+	It displays the splash screen until the mouse cursor enters it, or leaves it.
+
+	:param keyboard_shortcuts: The keyboard shortcuts of the actions, by action name (see Recorder.keyboard_shortcuts),
+		None for the default ones
+	"""
 	version_line = check_version()
 
 	splash_foreground = oaam.Overlay(transparency=0.0)
@@ -418,12 +458,7 @@ def display_splash_screen():
 	text_lines = [''] * nb_band
 	text_lines[6] = version_line
 	text_lines[7] = 'by David Pratmarty'
-	text_lines[9] = 'Record / Stop                            Smart mode On / Off'
-	text_lines[10] = 'CTRL+ALT+R                                      CTRL+ALT+S'
-	text_lines[12] = 'Search algorithm speed        Display / Hide information'
-	text_lines[13] = '                                                       CTRL+SHIFT+D'
-	text_lines[15] = 'Copy python code in clipboard          Click on "Quit" in'
-	text_lines[16] = 'CTRL+SHIFT+F                                tray menu to quit'
+	columns = splash_screen_columns(keyboard_shortcuts)  # the keyboard shortcuts are under the titles of their actions
 	text_lines[18] = 'To replay your recorded file you can:                          '
 	text_lines[19] = '- Drag and drop it on pywinauto_recorder.exe            '
 	text_lines[20] = '- Click on "Start replaying clipboard" in tray menu       '
@@ -472,6 +507,14 @@ def display_splash_screen():
 				geometry=oaam.Shape.rectangle, thickness=0
 			)
 			i = i + 1
+		for line, left_text, right_text in columns:
+			for text, x, alignment in (
+					(left_text, splash_left + 120, 'LEFT'), (right_text, splash_left + 220, 'RIGHT')):
+				text_format = 'win32con.DT_' + alignment + ' | win32con.DT_SINGLELINE | win32con.DT_VCENTER'
+				splash_foreground.add(
+					x=x, y=splash_top + line * line_height, width=splash_width - 340, height=line_height, text=text,
+					font_size=20, text_color=(254, 255, 255), color=(255, 255, 255), geometry=oaam.Shape.rectangle,
+					thickness=0, text_format=text_format)
 		if n % 6 in [0, 1, 2]:
 			_overlay_add_mode_icon(splash_foreground, IconSet.hicon_record, splash_left + 50, splash_top + line_height * 8.7)
 		else:
@@ -528,6 +571,7 @@ def apply_settings(recorder, settings):
 	recorder.output_folder = settings.output_folder_path
 	recorder.relative_coordinate_mode = settings.relative_coordinates
 	recorder.process_menu_click_mode = settings.menu_click
+	recorder.keyboard_shortcuts = settings.keyboard_shortcuts
 
 
 def open_settings(recorder, icons_folder):
@@ -583,7 +627,7 @@ if __name__ == '__main__':
 			input("Press Enter to continue...")
 		print("Exit")
 	else:
-		display_splash_screen()
+		display_splash_screen(recorder.keyboard_shortcuts)
 		if "__compiled__" in globals():
 			path_icons = Path(__file__).parent.absolute() / Path("Icons")
 		else:
@@ -631,7 +675,7 @@ if __name__ == '__main__':
 
 		def action_display_help(sys_tray_icon):
 			recorder.mode = "Stop"
-			display_splash_screen()
+			display_splash_screen(recorder.keyboard_shortcuts)
 
 		def action_display_web_site(sys_tray_icon):
 			os.system('rundll32 url.dll,FileProtocolHandler "https://pywinauto-recorder.readthedocs.io"')
@@ -640,10 +684,10 @@ if __name__ == '__main__':
 			print("Menu 2")
 
 
-		menu_options = [['Start recording\t\tCTRL+ALT+R', icon_stop, action_record],
+		menu_options = [['Start recording', icon_stop, action_record],  # the labels are written by create_menu
 		                ['Replay clipboard', icon_pywinauto_recorder, action_replay],
-		                ['Start displaying element info\tCTRL+SHIFT+D', icon_play, action_display_element_info],
-		                ['Start Smart mode\t\tCTRL+ALT+S', icon_stop, action_smart_mode],
+		                ['Start displaying element info', icon_play, action_display_element_info],
+		                ['Start Smart mode', icon_stop, action_smart_mode],
 		                ['- - - - - -', None, hello],
 		                ['Open output folder', icon_folder_with_contents, action_open_explorer],
 		                ['Settings...', icon_settings, action_settings],

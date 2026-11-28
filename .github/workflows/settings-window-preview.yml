@@ -33,13 +33,13 @@ jobs:
       env:
         PYTHONPATH: ${{ github.workspace }}
       run: |
-        python ci_preview/error_screenshots.py screenshots
+        python ci_preview/shortcuts_screenshots.py screenshots
         python ci_preview/tray_menu_screenshots.py screenshots
     - name: Print the screenshots
       if: always()
       run: |
         python -c "import base64, glob; [print('PNG', f, i, base64.b64encode(open(f, 'rb').read()).decode()[i:i + 50000]) for f in sorted(glob.glob('screenshots/*.png')) for i in range(0, len(base64.b64encode(open(f, 'rb').read())), 50000)]"
-        type screenshots\error_log.txt
+        type screenshots\shortcuts_log.txt
         type screenshots\tray_log.txt
     - uses: actions/upload-artifact@v4
       if: always()

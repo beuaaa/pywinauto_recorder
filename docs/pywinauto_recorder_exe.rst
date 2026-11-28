@@ -35,6 +35,8 @@ Usage
 - Click on "Quit" in the tray menu.
 - To replay a Python script, you can drag and drop it to "pywinauto_recorder.exe_"
 
+These keyboard shortcuts are the default ones: you can change them in the Settings window (see `Keyboard shortcuts`_).
+
 .. raw:: html
 
     <div style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%; height: auto;">
@@ -49,6 +51,7 @@ Usage
 Settings
 --------
 Click on "Settings..." in the tray menu to open the Settings window. Press OK to save and apply the settings.
+The window has 2 tabs, "General" and "Keyboard shortcuts": CTRL+TAB selects the next tab. The tab "General" has:
 
 - **Output folder**: each recording is saved in a new file "recorded <date>.py" of this folder. "Browse..." chooses
   another folder, "Open" opens it in the Explorer, and "Default" gives back the default folder, "Pywinauto recorder" in
@@ -66,8 +69,36 @@ Click on "Settings..." in the tray menu to open the Settings window. Press OK to
     selection in one instruction" (:func:`~pywinauto_recorder.player.set_combobox`) are not implemented yet.
 
 The settings are saved in the file "config.ini" of the "Pywinauto recorder" folder in your home folder, in the sections
-``[output]`` and ``[generated_code]``. This file also has the window filtering, in the section ``[window_filtering]``.
-The actions done in the Settings window are not recorded.
+``[output]``, ``[generated_code]`` and ``[keyboard_shortcuts]``. This file also has the window filtering, in the section
+``[window_filtering]``. The actions done in the Settings window are not recorded.
+
+Keyboard shortcuts
+^^^^^^^^^^^^^^^^^^
+The tab "Keyboard shortcuts" changes the keyboard shortcuts of Pywinauto Recorder. They work in all the applications.
+
+=========================================  ============
+Action                                     Default
+=========================================  ============
+Start / stop recording                     CTRL+ALT+R
+Smart mode on / off                        CTRL+ALT+S
+Display / hide element information         CTRL+SHIFT+D
+Copy the code that finds the element       CTRL+SHIFT+F
+=========================================  ============
+
+- To change a keyboard shortcut, click in its field, then press the new keyboard shortcut. Backspace removes it: the
+  action has no keyboard shortcut then. "Default" gives back the default keyboard shortcuts.
+- CTRL or ALT is required, except with the function keys F1 to F24, so that the keys typed in the recorded applications
+  do not start the actions of Pywinauto Recorder. A keyboard shortcut cannot start 2 actions.
+- The key can be a letter, a digit, a function key, a navigation key (INSERT, DELETE, HOME, END, PAGE UP, PAGE DOWN and
+  the arrow keys) or a key of the numeric keypad. The other keys, like the punctuation keys, depend on the keyboard
+  layout.
+- A keyboard shortcut is pressed with its modifier keys only: CTRL+ALT+SHIFT+R is not CTRL+ALT+R, and ALT GR+R is not
+  CTRL+ALT+R.
+- The keyboard shortcuts are written in the tray menu and on the splash screen. They do nothing while the Settings window
+  is in the foreground: you can type them in its fields.
+
+In "config.ini", the keyboard shortcuts are written like ``record = CTRL+ALT+R``, and an empty value removes a keyboard
+shortcut.
 
 
 Icons
