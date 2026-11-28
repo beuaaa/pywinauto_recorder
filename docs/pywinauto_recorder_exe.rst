@@ -65,3 +65,26 @@ The main of "Pywinauto recorder" is an infinite loop where at each iteration it:
 If the path of the element under the mouse cursor is not ambiguous, the region of the element is colored green. Otherwise two strategies are used to try to disambiguate the path in the following order:
  (1) All elements having the same path are ordered in a 2D array. The path of the element region under the mouse cursor is disambiguated by adding a row index and a column index so that it is colored orange. The other element regions are colored red
  (2) When Smart mode is enabled, an element whose path is unambiguous is searched on the same line on the left, if found its region is colored blue and the element under the mouse cursor is colored orange.
+
+
+How to compile pywinauto_recorder.exe
+-------------------------------------
+"pywinauto_recorder.exe" is compiled with Nuitka_ from "pywinauto_recorder.py" and the "pywinauto_recorder" package.
+There is no list of Python files to maintain: Nuitka follows the imports. The script ``bin\Make_ALL.bat`` does the whole build:
+
+1. Install Python 3.12 for 64-bit Windows from `python.org <https://www.python.org/downloads/windows/>`__: the script runs it with ``py -3.12``.
+2. Download the `GitHub clone <https://github.com/beuaaa/pywinauto_recorder/archive/master.zip>`__ and unzip it, or run ``git clone https://github.com/beuaaa/pywinauto_recorder.git``.
+3. Double click on ``bin\Make_ALL.bat``.
+
+The script creates its own Python environment in ``bin\venv``, installs the dependencies and Nuitka in it, compiles the executable and creates its installer.
+The first build takes longer because Nuitka downloads the MinGW64 C compiler, and NSIS (the tool that creates the installer) if it is not installed.
+At the end, the ``bin`` folder contains:
+
+- ``pywinauto_recorder.dist``: ``pywinauto_recorder.exe`` and all the files it needs. Python is not needed to run it, so this folder can be copied as is to another PC.
+- ``Pywinauto_recorder_installer.exe``: the installer. It installs Pywinauto Recorder for the current user without administrator rights, by default in ``%LOCALAPPDATA%\Programs\Pywinauto recorder``, and offers shortcuts in the Start menu and on the desktop.
+
+.. note::  To build with another version of Python, delete ``bin\venv`` and run the script from a command prompt after setting ``BUILD_PYTHON``, for example ``set BUILD_PYTHON=py -3.11``.
+
+   Nuitka does not support MinGW64 with Python 3.13 or later: with these versions, install the Visual Studio Build Tools (2022 or later) and remove ``--mingw64`` from ``bin\Make_ALL.bat``.
+
+.. _Nuitka: https://nuitka.net
