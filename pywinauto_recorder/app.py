@@ -428,6 +428,7 @@ class TrayIcons(object):
 		self.stop = str(folder / "stop.ico")
 		self.play = str(folder / "play.ico")
 		self.folder = str(folder / "folder.ico")
+		self.folder_with_contents = str(folder / "folder-with-contents.ico")
 		self.search = str(folder / "search.ico")
 		self.light_on = str(folder / "light-on.ico")
 		self.settings = str(folder / "settings.ico")
@@ -586,7 +587,7 @@ def build_menu(recorder, clipboard_replay, icons):
 			lambda: icons.stop if recorder.smart_mode else icons.light_on,
 			action=lambda tray: setattr(recorder, "smart_mode", not recorder.smart_mode), enabled=no_replay),
 		MENU_SEPARATOR,
-		MenuItem("Open output folder", icons.folder, action=lambda tray: open_output_folder(recorder)),
+		MenuItem("Open output folder", icons.folder_with_contents, action=lambda tray: open_output_folder(recorder)),
 		MenuItem("Settings...", icons.settings, action=lambda tray: open_settings(recorder)),
 		MENU_SEPARATOR,
 		MenuItem("Help", icons.help, submenu=[

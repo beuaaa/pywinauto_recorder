@@ -63,6 +63,19 @@ _CODE_OPTIONS = (
 _CHECK_BOX_IDS = {option.check_box_id: option for option in _CODE_OPTIONS}
 _CODE_IDS = {option.code_id: option for option in _CODE_OPTIONS}
 
+_WINDOW_ICON = 'settings.ico'
+"""The icon of the window, in its title bar and in the taskbar."""
+_SECTION_ICONS = ((IDC_FOLDER_ICON, 'folder.ico'), (IDC_CODE_ICON, 'components.ico'))
+"""The large icons of the sections: the output folder and the generated code."""
+_BUTTON_ICONS = (
+	(IDC_BROWSE, 'folder.ico'), (IDC_OPEN, 'folder-with-contents.ico'), (IDC_DEFAULT, 'home.ico'),
+	(IDC_HELP, 'help.ico'))
+"""The small icons of the buttons. The default folder is in the home folder of the user."""
+_CHECK_ICON = 'check.ico'
+"""The icon drawn in the box of a checked check box."""
+_ICON_NAMES = (_WINDOW_ICON, _CHECK_ICON) + tuple(name for _, name in _SECTION_ICONS + _BUTTON_ICONS)
+"""The icons of the window: they must be in the folder of the icons."""
+
 _CHECK_BOX_SIZE = 24
 """The size of the boxes of the check boxes, in pixels at 100 % (the box of a standard check box is 13 pixels)."""
 _CHECK_BOX_GAP = 8
@@ -571,14 +584,14 @@ class SettingsWindow(object):
 		small_size, large_size = _scaled(16, dpi), _scaled(32, dpi)
 		# Icons
 		for icon_type, size in ((0, small_size), (1, large_size)):  # ICON_SMALL, ICON_BIG
-			icon = self._load_icon('settings.ico', size)
+			icon = self._load_icon(_WINDOW_ICON, size)
 			if icon:
 				win.SendMessageW(hwnd, _WM_SETICON, icon_type, icon)
-		for control_id, name in ((IDC_FOLDER_ICON, 'folder.ico'), (IDC_CODE_ICON, 'record.ico')):
+		for control_id, name in _SECTION_ICONS:
 			icon = self._load_icon(name, large_size)
 			if icon:
 				win.SendMessageW(self._item(control_id), _STM_SETICON, icon, 0)
-		for control_id, name in ((IDC_OPEN, 'folder.ico'), (IDC_HELP, 'help.ico')):
+		for control_id, name in _BUTTON_ICONS:
 			icon = self._load_icon(name, small_size)
 			if icon:
 				win.SendMessageW(self._item(control_id), _BM_SETIMAGE, win32con.IMAGE_ICON, icon)
@@ -586,7 +599,7 @@ class SettingsWindow(object):
 		check_box_rect = self._client_rect(self._item(_CODE_OPTIONS[0].check_box_id))
 		self._box_size = max(13, min(_scaled(_CHECK_BOX_SIZE, dpi), check_box_rect.bottom - check_box_rect.top - 2))
 		self._gap = _scaled(_CHECK_BOX_GAP, dpi)
-		self._check_icon = self._load_icon('check.ico', self._box_size)
+		self._check_icon = self._load_icon(_CHECK_ICON, self._box_size)
 		# Fonts
 		dialog_font = win.SendMessageW(hwnd, win32con.WM_GETFONT, 0, 0)
 		title_font = self._font(dialog_font, height_ratio=1.4, weight=_FW_SEMIBOLD)

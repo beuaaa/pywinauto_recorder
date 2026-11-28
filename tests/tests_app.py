@@ -29,7 +29,7 @@ def test_icons_are_in_the_package():
 	for name in (
 			"IconPyRec.ico", "record.ico", "stop.ico", "play.ico", "folder.ico", "search.ico", "light-on.ico",
 			"settings.ico", "check.ico", "cross.ico", "power.ico", "help.ico", "comments.ico", "favourite.ico",
-			"paste.ico"):
+			"paste.ico", "folder-with-contents.ico", "components.ico", "home.ico"):
 		assert (icons_dir / name).is_file(), name
 	assert pathlib.Path(recorder.IconSet.path_icons).resolve() == PACKAGE_DIR
 
@@ -740,6 +740,19 @@ def test_info_tooltip_does_not_display_the_windows_of_the_recorder(monkeypatch):
 	element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
 	assert calls == ["clear_all", "refresh"]
 	assert element_observer.wrapper_old_info_tip is None
+
+
+def test_icons_of_the_tray_menu_and_of_the_settings_window_are_in_the_icons_folder():
+	"""Tests that the icons of the tray menu and of the Settings window are in the folder of the icons: a missing icon
+	is not displayed."""
+	from pywinauto_recorder import settings_window
+	icons = app.TrayIcons()
+	assert icons.folder_with_contents.endswith("folder-with-contents.ico")  # "Open output folder"
+	assert {"components.ico", "home.ico"} <= set(settings_window._ICON_NAMES)
+	for path in vars(icons).values():
+		assert pathlib.Path(path).is_file(), path
+	for name in settings_window._ICON_NAMES:
+		assert (settings_window.ICONS_FOLDER / name).is_file(), name
 
 
 def test_open_folder_creates_the_folder(monkeypatch, tmp_path):
