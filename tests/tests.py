@@ -2193,6 +2193,37 @@ def test_open_settings_saves_and_applies_the_new_settings(launcher, monkeypatch,
 	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode) == (tmp_path, True)
 
 
+def test_open_folder_creates_the_folder(monkeypatch, tmp_path):
+	"""Tests that the folder opened in the Explorer is created if needed."""
+	from pywinauto_recorder import settings_window
+	opened = []
+	output_folder = tmp_path / "Pywinauto recorder"
+	monkeypatch.setattr(settings_window.os, "startfile", opened.append, raising=False)
+	settings_window.open_folder(output_folder)
+	assert output_folder.is_dir()
+	assert opened == [str(output_folder)]
+
+
+def test_info_tooltip_does_not_display_the_windows_of_pywinauto_recorder(monkeypatch):
+	"""
+	Tests that the information tooltip, displayed by another process, does not display the elements of a window of
+	Pywinauto Recorder, like its Settings window: the information of the previous element is erased once.
+	"""
+	from pywinauto_recorder import element_observer
+	monkeypatch.setattr(element_observer, "GetCursorPos", lambda: (1, 2))
+	monkeypatch.setattr(element_observer, "wrapper_old_info_tip", "the previous element")
+	calls = []
+	overlay = types.SimpleNamespace(
+		clear_all=lambda: calls.append("clear_all"), refresh=lambda: calls.append("refresh"),
+		add=lambda **kwargs: calls.append("add"))
+	element_of_the_settings_window = types.SimpleNamespace(element_info=types.SimpleNamespace(process_id=42))
+	desktop = types.SimpleNamespace(from_point=lambda x, y: element_of_the_settings_window)
+	element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
+	element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
+	assert calls == ["clear_all", "refresh"]
+	assert element_observer.wrapper_old_info_tip is None
+
+
 def test_open_output_folder(launcher, monkeypatch, tmp_path, capsys):
 	"""Tests "Open output folder" of the tray menu: it opens the folder of the settings."""
 	opened_folders = []
@@ -2322,7 +2353,9 @@ def _message_boxes(window):
 	boxes = []
 
 	def add_message_box(hwnd, extra):
-		if hwnd != window.window.hwnd and recorder.win32gui.GetClassName(hwnd) == "#32770":
+		# A message box is visible once its controls are created
+		if hwnd != window.window.hwnd and recorder.win32gui.GetClassName(hwnd) == "#32770" and \
+				recorder.win32gui.IsWindowVisible(hwnd):
 			boxes.append(hwnd)
 		return True
 

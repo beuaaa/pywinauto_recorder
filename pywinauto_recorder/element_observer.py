@@ -1,3 +1,4 @@
+import os
 import overlay_arrows_and_more as oaam
 from pywinauto_recorder.core import path_separator, get_wrapper_path, get_entry
 from pywinauto import Desktop
@@ -11,7 +12,13 @@ wrapper_old_info_tip = None
 common_path_info_tip = ''
 
 
-def _display_info_tooltip(desktop, info_overlay, screen_width):
+def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id=None):
+	"""
+	It displays the information of the element under the mouse cursor.
+
+	:param recorder_process_id: The process id of Pywinauto Recorder: the information of its windows, like its Settings
+		window, is not displayed
+	"""
 	global wrapper_old_info_tip
 	global common_path_info_tip
 	tooltip_width = 500
@@ -21,6 +28,12 @@ def _display_info_tooltip(desktop, info_overlay, screen_width):
 	wrapper = desktop.from_point(x, y)
 	
 	if wrapper is None:
+		return
+	if recorder_process_id is not None and wrapper.element_info.process_id == recorder_process_id:
+		if wrapper_old_info_tip is not None:  # the information of the previous element is erased
+			wrapper_old_info_tip = None
+			info_overlay.clear_all()
+			info_overlay.refresh()
 		return
 	
 	common_path_info_tip = ''
@@ -186,7 +199,7 @@ def _display_info_tooltip(desktop, info_overlay, screen_width):
 	info_overlay.refresh()
 
 
-def task(info_mode_event, info_mode_quit_event):
+def task(info_mode_event, info_mode_quit_event, recorder_process_id=None):
 	global wrapper_old_info_tip
 	global common_path_info_tip
 	screen_width = GetSystemMetrics(0)
@@ -195,7 +208,7 @@ def task(info_mode_event, info_mode_quit_event):
 	while not info_mode_quit_event.is_set():
 		try:
 			if info_mode_event.is_set():
-					_display_info_tooltip(desktop, info_overlay, screen_width)
+					_display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id)
 			else:
 				info_overlay.clear_all()
 				info_overlay.refresh()
@@ -217,7 +230,8 @@ class ElementInfoTooltip:
 		self.info_mode_quit.clear()
 		self.info_mode = Event()
 		self.info_mode.clear()
-		self.process = Process(target=task, args=(self.info_mode, self.info_mode_quit))
+		# The tooltip is displayed by another process: it is given the process id of Pywinauto Recorder
+		self.process = Process(target=task, args=(self.info_mode, self.info_mode_quit, os.getpid()))
 		self.process.start()
 	
 	def show(self):
