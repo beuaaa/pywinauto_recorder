@@ -2193,6 +2193,20 @@ def test_open_settings_saves_and_applies_the_new_settings(launcher, monkeypatch,
 	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode) == (tmp_path, True)
 
 
+def test_icons_of_the_tray_menu_and_of_the_settings_window_are_in_the_icons_folder():
+	"""
+	Tests that the icons of the tray menu (in pywinauto_recorder.py) and of the Settings window are in the folder of the
+	icons: a missing icon is not displayed.
+	"""
+	from pywinauto_recorder import settings_window
+	launcher_path = pathlib.Path(__file__).resolve().parents[1] / "pywinauto_recorder.py"
+	tray_icons = re.findall(r'Path\("([\w.-]+\.ico)"\)', launcher_path.read_text(encoding="utf-8"))
+	assert "folder-with-contents.ico" in tray_icons  # "Open output folder"
+	assert {"components.ico", "home.ico"} <= set(settings_window._ICON_NAMES)
+	for name in tray_icons + list(settings_window._ICON_NAMES):
+		assert (settings_window.ICONS_FOLDER / name).is_file(), name
+
+
 def test_open_folder_creates_the_folder(monkeypatch, tmp_path):
 	"""Tests that the folder opened in the Explorer is created if needed."""
 	from pywinauto_recorder import settings_window

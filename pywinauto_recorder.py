@@ -593,7 +593,7 @@ if __name__ == '__main__':
 		icon_record = str(path_icons / Path("record.ico"))
 		icon_stop = str(path_icons / Path("stop.ico"))
 		icon_play = str(path_icons / Path("play.ico"))
-		icon_folder = str(path_icons / Path("folder.ico"))
+		icon_folder_with_contents = str(path_icons / Path("folder-with-contents.ico"))
 		icon_search = str(path_icons / Path("search.ico"))
 		icon_light_on = str(path_icons / Path("light-on.ico"))
 		icon_settings = str(path_icons / Path("settings.ico"))
@@ -645,7 +645,7 @@ if __name__ == '__main__':
 		                ['Start displaying element info\tCTRL+SHIFT+D', icon_play, action_display_element_info],
 		                ['Start Smart mode\t\tCTRL+ALT+S', icon_stop, action_smart_mode],
 		                ['- - - - - -', None, hello],
-		                ['Open output folder', icon_folder, action_open_explorer],
+		                ['Open output folder', icon_folder_with_contents, action_open_explorer],
 		                ['Settings...', icon_settings, action_settings],
 		                ['- - - - - -', None, hello],
 		                ['Help', icon_help, [
