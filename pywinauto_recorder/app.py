@@ -24,7 +24,7 @@ import pyperclip
 import threading
 import webbrowser
 from .recorder import Recorder, RecorderMode, IconSet, _overlay_add_mode_icon, _overlay_add_progress_icon
-from .recorder import HOTKEY_RECORD, HOTKEY_SMART_MODE, HOTKEY_ELEMENT_INFO, HOTKEY_COPY_CODE
+from .keyboard_shortcuts import DEFAULT_SHORTCUTS
 from .settings import DEFAULT_OUTPUT_FOLDER, load_settings, save_settings
 from .settings_window import open_settings_window, close_settings_window, open_folder
 from win32api import GetSystemMetrics, GetCursorPos
@@ -489,7 +489,7 @@ def show_about(recorder):
 	if recorder.mode == RecorderMode.RECORD:
 		recorder.stop_recording()
 	recorder.mode = RecorderMode.STOP
-	display_splash_screen()
+	display_splash_screen(recorder.keyboard_shortcuts)
 
 
 def open_output_folder(recorder):
@@ -515,6 +515,7 @@ def apply_settings(recorder, settings):
 	recorder.output_folder = settings.output_folder_path
 	recorder.relative_coordinate_mode = settings.relative_coordinates
 	recorder.process_menu_click_mode = settings.menu_click
+	recorder.keyboard_shortcuts = settings.keyboard_shortcuts
 
 
 def open_settings(recorder, icons_folder=ICONS_FOLDER):
@@ -548,6 +549,18 @@ def open_web_site():
 	webbrowser.open(WEB_SITE)
 
 
+def menu_label(label, keyboard_shortcut, tabs="\t"):
+	"""
+	It returns the label of an item of the tray menu, with its keyboard shortcut.
+
+	:param label: The label of the item
+	:param keyboard_shortcut: The keyboard shortcut, like 'CTRL+ALT+R', empty if the action has no keyboard shortcut
+	:param tabs: The tabulations between the label and the keyboard shortcut
+	:return: The label of the item
+	"""
+	return label + tabs + keyboard_shortcut if keyboard_shortcut else label
+
+
 def build_menu(recorder, clipboard_replay, icons):
 	"""
 	Returns the entries of the tray menu.
@@ -569,9 +582,12 @@ def build_menu(recorder, clipboard_replay, icons):
 	def displaying_info():
 		return recorder.mode == RecorderMode.INFO
 
+	def shortcut(action):
+		return recorder.keyboard_shortcuts.get(action, '')
+
 	return [
 		MenuItem(
-			lambda: ("Stop recording" if recording() else "Start recording") + "\t\t" + HOTKEY_RECORD,
+			lambda: menu_label("Stop recording" if recording() else "Start recording", shortcut('record'), "\t\t"),
 			lambda: icons.stop if recording() else icons.record,
 			action=lambda tray: toggle_recording(recorder), enabled=no_replay),
 		MenuItem(
@@ -579,11 +595,14 @@ def build_menu(recorder, clipboard_replay, icons):
 			lambda: icons.play if no_replay() else icons.stop,
 			action=lambda tray: clipboard_replay.start(pyperclip.paste()), enabled=no_replay),
 		MenuItem(
-			lambda: ("Stop" if displaying_info() else "Start") + " displaying element information\t" + HOTKEY_ELEMENT_INFO,
+			lambda: menu_label(
+				("Stop" if displaying_info() else "Start") + " displaying element information",
+				shortcut('element_info')),
 			lambda: icons.stop if displaying_info() else icons.search,
 			action=lambda tray: recorder.toggle_element_info(), enabled=no_replay),
 		MenuItem(
-			lambda: ("Stop" if recorder.smart_mode else "Start") + " Smart mode\t\t" + HOTKEY_SMART_MODE,
+			lambda: menu_label(
+				("Stop" if recorder.smart_mode else "Start") + " Smart mode", shortcut('smart_mode'), "\t\t"),
 			lambda: icons.stop if recorder.smart_mode else icons.light_on,
 			action=lambda tray: setattr(recorder, "smart_mode", not recorder.smart_mode), enabled=no_replay),
 		MENU_SEPARATOR,
@@ -691,7 +710,7 @@ _SPLASH_LINE_HEIGHT = 22.4
 
 def _splash_screen_text_lines(version_line):
 	"""
-	Returns the lines of text of the splash screen, with the keyboard shortcuts.
+	Returns the lines of text of the splash screen, without the columns between the icons (see _splash_screen_columns).
 
 	:param version_line: The line about the version of Pywinauto Recorder
 	:return: A list of 24 lines. The last one, the message to continue, is set by display_splash_screen.
@@ -699,17 +718,31 @@ def _splash_screen_text_lines(version_line):
 	text_lines = [''] * _SPLASH_NB_LINES
 	text_lines[6] = version_line
 	text_lines[7] = 'by David Pratmarty'
-	text_lines[9] = 'Record / Stop                            Smart mode On / Off'
-	text_lines[10] = HOTKEY_RECORD + ' ' * 38 + HOTKEY_SMART_MODE
-	text_lines[12] = 'Search algorithm speed        Display / Hide information'
-	text_lines[13] = ' ' * 55 + HOTKEY_ELEMENT_INFO
-	text_lines[15] = 'Copy python code in clipboard          Click on "Quit" in'
-	text_lines[16] = HOTKEY_COPY_CODE + ' ' * 32 + 'tray menu to quit'
 	text_lines[18] = 'To replay your recorded file you can:                          '
 	text_lines[19] = '- Drag and drop it on pywinauto_recorder.exe            '
 	text_lines[20] = '- Click on "Start replaying clipboard" in tray menu       '
 	text_lines[21] = '- Run "python.exe recorded_file.py"                           '
 	return text_lines
+
+
+def _splash_screen_columns(keyboard_shortcuts=None):
+	"""
+	Returns the texts of the 2 columns of the splash screen, between the icons of the actions: their titles, and their
+	keyboard shortcuts.
+
+	:param keyboard_shortcuts: The keyboard shortcuts of the actions, by action name (see Recorder.keyboard_shortcuts),
+		None for the default ones
+	:return: The lines of the columns: (the line of the splash screen, the text of the left column, the text of the
+		right column)
+	"""
+	shortcuts = dict(DEFAULT_SHORTCUTS, **(keyboard_shortcuts or {}))
+	return [
+		(9, 'Record / Stop', 'Smart mode On / Off'),
+		(10, shortcuts['record'], shortcuts['smart_mode']),
+		(12, 'Search algorithm speed', 'Display / Hide information'),
+		(13, '', shortcuts['element_info']),
+		(15, 'Copy python code in clipboard', 'Click on "Quit" in'),
+		(16, shortcuts['copy_code'], 'tray menu to quit')]
 
 
 def _splash_rectangle():
@@ -756,11 +789,13 @@ def _draw_splash_background(overlay, rectangle):
 	overlay_add_pywinauto_recorder_icon(overlay, x + w / 2 - 200 / 2, y + 30)
 
 
-def _draw_splash_foreground(overlay, rectangle, text_lines, n):
+def _draw_splash_foreground(overlay, rectangle, text_lines, n, columns=()):
 	"""
 	It draws the texts and the icons of the splash screen.
 
 	:param n: The number of the frame: the record/stop icon and the progress icon are animated
+	:param columns: The texts of the columns between the icons (see _splash_screen_columns): the left column is
+		aligned on the left, and the right one on the right: the keyboard shortcuts are under the titles of the actions
 	"""
 	splash_left, splash_top, splash_right, _ = rectangle
 	line_height = _SPLASH_LINE_HEIGHT
@@ -771,6 +806,13 @@ def _draw_splash_foreground(overlay, rectangle, text_lines, n):
 			text=text_line, font_size=44 if i < 2 else 20, text_color=(254, 255, 255), color=(255, 255, 255),
 			geometry=oaam.Shape.rectangle, thickness=0
 		)
+	for line, left_text, right_text in columns:
+		for text, alignment in ((left_text, 'LEFT'), (right_text, 'RIGHT')):
+			# A text without shape: the rectangle of a shape would erase the text of the other column
+			overlay.add(
+				x=splash_left + 120, y=splash_top + line * line_height, width=_SPLASH_WIDTH - 240, height=line_height,
+				text=text, font_size=20, text_color=(254, 255, 255),
+				text_format='win32con.DT_' + alignment + ' | win32con.DT_SINGLELINE | win32con.DT_VCENTER')
 	if n % 6 in [0, 1, 2]:
 		_overlay_add_mode_icon(overlay, IconSet.hicon_record, splash_left + 50, splash_top + line_height * 8.7)
 	else:
@@ -784,13 +826,17 @@ def _draw_splash_foreground(overlay, rectangle, text_lines, n):
 	overlay.refresh()
 
 
-def display_splash_screen():
+def display_splash_screen(keyboard_shortcuts=None):
 	"""
 	It displays the splash screen, with the version and the keyboard shortcuts, until the mouse cursor moves out of it.
 
 	If the mouse cursor is not over the splash screen when it is displayed, it waits until the mouse cursor moves over it.
+
+	:param keyboard_shortcuts: The keyboard shortcuts of the actions, by action name (see Recorder.keyboard_shortcuts),
+		None for the default ones
 	"""
 	text_lines = _splash_screen_text_lines(check_version())
+	columns = _splash_screen_columns(keyboard_shortcuts)
 	splash_foreground = oaam.Overlay(transparency=0.0)
 	time.sleep(0.2)
 	splash_background = oaam.Overlay(transparency=0.1)
@@ -804,7 +850,7 @@ def display_splash_screen():
 			message_to_continue = 'To continue: move the mouse cursor over this window'
 		n = 0
 		while True:
-			_draw_splash_foreground(splash_foreground, rectangle, text_lines, n)
+			_draw_splash_foreground(splash_foreground, rectangle, text_lines, n, columns)
 			time.sleep(0.4)
 			text_lines[_SPLASH_NB_LINES - 1] = message_to_continue if n % 2 == 0 else ''  # the message blinks
 			n = n + 1
@@ -874,7 +920,7 @@ def run_interactive(args):
 	recorder = Recorder()
 	apply_settings(recorder, load_settings())
 	if not args.no_splash_screen:
-		display_splash_screen()
+		display_splash_screen(recorder.keyboard_shortcuts)
 	icons = TrayIcons()
 	clipboard_replay = ClipboardReplay(recorder)
 
