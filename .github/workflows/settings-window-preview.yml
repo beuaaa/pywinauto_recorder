@@ -1,0 +1,48 @@
+# Temporary workflow (not merged): tests of the Settings window and screenshots on a Windows runner
+name: Settings window preview
+
+on:
+  push:
+    branches: [ claude/settings-window-1.0 ]
+  workflow_dispatch:
+
+jobs:
+  preview:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.8", "3.14"]
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install flake8 pytest
+        pip install -r requirements.txt
+    - name: Lint with flake8
+      run: flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+    - name: Tests
+      run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -v
+    - name: Screenshots
+      if: always()
+      env:
+        PYTHONPATH: ${{ github.workspace }}
+      run: |
+        python ci_preview/settings_screenshots.py screenshots
+        python ci_preview/tray_menu_screenshots.py screenshots
+    - name: Print the screenshots
+      if: always()
+      run: |
+        python -c "import base64, glob; [print('PNG', f, i, base64.b64encode(open(f, 'rb').read()).decode()[i:i + 50000]) for f in sorted(glob.glob('screenshots/*.png')) for i in range(0, len(base64.b64encode(open(f, 'rb').read())), 50000)]"
+        type screenshots\log.txt
+        type screenshots\tray_log.txt
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: screenshots-${{ matrix.python-version }}
+        path: screenshots
