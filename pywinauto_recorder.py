@@ -80,6 +80,8 @@ if "__compiled__" in globals():
 	clear_comtypes_cache_after_update()
 
 from pywinauto_recorder.recorder import Recorder, IconSet, _overlay_add_mode_icon, _overlay_add_progress_icon  # noqa: E402
+from pywinauto_recorder.settings import DEFAULT_OUTPUT_FOLDER, load_settings, save_settings  # noqa: E402
+from pywinauto_recorder.settings_window import open_settings_window, close_settings_window, open_folder  # noqa: E402
 from win32api import GetSystemMetrics, GetCursorPos
 import time
 
@@ -242,14 +244,6 @@ class SysTrayIcon(object):
 			else:
 				menu_options[3][0] = "Stop Smart mode\t\tCTRL+ALT+S"
 				menu_options[3][1] = icon_stop
-			if not recorder.relative_coordinate_mode:
-				menu_options[6][2][0][1] = icon_cross
-			else:
-				menu_options[6][2][0][1] = icon_check
-			if not recorder.process_menu_click_mode:
-				menu_options[6][2][1][1] = icon_cross
-			else:
-				menu_options[6][2][1][1] = icon_check
 		for option_text, option_icon, option_action, option_id in menu_options[::-1]:
 			if option_icon:
 				option_icon = self.prep_menu_icon(option_icon)
@@ -524,6 +518,47 @@ def replay_clipboard(recorder):
 		recorder.playback(pyperclip.paste(), wait_for_enter=False)
 
 
+def apply_settings(recorder, settings):
+	"""
+	It applies the settings of the Settings window to the recorder.
+
+	:param recorder: The Recorder
+	:param settings: The settings (see pywinauto_recorder.settings)
+	"""
+	recorder.output_folder = settings.output_folder_path
+	recorder.relative_coordinate_mode = settings.relative_coordinates
+	recorder.process_menu_click_mode = settings.menu_click
+
+
+def open_settings(recorder, icons_folder):
+	"""
+	It opens the Settings window ("Settings..." in the tray menu). When its OK button is pressed, the new settings are
+	saved in config.ini and applied to the recorder.
+
+	:param recorder: The Recorder
+	:param icons_folder: The folder of the icons
+	:return: The SettingsWindow
+	"""
+	def save_and_apply(settings):
+		save_settings(settings)
+		apply_settings(recorder, settings)
+
+	return open_settings_window(load_settings(), on_ok=save_and_apply, icons_folder=icons_folder)
+
+
+def open_output_folder(recorder):
+	"""
+	It opens the folder of the recorded scripts in the Explorer ("Open output folder" in the tray menu).
+
+	:param recorder: The Recorder
+	"""
+	folder = recorder.output_folder or DEFAULT_OUTPUT_FOLDER
+	try:
+		open_folder(folder)
+	except OSError as error:
+		print("Cannot open the output folder '" + str(folder) + "': " + str(error))
+
+
 if __name__ == '__main__':
 	if not get_AC_line_status():
 		windll.user32.MessageBoxW(0, "Not plugging your laptop in the AC Power can dramatically slow down Pywinauto Recorder.",
@@ -537,6 +572,7 @@ if __name__ == '__main__':
 		"--no_splash_screen", help="Does not display the splash screen", action='store_true')
 	args = parser.parse_args()
 	recorder = Recorder()
+	apply_settings(recorder, load_settings())
 	if args.filename:
 		from pywinauto_recorder.player import *
 		if os_path_isfile(args.filename):
@@ -587,15 +623,11 @@ if __name__ == '__main__':
 		def action_smart_mode(sys_tray_icon):
 			recorder.smart_mode = not recorder.smart_mode
 
-		def action_relative_coordinates(sys_tray_icon):
-			recorder.relative_coordinate_mode = not recorder.relative_coordinate_mode
-
-		def action_process_menu_click(sys_tray_icon):
-			recorder.process_menu_click_mode = not recorder.process_menu_click_mode
+		def action_settings(sys_tray_icon):
+			open_settings(recorder, path_icons)
 
 		def action_open_explorer(sys_tray_icon):
-			pywinauto_recorder_path = Path.home() / Path("Pywinauto recorder")
-			os.system('explorer "' + str(pywinauto_recorder_path) + '"')
+			open_output_folder(recorder)
 
 		def action_display_help(sys_tray_icon):
 			recorder.mode = "Stop"
@@ -614,11 +646,7 @@ if __name__ == '__main__':
 		                ['Start Smart mode\t\tCTRL+ALT+S', icon_stop, action_smart_mode],
 		                ['- - - - - -', None, hello],
 		                ['Open output folder', icon_folder, action_open_explorer],
-		                ['Process events', icon_settings, [
-			                ['% relative coordinates', icon_cross, action_relative_coordinates],
-			                ['menu_click', icon_cross, action_process_menu_click],
-			                ['set_text', icon_cross, hello],
-			                ['set_combobox', icon_cross, hello], ]],
+		                ['Settings...', icon_settings, action_settings],
 		                ['- - - - - -', None, hello],
 		                ['Help', icon_help, [
 			                ['About', icon_comments, action_display_help],
@@ -627,6 +655,7 @@ if __name__ == '__main__':
 		
 		def bye(sys_tray_icon):
 			print("bye---->")
+			close_settings_window()
 			recorder.quit()
 			while recorder.is_alive():
 				time.sleep(0.5)

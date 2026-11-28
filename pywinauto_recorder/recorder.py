@@ -6,8 +6,11 @@ import sys
 import os
 import traceback
 import time
+from pathlib import Path
 import win32api
 import win32con
+import win32gui
+import win32process
 from threading import Thread
 import pywinauto
 import overlay_arrows_and_more as oaam
@@ -22,6 +25,7 @@ from .core import path_separator, type_separator, Strategy, is_int, \
 from .core import find_elements as not_ttl_cached_find_elements
 #from .core import find_elements
 from .player import playback
+from .settings import DEFAULT_OUTPUT_FOLDER
 from cachetools import func
 
 
@@ -81,12 +85,58 @@ def _compute_dx_dy(x, y, rectangle):
 	return (dx, dy)
 
 
-def _write_in_file(events, relative_coordinate_mode=False):
-	from pathlib import Path
-	home_dir = Path.home() / 'Pywinauto recorder'
-	home_dir.mkdir(parents=True, exist_ok=True)
-	record_file_name = home_dir / Path('recorded ' + time.asctime().replace(':', '_') + '.py')
-	print('Recording in file: ' + str(record_file_name.absolute()))
+def _is_window_of_this_process(window_handle):
+	"""
+	Returns True if a window belongs to Pywinauto Recorder, like its Settings window or the menu of its tray icon: the
+	actions in these windows are not recorded.
+
+	:param window_handle: The handle of a window, or of one of its controls
+	:return: True if the window belongs to this process
+	"""
+	if not window_handle:
+		return False
+	try:
+		return win32process.GetWindowThreadProcessId(window_handle)[1] == os.getpid()
+	except Exception:  # pywintypes.error, for a window that does not exist any more for example
+		return False
+
+
+def _write_script(script, output_folder=None):
+	"""
+	It writes a recorded script in a new file "recorded <date>.py".
+
+	:param script: The Python code of the script
+	:param output_folder: The folder of the file, or None for DEFAULT_OUTPUT_FOLDER. If this folder cannot be created or
+		written, on a disconnected drive for example, the file is written in DEFAULT_OUTPUT_FOLDER.
+	:return: The path of the file
+	"""
+	file_name = 'recorded ' + time.asctime().replace(':', '_') + '.py'
+	folders = [Path(output_folder), DEFAULT_OUTPUT_FOLDER] if output_folder else [DEFAULT_OUTPUT_FOLDER]
+	for folder in folders:
+		record_file_name = folder / file_name
+		try:
+			folder.mkdir(parents=True, exist_ok=True)
+			with codecs.open(str(record_file_name), "w", encoding=sys.getdefaultencoding()) as f:
+				f.write(script)
+		except OSError as error:
+			if folder is folders[-1]:
+				raise
+			print("Cannot write in the output folder '" + str(folder) + "' (" + str(error) + "): the script is "
+			      "written in '" + str(DEFAULT_OUTPUT_FOLDER) + "'.")
+			continue
+		print('Recording in file: ' + str(record_file_name.absolute()))
+		return record_file_name
+
+
+def _write_in_file(events, relative_coordinate_mode=False, output_folder=None):
+	"""
+	It writes the Python script of the recorded events in a new file, and copies it to the clipboard.
+
+	:param events: The recorded events, processed by _process_events
+	:param relative_coordinate_mode: True to write the position of the clicks in the elements, in %
+	:param output_folder: The folder of the file, or None for the default folder (see _write_script)
+	:return: The path of the file
+	"""
 	script = "# encoding: {}\n\n".format(sys.getdefaultencoding())
 	script += "from pywinauto_recorder.player import *\n\n"
 	common_path = ''
@@ -162,8 +212,7 @@ def _write_in_file(events, relative_coordinate_mode=False):
 			elif isinstance(e_i, MenuEvent):
 				script += 'menu_click(u"' + _escape_special_char(e_i.menu_path) + '")\n'
 		i += 1
-	with codecs.open(record_file_name, "w", encoding=sys.getdefaultencoding()) as f:
-		f.write(script)
+	record_file_name = _write_script(script, output_folder)
 	pyperclip.copy(script)
 	return record_file_name
 
@@ -764,6 +813,8 @@ class Recorder(Thread):
 		self._process_menu_click_mode = False
 		self._smart_mode = False
 		self._relative_coordinate_mode = False
+		self.output_folder = None
+		"""The folder of the recorded scripts, or None for settings.DEFAULT_OUTPUT_FOLDER (see the Settings window)."""
 		self.wrapper_old_info_tip = None
 		self.common_path_info_tip = ""
 		self.last_element_event = None
@@ -842,9 +893,11 @@ class Recorder(Thread):
 
 	def __mouse_on(self, mouse_event):
 		if self.mode == "Record":
-			if isinstance(mouse_event, mouse.MoveEvent) and (len(self.event_list) > 0):
-				if isinstance(self.event_list[-1], mouse.MoveEvent):
+			if isinstance(mouse_event, mouse.MoveEvent):
+				if self.event_list and isinstance(self.event_list[-1], mouse.MoveEvent):
 					self.event_list = self.event_list[:-1]
+			elif _is_window_of_this_process(win32gui.WindowFromPoint(win32api.GetCursorPos())):
+				return  # the clicks in a window of Pywinauto Recorder, like its Settings window, are not recorded
 			self.event_list.append(mouse_event)
 			
 	def __start_stop_recording_by_key(self):
@@ -899,7 +952,8 @@ class Recorder(Thread):
 				(e.name, e.event_type) == ('D', 'up') and
 				set([key_to_scan_codes("shift")[0], key_to_scan_codes("ctrl")[0]]).issubset(keyboard._pressed_events)):
 			self.__start_stop_displaying_info_by_key()
-		elif self.mode == "Record":
+		elif self.mode == "Record" and not _is_window_of_this_process(win32gui.GetForegroundWindow()):
+			# The keys typed in a window of Pywinauto Recorder, like its Settings window, are not recorded
 			self.event_list.append(e)
 
 
@@ -996,6 +1050,12 @@ class Recorder(Thread):
 				# The elements are searched in the window under the mouse cursor. Before, this window was set with
 				# set_native_window_handle, which also restricted the searches of a replay to this window.
 				self._window_handle = window.handle
+				if _is_window_of_this_process(self._window_handle):
+					# A window of Pywinauto Recorder, like its Settings window: its elements are neither colored nor
+					# recorded
+					self.main_overlay.refresh()
+					time.sleep(0.1)
+					continue
 				""" """
 				
 				wrapper_path = get_wrapper_path(wrapper)
@@ -1226,7 +1286,8 @@ class Recorder(Thread):
 			self.started_recording_with_keyboard = False
 			_process_events(events, process_menu_click=self.process_menu_click_mode)
 			_clean_events(events)
-			return _write_in_file(events, relative_coordinate_mode=self.relative_coordinate_mode)
+			return _write_in_file(
+				events, relative_coordinate_mode=self.relative_coordinate_mode, output_folder=self.output_folder)
 		self.main_overlay.clear_all()
 		_overlay_add_mode_icon(self.main_overlay, IconSet.hicon_stop, 10, 10)
 		self.main_overlay.refresh()

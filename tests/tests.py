@@ -1,10 +1,12 @@
 import builtins
 import io
+import os
 import pathlib
 import re
 import socket
 import ssl
 import sys
+import threading
 import time
 import types
 import urllib.error
@@ -12,7 +14,9 @@ import warnings
 import pytest
 from pywinauto_recorder.core import get_entry_list, get_entry, match_entry_list, get_sorted_region
 from pywinauto_recorder import core, player, recorder
+from pywinauto_recorder import settings as recorder_settings
 from pywinauto_recorder.player import UIPath, PlayerSettings, FailedSearch, click
+from pywinauto_recorder.settings import DEFAULT_OUTPUT_FOLDER, Settings, load_settings, save_settings
 
 
 ################################################################################################
@@ -1913,3 +1917,456 @@ def test_recorder_loop_does_not_restrict_the_searches_of_the_player(monkeypatch)
 	recorder.Recorder.run(fake_recorder)
 	assert core.get_native_window_handle() is None
 	assert fake_recorder._window_handle == 5
+
+
+def test_recorder_does_not_search_in_the_windows_of_pywinauto_recorder(monkeypatch):
+	"""
+	Tests that the loop of the recorder neither colors nor records the elements of a window of Pywinauto Recorder, like
+	its Settings window.
+	"""
+	comtypes_client = types.SimpleNamespace(_code_cache=types.SimpleNamespace(_find_gen_dir=lambda: "gen"))
+	monkeypatch.setitem(sys.modules, "comtypes", types.SimpleNamespace(client=comtypes_client))
+	monkeypatch.setitem(sys.modules, "comtypes.client", comtypes_client)
+	for name in ("hook", "start_recording", "unhook_all"):
+		monkeypatch.setattr(recorder.keyboard, name, lambda *args: None)
+	monkeypatch.setattr(recorder.keyboard, "stop_recording", lambda: ["event"])  # the keyboard hook works
+	for name in ("hook", "unhook_all"):
+		monkeypatch.setattr(recorder.mouse, name, lambda *args: None)
+	monkeypatch.setattr(recorder.win32api, "keybd_event", lambda *args: None)
+	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (1, 2))
+	monkeypatch.setattr(recorder, "_is_window_of_this_process", lambda window_handle: window_handle == 7)
+	searched_paths = []
+	monkeypatch.setattr(recorder, "get_wrapper_path", lambda wrapper: searched_paths.append(wrapper) or "")
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	refreshes = []
+	fake_recorder = types.SimpleNamespace(
+		mode="Initializing", event_list=[], _Recorder__key_on=None, _Recorder__mouse_on=None,
+		main_overlay=types.SimpleNamespace(
+			clear_all=lambda: None, refresh=lambda: refreshes.append("refresh"), quit=lambda: None))
+
+	def from_point(x, y):
+		fake_recorder.mode = "Quit"  # this loop is the last one
+		return types.SimpleNamespace(handle=7, parent=lambda: None)
+
+	fake_recorder.desktop = types.SimpleNamespace(from_point=from_point)
+	recorder.Recorder.run(fake_recorder)
+	assert searched_paths == []
+	assert refreshes == ["refresh"]  # the rectangles of the previous element are erased
+
+
+@pytest.mark.parametrize("window_handle, process_id, expected", [
+	(5, "this process", True),
+	(5, 99999999, False),
+	(0, "this process", False),
+	(None, "this process", False),
+	(6, "error", False),
+])
+def test_is_window_of_this_process(monkeypatch, window_handle, process_id, expected):
+	"""Tests that the recorder recognizes the windows of Pywinauto Recorder, like its Settings window."""
+	def get_window_thread_process_id(handle):
+		if process_id == "error":
+			raise Exception("Invalid window handle.")
+		return 1, os.getpid() if process_id == "this process" else process_id
+
+	monkeypatch.setattr(recorder.win32process, "GetWindowThreadProcessId", get_window_thread_process_id)
+	assert recorder._is_window_of_this_process(window_handle) is expected
+
+
+@pytest.fixture
+def fake_hooks(monkeypatch):
+	"""The mouse cursor is over the window 7, which belongs to Pywinauto Recorder, and the window 8 is in the foreground."""
+	windows = types.SimpleNamespace(under_the_cursor=7, foreground=8)
+	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (1, 2))
+	monkeypatch.setattr(recorder.win32gui, "WindowFromPoint", lambda point: windows.under_the_cursor)
+	monkeypatch.setattr(recorder.win32gui, "GetForegroundWindow", lambda: windows.foreground)
+	monkeypatch.setattr(recorder, "_is_window_of_this_process", lambda window_handle: window_handle == 7)
+	return windows
+
+
+def test_the_clicks_in_the_windows_of_pywinauto_recorder_are_not_recorded(fake_hooks):
+	"""Tests that the clicks and the turns of the mouse wheel in the Settings window are not recorded."""
+	fake_recorder = types.SimpleNamespace(mode="Record", event_list=[])
+	mouse_on = recorder.Recorder._Recorder__mouse_on
+	mouse_on(fake_recorder, _button("down"))
+	mouse_on(fake_recorder, recorder.mouse.WheelEvent(1, 1.0))
+	mouse_on(fake_recorder, _move(1, 2))
+	mouse_on(fake_recorder, _move(3, 4))  # the moves are recorded: only the last one is kept
+	assert fake_recorder.event_list == [_move(3, 4)]
+	fake_hooks.under_the_cursor = 9  # a window of another application
+	mouse_on(fake_recorder, _button("down"))
+	assert fake_recorder.event_list == [_move(3, 4), _button("down")]
+
+
+def test_the_keys_typed_in_the_windows_of_pywinauto_recorder_are_not_recorded(fake_hooks):
+	"""Tests that the keys typed in the Settings window, when it is in the foreground, are not recorded."""
+	fake_recorder = types.SimpleNamespace(mode="Record", event_list=[])
+	key_on = recorder.Recorder._Recorder__key_on
+	key_on(fake_recorder, _key("down", "a"))
+	fake_hooks.foreground = 7  # the Settings window
+	key_on(fake_recorder, _key("down", "b"))
+	assert [event.name for event in fake_recorder.event_list] == ["a"]
+
+
+################################################################################################
+#                                     Tests of the settings                                    #
+################################################################################################
+
+def test_load_settings_without_configuration_file(tmp_path):
+	"""Tests that the settings have their default values when the configuration file does not exist."""
+	assert load_settings(tmp_path / "config.ini") == Settings(output_folder="", relative_coordinates=False, menu_click=False)
+
+
+def test_settings_are_saved_and_loaded(tmp_path):
+	"""Tests that the saved settings are loaded again, and that a new configuration file has the window filtering."""
+	config_file = tmp_path / "Pywinauto recorder" / "config.ini"
+	settings = Settings(output_folder=str(tmp_path / "scripts"), relative_coordinates=True, menu_click=False)
+	save_settings(settings, config_file)
+	assert load_settings(config_file) == settings
+	text = config_file.read_text(encoding="utf-8")
+	assert text.startswith(recorder_settings.DEFAULT_CONFIG_TEXT.rstrip())
+	assert "relative_coordinates = yes\nmenu_click = no\n" in text
+
+
+def test_save_settings_keeps_the_other_lines(tmp_path):
+	"""Tests that the window filtering, the comments, the other sections and the line breaks of Windows are kept."""
+	config_file = tmp_path / "config.ini"
+	lines = [
+		"[window_filtering]", "    mode = admit_windows", "    admit_windows = ['Notepad']", "    ignore_windows = []",
+		"", "; my comment", "[generated_code]", "# menu_click is useful for Notepad", "menu_click = no", "",
+		"[my_section]", "my_option = 1"]
+	config_file.write_bytes("\r\n".join(lines).encode("utf-8") + b"\r\n")
+	save_settings(Settings(output_folder="", relative_coordinates=True, menu_click=True), config_file)
+	new_lines = config_file.read_bytes().decode("utf-8").split("\r\n")
+	assert new_lines == [
+		"[window_filtering]", "    mode = admit_windows", "    admit_windows = ['Notepad']", "    ignore_windows = []",
+		"", "; my comment", "[generated_code]", "# menu_click is useful for Notepad", "menu_click = yes",
+		"relative_coordinates = yes", "", "[my_section]", "my_option = 1", "",
+		"[output]", "# Folder of the recorded scripts (empty: the folder of this file)", "folder =", ""]
+
+
+def test_save_settings_replaces_the_values(tmp_path):
+	"""Tests that the values of the settings are replaced, even a value written on several lines."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text(
+		"[output]\nfolder = D:\\a\n    b\n    # comment\n[generated_code]\nMenu_Click: yes\nrelative_coordinates = no\n",
+		encoding="utf-8")
+	save_settings(Settings(output_folder="E:\\scripts", relative_coordinates=True, menu_click=False), config_file)
+	assert config_file.read_text(encoding="utf-8") == (
+		"[output]\nfolder = E:\\scripts\n    # comment\n[generated_code]\nMenu_Click = no\nrelative_coordinates = yes\n")
+	assert load_settings(config_file) == Settings(output_folder="E:\\scripts", relative_coordinates=True, menu_click=False)
+
+
+@pytest.mark.parametrize("output_folder", ["", "  ", str(DEFAULT_OUTPUT_FOLDER), '"' + str(DEFAULT_OUTPUT_FOLDER) + '"'])
+def test_the_default_output_folder_is_saved_as_an_empty_value(tmp_path, output_folder):
+	"""Tests that the default output folder is saved as an empty value: the configuration file keeps working when the
+	home folder of the user changes."""
+	config_file = tmp_path / "config.ini"
+	save_settings(Settings(output_folder=output_folder), config_file)
+	assert "\nfolder =\n" in config_file.read_text(encoding="utf-8")
+	assert load_settings(config_file).output_folder_path == DEFAULT_OUTPUT_FOLDER
+
+
+def test_load_settings_with_wrong_values(tmp_path, capsys):
+	"""Tests that a setting that cannot be read has its default value, and that the error is printed."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text("[generated_code]\nmenu_click = maybe\nrelative_coordinates = on\n", encoding="utf-8")
+	assert load_settings(config_file) == Settings(output_folder="", relative_coordinates=True, menu_click=False)
+	assert "'menu_click' must be 'yes' or 'no'" in capsys.readouterr().out
+	config_file.write_text("folder = without section\n", encoding="utf-8")
+	assert load_settings(config_file) == Settings()
+	assert "the default settings are used" in capsys.readouterr().out
+
+
+def test_configuration_file_in_the_encoding_of_windows(tmp_path, monkeypatch):
+	"""Tests that a configuration file written in the encoding of Windows by a text editor is read, and stays in this
+	encoding."""
+	monkeypatch.setattr(recorder_settings.locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252")
+	config_file = tmp_path / "config.ini"
+	config_file.write_bytes("[output]\nfolder = C:\\Users\\Hélène\\scripts\n".encode("cp1252"))
+	settings = load_settings(config_file)
+	assert settings.output_folder == "C:\\Users\\Hélène\\scripts"
+	settings.menu_click = True
+	save_settings(settings, config_file)
+	assert config_file.read_bytes().decode("cp1252").startswith("[output]\nfolder = C:\\Users\\Hélène\\scripts\n")
+
+
+@pytest.mark.parametrize("output_folder, expected", [
+	("", DEFAULT_OUTPUT_FOLDER),
+	("scripts", DEFAULT_OUTPUT_FOLDER / "scripts"),
+	(str(pathlib.Path.home() / "scripts"), pathlib.Path.home() / "scripts"),
+	('"' + str(pathlib.Path.home() / "scripts") + '" ', pathlib.Path.home() / "scripts"),
+	(os.path.join("~", "scripts"), pathlib.Path.home() / "scripts"),
+])
+def test_output_folder_path(output_folder, expected):
+	"""Tests the output folder written by the user: quotes, '~', relative path..."""
+	assert Settings(output_folder=output_folder).output_folder_path == expected
+
+
+def test_output_folder_path_with_an_environment_variable(monkeypatch, tmp_path):
+	"""Tests that the environment variables of the output folder are replaced, like %USERPROFILE%."""
+	monkeypatch.setenv("MY_SCRIPTS", str(tmp_path))
+	variable = "%MY_SCRIPTS%" if sys.platform == "win32" else "$MY_SCRIPTS"
+	assert Settings(output_folder=os.path.join(variable, "a")).output_folder_path == tmp_path / "a"
+
+
+def test_read_config_file_with_the_settings_only(tmp_path, monkeypatch, capsys):
+	"""Tests that the window filtering has its default values when the configuration file has the settings only."""
+	config_file = tmp_path / "config.ini"
+	save_settings(Settings(menu_click=True), config_file)
+	config_file.write_text(
+		config_file.read_text(encoding="utf-8").replace(recorder_settings.DEFAULT_CONFIG_TEXT.rstrip(), ""),
+		encoding="utf-8")
+	assert "window_filtering" not in config_file.read_text(encoding="utf-8")
+	monkeypatch.setattr(recorder_settings, "CONFIG_FILE", config_file)
+	monkeypatch.setattr(core, "core_settings", core.core_settings)  # restored after the test
+	core.read_config_file()
+	assert core.core_settings.window_filtering.mode == "ignore_windows"
+	assert core.core_settings.window_filtering.ignore_windows == []
+	assert "Reading configuration file" in capsys.readouterr().out
+
+
+################################################################################################
+#                                Tests of the output folder                                    #
+################################################################################################
+
+@pytest.fixture
+def default_output_folder(tmp_path, monkeypatch):
+	"""The default output folder of the recorder is a temporary folder, and the clipboard is not used."""
+	folder = tmp_path / "default"
+	monkeypatch.setattr(recorder, "DEFAULT_OUTPUT_FOLDER", folder)
+	monkeypatch.setattr(recorder.pyperclip, "copy", lambda text: None)
+	return folder
+
+
+def test_the_script_is_written_in_the_output_folder(tmp_path, default_output_folder):
+	"""Tests that the recorded script is written in the output folder of the settings."""
+	script_file = recorder._write_in_file([], output_folder=tmp_path / "scripts")
+	assert script_file.parent == tmp_path / "scripts"
+	assert script_file.name.startswith("recorded ") and script_file.suffix == ".py"
+	assert "from pywinauto_recorder.player import *" in script_file.read_text(encoding="utf-8")
+	assert recorder._write_in_file([]).parent == default_output_folder
+
+
+def test_the_script_is_written_in_the_default_folder_when_the_output_folder_cannot_be_written(
+		tmp_path, default_output_folder, capsys):
+	"""Tests that the recorded script is not lost when its folder cannot be created (a disconnected drive...)."""
+	not_a_folder = tmp_path / "file.txt"
+	not_a_folder.write_text("a file, not a folder", encoding="utf-8")
+	script_file = recorder._write_in_file([], output_folder=not_a_folder / "scripts")
+	assert script_file.parent == default_output_folder
+	assert script_file.is_file()
+	assert "Cannot write in the output folder" in capsys.readouterr().out
+
+
+################################################################################################
+#                       Tests of the settings in pywinauto_recorder.py                         #
+################################################################################################
+
+def test_apply_settings(launcher, tmp_path):
+	"""Tests that the settings of the Settings window are applied to the recorder."""
+	fake_recorder = types.SimpleNamespace(output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False)
+	launcher.apply_settings(fake_recorder, Settings(str(tmp_path), relative_coordinates=True, menu_click=True))
+	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode, fake_recorder.process_menu_click_mode) == (
+		tmp_path, True, True)
+	launcher.apply_settings(fake_recorder, Settings())
+	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode, fake_recorder.process_menu_click_mode) == (
+		DEFAULT_OUTPUT_FOLDER, False, False)
+
+
+def test_open_settings_saves_and_applies_the_new_settings(launcher, monkeypatch, tmp_path):
+	"""Tests "Settings..." of the tray menu: the window displays the saved settings, and its OK button saves and
+	applies the new settings."""
+	saved_settings = Settings(menu_click=True)
+	new_settings = Settings(str(tmp_path), relative_coordinates=True)
+	windows, saves = [], []
+	monkeypatch.setattr(launcher, "load_settings", lambda: saved_settings)
+	monkeypatch.setattr(launcher, "save_settings", lambda settings: saves.append(settings))
+	monkeypatch.setattr(
+		launcher, "open_settings_window",
+		lambda settings, on_ok, icons_folder: windows.append((settings, on_ok, icons_folder)) or "window")
+	fake_recorder = types.SimpleNamespace(output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False)
+	assert launcher.open_settings(fake_recorder, "Icons") == "window"
+	(settings, on_ok, icons_folder), = windows
+	assert (settings, icons_folder) == (saved_settings, "Icons")
+	on_ok(new_settings)
+	assert saves == [new_settings]
+	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode) == (tmp_path, True)
+
+
+def test_open_output_folder(launcher, monkeypatch, tmp_path, capsys):
+	"""Tests "Open output folder" of the tray menu: it opens the folder of the settings."""
+	opened_folders = []
+	monkeypatch.setattr(launcher, "open_folder", lambda folder: opened_folders.append(folder))
+	launcher.open_output_folder(types.SimpleNamespace(output_folder=tmp_path))
+	launcher.open_output_folder(types.SimpleNamespace(output_folder=None))
+	assert opened_folders == [tmp_path, DEFAULT_OUTPUT_FOLDER]
+
+	def open_folder(folder):
+		raise OSError("The drive is disconnected.")
+
+	monkeypatch.setattr(launcher, "open_folder", open_folder)
+	launcher.open_output_folder(types.SimpleNamespace(output_folder=tmp_path))
+	assert "Cannot open the output folder" in capsys.readouterr().out
+
+
+################################################################################################
+#                                Tests of the Settings window                                  #
+################################################################################################
+
+_windows_only = pytest.mark.skipif(sys.platform != "win32", reason="the Settings window is a window of Windows")
+
+
+class _DisplayedSettingsWindow:
+	"""A Settings window displayed in its own thread, like with "Settings..." in the tray menu."""
+
+	def __init__(self, settings, on_ok=None):
+		from pywinauto_recorder import settings_window
+		self.module = settings_window
+		self.window = settings_window.SettingsWindow(settings, on_ok=on_ok)
+		self.returned = "not returned"
+		self.thread = threading.Thread(target=self._show, daemon=True)
+		self.thread.start()
+		deadline = time.time() + 20
+		while not (self.window.hwnd and recorder.win32gui.IsWindowVisible(self.window.hwnd)):
+			assert time.time() < deadline, "The Settings window is not displayed."
+			time.sleep(0.05)
+
+	def _show(self):
+		self.returned = self.window.show()
+
+	def item(self, control_id):
+		return recorder.win32gui.GetDlgItem(self.window.hwnd, control_id)
+
+	def check_box(self, name):
+		option, = [option for option in self.module._CODE_OPTIONS if option.name == name]
+		return self.item(option.check_box_id)
+
+	def is_checked(self, name):
+		return recorder.win32gui.SendMessage(self.check_box(name), self.module._BM_GETCHECK, 0, 0) == 1
+
+	def check(self, name, checked):
+		recorder.win32gui.SendMessage(self.check_box(name), self.module._BM_SETCHECK, 1 if checked else 0, 0)
+
+	def click(self, button_id, wait=True):
+		"""Clicks on a button: the window receives the notification of the click (BN_CLICKED)."""
+		send = recorder.win32gui.SendMessage if wait else recorder.win32gui.PostMessage
+		send(self.window.hwnd, 0x0111, button_id, self.item(button_id))  # WM_COMMAND
+
+	@property
+	def folder(self):
+		return recorder.win32gui.GetWindowText(self.item(self.module.IDC_FOLDER_EDIT))
+
+	@folder.setter
+	def folder(self, text):
+		recorder.win32gui.SetWindowText(self.item(self.module.IDC_FOLDER_EDIT), text)
+
+	def close(self, button_id):
+		"""Presses the OK or the Cancel button, and returns what SettingsWindow.show returns."""
+		self.click(button_id)
+		self.thread.join(20)
+		assert not self.thread.is_alive(), "The Settings window is not closed."
+		return self.returned
+
+
+@_windows_only
+def test_settings_window_displays_the_settings(tmp_path):
+	"""Tests that the Settings window displays the settings, and that the options not implemented yet are disabled."""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path), relative_coordinates=False, menu_click=True))
+	try:
+		assert window.folder == str(tmp_path)
+		assert (window.is_checked("relative_coordinates"), window.is_checked("menu_click")) == (False, True)
+		for name in ("set_text", "set_combobox"):
+			assert not recorder.win32gui.IsWindowEnabled(window.check_box(name))
+		assert recorder.win32gui.GetWindowText(window.window.hwnd) == window.module.TITLE
+	finally:
+		assert window.close(2) is None  # IDCANCEL
+
+
+@_windows_only
+def test_settings_window_ok_gives_the_new_settings(tmp_path):
+	"""Tests that the OK button gives the new settings to on_ok, and creates the output folder."""
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(menu_click=True), on_ok=given_settings.append)
+	assert window.folder == str(DEFAULT_OUTPUT_FOLDER)  # the default folder is displayed
+	window.check("relative_coordinates", True)
+	window.check("menu_click", False)
+	window.folder = str(tmp_path / "new folder")
+	new_settings = window.close(1)  # IDOK
+	assert new_settings == Settings(str(tmp_path / "new folder"), relative_coordinates=True, menu_click=False)
+	assert given_settings == [new_settings]
+	assert (tmp_path / "new folder").is_dir()
+
+
+@_windows_only
+def test_settings_window_cancel_does_not_give_the_settings(tmp_path):
+	"""Tests that the Cancel button closes the window without giving the settings."""
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(), on_ok=given_settings.append)
+	window.check("menu_click", True)
+	assert window.close(2) is None  # IDCANCEL
+	assert given_settings == []
+
+
+@_windows_only
+def test_settings_window_default_button(tmp_path):
+	"""Tests that the Default button displays the default output folder."""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+	window.click(window.module.IDC_DEFAULT)
+	assert window.folder == str(DEFAULT_OUTPUT_FOLDER)
+	assert window.close(2) is None
+
+
+def _message_boxes(window):
+	"""Returns the message boxes displayed by the Settings window."""
+	thread_id = recorder.win32process.GetWindowThreadProcessId(window.window.hwnd)[0]
+	boxes = []
+
+	def add_message_box(hwnd, extra):
+		if hwnd != window.window.hwnd and recorder.win32gui.GetClassName(hwnd) == "#32770":
+			boxes.append(hwnd)
+		return True
+
+	recorder.win32gui.EnumThreadWindows(thread_id, add_message_box, None)
+	return boxes
+
+
+@_windows_only
+def test_settings_window_stays_open_when_the_settings_cannot_be_saved(tmp_path):
+	"""Tests that an error of on_ok is displayed, and that the window stays open."""
+	def on_ok(settings):
+		raise OSError("The disk is full.")
+
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=on_ok)
+	window.click(1, wait=False)  # IDOK: the message box is displayed in the thread of the window
+	deadline = time.time() + 20
+	while not _message_boxes(window):
+		assert time.time() < deadline, "The error is not displayed."
+		time.sleep(0.05)
+	message_box, = _message_boxes(window)
+	message = recorder.win32gui.GetWindowText(recorder.win32gui.GetDlgItem(message_box, 0xFFFF))
+	assert "The settings cannot be saved" in message and "The disk is full." in message
+	ok_button = recorder.win32gui.FindWindowEx(message_box, 0, "Button", None)  # its id is not always IDOK
+	recorder.win32gui.PostMessage(message_box, 0x0111, recorder.win32gui.GetDlgCtrlID(ok_button), ok_button)  # WM_COMMAND
+	deadline = time.time() + 20
+	while _message_boxes(window):
+		assert time.time() < deadline, "The error is not closed."
+		time.sleep(0.05)
+	assert window.thread.is_alive()
+	assert window.close(2) is None
+
+
+@_windows_only
+def test_open_settings_window_displays_one_window(tmp_path):
+	"""Tests that "Settings..." brings the Settings window to the foreground when it is already displayed."""
+	from pywinauto_recorder import settings_window
+	window = settings_window.open_settings_window(Settings())
+	try:
+		deadline = time.time() + 20
+		while not window.hwnd:
+			assert time.time() < deadline, "The Settings window is not displayed."
+			time.sleep(0.05)
+		assert settings_window.open_settings_window(Settings()) is window
+	finally:
+		settings_window.close_settings_window()
+		window.thread.join(20)
+	assert not window.is_open()

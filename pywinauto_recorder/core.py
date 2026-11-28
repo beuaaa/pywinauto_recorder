@@ -482,20 +482,16 @@ def read_config_file():
 	It reads the configuration file and stores the settings in the global variable `core_settings`
 	"""
 	global core_settings
-	config_file_content = '''[window_filtering]
-    mode = ignore_windows
-    admit_windows = []
-    ignore_windows = []
-    '''
-	from pathlib import Path
-	config_file = Path.home() / 'Pywinauto recorder' / 'config.ini'
-	if config_file.exists and config_file.is_file():
+	# The Settings window of Pywinauto Recorder writes its settings in this file too (see settings.py)
+	from .settings import CONFIG_FILE as config_file, DEFAULT_CONFIG_TEXT as config_file_content, read_config_text
+	if config_file.is_file():
 		print("Reading configuration file: " + str(config_file))
 		config = configparser.RawConfigParser()
-		config.read(config_file)
-		
-		# config.read_string(ini_config)
-		
+		# The file can be written in UTF-8 or in the encoding of Windows
+		config.read_string(read_config_text(config_file)[0])
+		if not config.has_section('window_filtering'):
+			config.read_string(config_file_content)
+
 		class Dict2Obj:
 			def __init__(self, in_dict: dict):
 				assert isinstance(in_dict, dict)
@@ -515,8 +511,7 @@ def read_config_file():
 			core_settings.window_filtering.ignore_windows = ast.literal_eval(core_settings.window_filtering.ignore_windows)
 	else:
 		print("Warning: '" + str(config_file) + "' not found! This file is created with a default configuration!")
-		home_dir = Path.home() / 'Pywinauto recorder'
-		home_dir.mkdir(parents=True, exist_ok=True)
+		config_file.parent.mkdir(parents=True, exist_ok=True)
 		with open(config_file, 'w') as out_file:
 			out_file.write(config_file_content)
 
