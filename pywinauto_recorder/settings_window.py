@@ -1,8 +1,8 @@
 """
 This module contains the Settings window of Pywinauto Recorder, opened with "Settings..." in the menu of its tray icon.
 
-It is a native dialog box of Windows with 2 tabs: "General", with the output folder and the options of the generated
-code, and "Keyboard shortcuts". CTRL+TAB selects the next tab. Each tab displays its page: a child dialog box, like in
+It is a native dialog box of Windows with 2 tabs: "General", with the options of the generated code and the output
+folder, and "Keyboard shortcuts". CTRL+TAB selects the next tab. Each tab displays its page: a child dialog box, like in
 the property sheets of Windows.
 
 Its check boxes are drawn with the icon check.ico, in a box larger than the box of the standard check boxes, but they
@@ -61,7 +61,7 @@ IDC_SHORTCUTS_HINT = 1044
 IDC_SHORTCUTS_DEFAULT = 1045
 
 GENERAL_PAGE = 0
-"""The index of the tab "General": the output folder and the options of the generated code."""
+"""The index of the tab "General": the options of the generated code and the output folder."""
 SHORTCUTS_PAGE = 1
 """The index of the tab "Keyboard shortcuts"."""
 
@@ -93,14 +93,10 @@ _TITLE_IDS = (IDC_FOLDER_TITLE, IDC_CODE_TITLE, IDC_SHORTCUTS_TITLE)
 _TEXT_IDS = (IDC_FOLDER_TEXT, IDC_CODE_TEXT, IDC_SHORTCUTS_TEXT, IDC_SHORTCUTS_HINT)
 
 _WINDOW_ICON = 'settings.ico'
-"""The icon of the window, in its title bar and in the taskbar."""
-_KEYBOARD_ICON = 'keyboard.ico'
-"""The icon of the keyboard shortcuts: it is displayed when it is in the folder of the icons."""
-_TAB_ICONS = (_WINDOW_ICON, _KEYBOARD_ICON)
-"""The small icons of the tabs: "General" and "Keyboard shortcuts"."""
+"""The icon of the window, in its title bar and in the taskbar. The tabs have no icon."""
 _SECTION_ICONS = (
-	(IDC_FOLDER_ICON, 'folder.ico'), (IDC_CODE_ICON, 'components.ico'), (IDC_SHORTCUTS_ICON, _KEYBOARD_ICON))
-"""The large icons of the sections: the output folder, the generated code and the keyboard shortcuts."""
+	(IDC_CODE_ICON, 'components.ico'), (IDC_FOLDER_ICON, 'folder.ico'), (IDC_SHORTCUTS_ICON, 'keyboard-shortcut.ico'))
+"""The large icons of the sections: the generated code, the output folder and the keyboard shortcuts."""
 _BUTTON_ICONS = (
 	(IDC_BROWSE, 'folder.ico'), (IDC_OPEN, 'folder-with-contents.ico'), (IDC_DEFAULT, 'home.ico'),
 	(IDC_HELP, 'help.ico'))
@@ -109,12 +105,9 @@ _CHECK_ICON = 'check.ico'
 """The icon drawn in the box of a checked check box."""
 _ERROR_ICON = 'error.ico'
 """The icon of the error messages."""
-_OPTIONAL_ICONS = (_KEYBOARD_ICON,)
-"""The icons that are displayed when they are in the folder of the icons."""
 _ICON_NAMES = tuple(sorted(
-	({_WINDOW_ICON, _CHECK_ICON, _ERROR_ICON} | set(_TAB_ICONS) |
-	 {name for _, name in _SECTION_ICONS + _BUTTON_ICONS}) - set(_OPTIONAL_ICONS)))
-"""The icons of the window and of its error messages that must be in the folder of the icons."""
+	{_WINDOW_ICON, _CHECK_ICON, _ERROR_ICON} | {name for _, name in _SECTION_ICONS + _BUTTON_ICONS}))
+"""The icons of the window and of its error messages: they must be in the folder of the icons."""
 
 _CHECK_BOX_SIZE = 24
 """The size of the boxes of the check boxes, in pixels at 100 % (the box of a standard check box is 13 pixels)."""
@@ -139,14 +132,12 @@ _BM_SETIMAGE = 0x00F7
 _BST_CHECKED = 1
 _HKM_SETHOTKEY = 0x0401
 _HKM_GETHOTKEY = 0x0402
-_TCM_SETIMAGELIST = 0x1303
 _TCM_GETITEMCOUNT = 0x1304
 _TCM_GETCURSEL = 0x130B
 _TCM_SETCURSEL = 0x130C
 _TCM_ADJUSTRECT = 0x1328
 _TCM_INSERTITEMW = 0x133E
 _TCIF_TEXT = 0x0001
-_TCIF_IMAGE = 0x0002
 _TCN_SELCHANGE = -551
 _NM_CUSTOMDRAW = -12
 _CDDS_PREPAINT = 0x0001
@@ -184,8 +175,6 @@ _WS_EX_CONTROLPARENT = 0x00010000
 _ETDT_ENABLETAB = 0x0006
 _ICC_TAB_CLASSES = 0x0008
 _ICC_HOTKEY_CLASS = 0x0040
-_ILC_MASK = 0x0001
-_ILC_COLOR32 = 0x0020
 _WH_MSGFILTER = -1
 _MSGF_DIALOGBOX = 0
 _VK_TAB = 0x09
@@ -353,15 +342,8 @@ def _functions():
 	if hasattr(user32, 'GetDpiForWindow'):  # Windows 10 1607 or later
 		functions['GetDpiForWindow'] = declare(user32, 'GetDpiForWindow', wintypes.UINT, wintypes.HWND)
 	comctl32 = ctypes.WinDLL('comctl32', use_last_error=True)
-	functions.update(
-		InitCommonControlsEx=declare(
-			comctl32, 'InitCommonControlsEx', wintypes.BOOL, ctypes.POINTER(_INITCOMMONCONTROLSEX)),
-		ImageList_Create=declare(
-			comctl32, 'ImageList_Create', ctypes.c_void_p, ctypes.c_int, ctypes.c_int, wintypes.UINT, ctypes.c_int,
-			ctypes.c_int),
-		ImageList_ReplaceIcon=declare(
-			comctl32, 'ImageList_ReplaceIcon', ctypes.c_int, ctypes.c_void_p, ctypes.c_int, wintypes.HICON),
-		ImageList_Destroy=declare(comctl32, 'ImageList_Destroy', wintypes.BOOL, ctypes.c_void_p))
+	functions['InitCommonControlsEx'] = declare(
+		comctl32, 'InitCommonControlsEx', wintypes.BOOL, ctypes.POINTER(_INITCOMMONCONTROLSEX))
 	if hasattr(comctl32, 'TaskDialogIndirect'):  # version 6 of the common controls, asked by the manifest of Python
 		functions['TaskDialogIndirect'] = declare(
 			comctl32, 'TaskDialogIndirect', ctypes.c_long, ctypes.POINTER(_TASKDIALOGCONFIG),
@@ -438,17 +420,14 @@ def _window_dpi(hwnd):
 		win.ReleaseDC(None, hdc)
 
 
-def _load_icon_file(path, size, required=True):
+def _load_icon_file(path, size):
 	"""
 	Loads an icon file at a size in pixels.
 
 	:param path: The icon file
 	:param size: The size of the icon, in pixels
-	:param required: False if the icon file can be missing: then no error is printed
 	:return: The icon, or None if it cannot be loaded
 	"""
-	if not required and not Path(path).is_file():
-		return None
 	try:
 		return win32gui.LoadImage(0, str(path), win32con.IMAGE_ICON, size, size, win32con.LR_LOADFROMFILE)
 	except Exception:  # pywintypes.error: the icon is not found
@@ -696,7 +675,6 @@ class SettingsWindow(object):
 		self._icons = []
 		self._fonts = []
 		self._brushes = {}
-		self._image_list = None
 		self._message_maps = []
 		self._message_filter = None
 		self._check_icon = None
@@ -786,7 +764,10 @@ class SettingsWindow(object):
 		return [['', (0, 0, 302, 234), style, _WS_EX_CONTROLPARENT, (9, 'Segoe UI')]]
 
 	def _general_template(self):
-		"""Returns the dialog template of the page "General": the output folder and the options of the code."""
+		"""
+		Returns the dialog template of the page "General": the options of the generated code at the top, and the output
+		folder at the bottom. The order of the controls is the order of the TAB key.
+		"""
 		output_folder = self.settings.output_folder or str(DEFAULT_OUTPUT_FOLDER)
 		child = win32con.WS_CHILD | win32con.WS_VISIBLE
 		tab_stop = child | win32con.WS_TABSTOP
@@ -796,21 +777,10 @@ class SettingsWindow(object):
 		def add(class_atom, text_, control_id, rect, control_style):
 			template.append([class_atom, text_, control_id, rect, control_style])
 
-		add(_STATIC, '', IDC_FOLDER_ICON, (6, 8, 20, 20), child | win32con.SS_ICON)
-		add(_STATIC, 'Each recording is saved in a new file "recorded <date>.py".', IDC_FOLDER_TEXT,
-		    (34, 22, 262, 10), text)
-		# The title is just before the edit box: it is the name of the edit box for the accessibility tools
-		add(_STATIC, 'Output folder', IDC_FOLDER_TITLE, (34, 8, 262, 13), text)
-		add(_EDIT, output_folder, IDC_FOLDER_EDIT, (34, 35, 206, 14),
-		    tab_stop | win32con.WS_BORDER | win32con.ES_AUTOHSCROLL)
-		add(_BUTTON, '&Browse...', IDC_BROWSE, (246, 35, 52, 14), tab_stop | win32con.BS_PUSHBUTTON)
-		add(_BUTTON, '&Open', IDC_OPEN, (34, 53, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
-		add(_BUTTON, '&Default', IDC_DEFAULT, (96, 53, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
-		add(_STATIC, '', IDC_SEPARATOR, (6, 75, 292, 1), child | win32con.SS_ETCHEDHORZ)
-		add(_STATIC, '', IDC_CODE_ICON, (6, 84, 20, 20), child | win32con.SS_ICON)
-		add(_STATIC, 'Generated code', IDC_CODE_TITLE, (34, 82, 262, 13), text)
-		add(_STATIC, 'How your actions are written in the recorded script.', IDC_CODE_TEXT, (34, 96, 262, 10), text)
-		y = 109
+		add(_STATIC, '', IDC_CODE_ICON, (6, 8, 20, 20), child | win32con.SS_ICON)
+		add(_STATIC, 'Generated code', IDC_CODE_TITLE, (34, 8, 262, 13), text)
+		add(_STATIC, 'How your actions are written in the recorded script.', IDC_CODE_TEXT, (34, 22, 262, 10), text)
+		y = 35
 		for option in _CODE_OPTIONS:
 			check_box_style = tab_stop | win32con.BS_AUTOCHECKBOX
 			if not option.implemented:
@@ -818,6 +788,19 @@ class SettingsWindow(object):
 			add(_BUTTON, option.label, option.check_box_id, (34, y, 262, 14), check_box_style)
 			add(_STATIC, ' ' + option.code + ' ', option.code_id, (52, y + 15, 200, 11), text | win32con.SS_CENTERIMAGE)
 			y += 30
+		y += 4  # under the code of the last option
+		add(_STATIC, '', IDC_SEPARATOR, (6, y, 292, 1), child | win32con.SS_ETCHEDHORZ)
+		y += 7
+		add(_STATIC, '', IDC_FOLDER_ICON, (6, y + 2, 20, 20), child | win32con.SS_ICON)
+		add(_STATIC, 'Each recording is saved in a new file "recorded <date>.py".', IDC_FOLDER_TEXT,
+		    (34, y + 14, 262, 10), text)
+		# The title is just before the edit box: it is the name of the edit box for the accessibility tools
+		add(_STATIC, 'Output folder', IDC_FOLDER_TITLE, (34, y, 262, 13), text)
+		add(_EDIT, output_folder, IDC_FOLDER_EDIT, (34, y + 27, 206, 14),
+		    tab_stop | win32con.WS_BORDER | win32con.ES_AUTOHSCROLL)
+		add(_BUTTON, '&Browse...', IDC_BROWSE, (246, y + 27, 52, 14), tab_stop | win32con.BS_PUSHBUTTON)
+		add(_BUTTON, '&Open', IDC_OPEN, (34, y + 45, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
+		add(_BUTTON, '&Default', IDC_DEFAULT, (96, y + 45, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
 		return template
 
 	@classmethod
@@ -859,7 +842,7 @@ class SettingsWindow(object):
 
 	def _load_icon(self, name, size):
 		"""Loads an icon of the folder of the icons, at a size in pixels. The icon is destroyed with the window."""
-		icon = _load_icon_file(self.icons_folder / name, size, required=name not in _OPTIONAL_ICONS)
+		icon = _load_icon_file(self.icons_folder / name, size)
 		if icon:
 			self._icons.append(icon)
 		return icon
@@ -878,23 +861,18 @@ class SettingsWindow(object):
 		dialog_font = win.SendMessageW(hwnd, win32con.WM_GETFONT, 0, 0)
 		self._title_font = self._font(dialog_font, height_ratio=1.4, weight=_FW_SEMIBOLD)
 		self._code_font = self._font(dialog_font, face='Consolas')
-		self._create_tabs(win.GetDlgItem(hwnd, IDC_TABS), small_size)
+		self._create_tabs(win.GetDlgItem(hwnd, IDC_TABS))
 		# The focus is on the OK button: Enter closes the window, and the folder is not selected in the edit box
 		win.SetFocus(win.GetDlgItem(hwnd, win32con.IDOK))
 		# The window is displayed after this message: it is brought to the foreground then
 		win.PostMessageW(hwnd, _WM_FOREGROUND, 0, 0)
 		return False  # the focus is set
 
-	def _create_tabs(self, tab, icon_size):
+	def _create_tabs(self, tab):
 		"""Adds the tabs to the tab control, and creates their pages in its display area."""
 		win = _windows_functions()
-		self._image_list = win.ImageList_Create(icon_size, icon_size, _ILC_COLOR32 | _ILC_MASK, 2, 0)
-		if self._image_list:
-			win.SendMessageW(tab, _TCM_SETIMAGELIST, 0, self._image_list)
-		for index, (title, icon_name) in enumerate(zip(('General', 'Keyboard shortcuts'), _TAB_ICONS)):
-			icon = self._load_icon(icon_name, icon_size)
-			image = win.ImageList_ReplaceIcon(self._image_list, -1, icon) if icon and self._image_list else -1
-			item = _TCITEMW(mask=_TCIF_TEXT | _TCIF_IMAGE, pszText=title, iImage=image)
+		for index, title in enumerate(('General', 'Keyboard shortcuts')):
+			item = _TCITEMW(mask=_TCIF_TEXT, pszText=title)
 			win.SendMessageW(tab, _TCM_INSERTITEMW, index, ctypes.addressof(item))
 		# The display area of the tab control is below its tabs: they are inserted before
 		rect = self._client_rect(tab)
@@ -937,7 +915,7 @@ class SettingsWindow(object):
 	def _on_init_general_page(self, page, msg, wparam, lparam):
 		win = _windows_functions()
 		dpi = _window_dpi(page)
-		self._init_page(page, [(IDC_FOLDER_ICON, 'folder.ico'), (IDC_CODE_ICON, 'components.ico')])
+		self._init_page(page, [icon for icon in _SECTION_ICONS if icon[0] in (IDC_CODE_ICON, IDC_FOLDER_ICON)])
 		self._set_button_icons(page, _scaled(16, dpi))
 		# The boxes of the check boxes, as large as possible in the height of the check boxes
 		check_box_rect = self._client_rect(win.GetDlgItem(page, _CODE_OPTIONS[0].check_box_id))
@@ -953,7 +931,7 @@ class SettingsWindow(object):
 		return False
 
 	def _on_init_shortcuts_page(self, page, msg, wparam, lparam):
-		self._init_page(page, [(IDC_SHORTCUTS_ICON, _KEYBOARD_ICON)])
+		self._init_page(page, [icon for icon in _SECTION_ICONS if icon[0] == IDC_SHORTCUTS_ICON])
 		self._set_shortcuts(getattr(self.settings, 'keyboard_shortcuts', DEFAULT_SHORTCUTS), page)
 		return False
 
@@ -1103,13 +1081,11 @@ class SettingsWindow(object):
 
 	def _free_resources(self):
 		win = _windows_functions()
-		if self._image_list:
-			win.ImageList_Destroy(self._image_list)
 		for icon in self._icons:
 			win32gui.DestroyIcon(icon)
 		for gdi_object in self._fonts + list(self._brushes.values()):
 			win.DeleteObject(gdi_object)
-		self._icons, self._fonts, self._brushes, self._check_icon, self._image_list = [], [], {}, None, None
+		self._icons, self._fonts, self._brushes, self._check_icon = [], [], {}, None
 
 	@staticmethod
 	def _draw_page_background(control, hdc, rect=None):

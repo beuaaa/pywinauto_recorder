@@ -2531,14 +2531,39 @@ def test_settings_window_templates():
 	assert settings_window.IDC_FOLDER_EDIT in [control[2] for control in controls]
 
 
-def test_the_keyboard_icon_is_optional(tmp_path, capsys):
-	"""Tests that keyboard.ico, the icon of the tab "Keyboard shortcuts", is not required: it is displayed when it is
-	added to the folder of the icons."""
+def test_the_general_page_has_the_generated_code_at_the_top_and_the_output_folder_at_the_bottom():
+	"""
+	Tests the template of the page "General": the section "Generated code" is above the section "Output folder", the TAB
+	key reaches the check boxes before the edit box of the folder, and the controls are in the page.
+	"""
 	from pywinauto_recorder import settings_window
-	assert "keyboard.ico" not in settings_window._ICON_NAMES
-	assert {"settings.ico", "check.ico", "error.ico", "help.ico"} <= set(settings_window._ICON_NAMES)
-	assert settings_window._load_icon_file(tmp_path / "keyboard.ico", 16, required=False) is None
-	assert capsys.readouterr().err == ""  # no error is printed
+	window = settings_window.SettingsWindow(Settings())
+	header, *controls = window._general_template()
+	page_height = header[1][3]
+	ids = [control[2] for control in controls]
+	tops = {control[2]: control[3][1] for control in controls}
+	assert tops[settings_window.IDC_CODE_TITLE] < tops[settings_window.IDC_SEPARATOR] < tops[
+		settings_window.IDC_FOLDER_TITLE]
+	assert tops[settings_window.IDC_CODE_ICON] < tops[settings_window.IDC_FOLDER_ICON]
+	check_boxes = [ids.index(option.check_box_id) for option in settings_window._CODE_OPTIONS]
+	assert max(check_boxes) < ids.index(settings_window.IDC_FOLDER_EDIT) < ids.index(settings_window.IDC_BROWSE)
+	# The title of the folder is just before the edit box: it is its name for the accessibility tools
+	assert ids.index(settings_window.IDC_FOLDER_TITLE) == ids.index(settings_window.IDC_FOLDER_EDIT) - 1
+	assert all(control[3][1] + control[3][3] <= page_height for control in controls)
+
+
+def test_the_tabs_have_no_icon_and_the_sections_have_their_icon():
+	"""
+	Tests the icons of the Settings window: the tabs have no icon, and the section "Keyboard shortcuts" has the icon
+	keyboard-shortcut.ico. These icons must be in the folder of the icons.
+	"""
+	from pywinauto_recorder import settings_window
+	assert not hasattr(settings_window, "_TAB_ICONS")
+	assert dict(settings_window._SECTION_ICONS) == {
+		settings_window.IDC_CODE_ICON: "components.ico", settings_window.IDC_FOLDER_ICON: "folder.ico",
+		settings_window.IDC_SHORTCUTS_ICON: "keyboard-shortcut.ico"}
+	assert {"keyboard-shortcut.ico", "settings.ico", "check.ico", "error.ico", "help.ico"} <= set(
+		settings_window._ICON_NAMES)
 
 
 def test_message_filter_of_the_settings_window_ignores_the_other_windows(monkeypatch):
@@ -2882,6 +2907,9 @@ def test_settings_window_has_the_tabs_general_and_keyboard_shortcuts(tmp_path):
 			recorder.win32gui.SendMessage(window.tabs, 0x133C, index, ctypes.addressof(item))  # TCM_GETITEMW
 			titles.append(buffer.value)
 		assert titles == ["General", "Keyboard shortcuts"]
+		assert recorder.win32gui.SendMessage(window.tabs, 0x1302, 0, 0) == 0  # TCM_GETIMAGELIST: no icon in the tabs
+		for icon_id in (module.IDC_CODE_ICON, module.IDC_FOLDER_ICON, module.IDC_SHORTCUTS_ICON):
+			assert recorder.win32gui.SendMessage(window.item(icon_id), 0x0171, 0, 0), icon_id  # STM_GETICON
 		item_rect = module._RECT()
 		recorder.win32gui.SendMessage(window.tabs, 0x130A, 0, ctypes.addressof(item_rect))  # TCM_GETITEMRECT
 		tabs_left, tabs_top = recorder.win32gui.ClientToScreen(window.tabs, (0, 0))
