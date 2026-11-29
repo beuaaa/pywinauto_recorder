@@ -13,6 +13,7 @@ the hotkey controls of Windows. Its errors are displayed with the icon error.ico
 import ctypes
 import os
 import threading
+import time
 import traceback
 import webbrowser
 from collections import namedtuple
@@ -27,7 +28,7 @@ from .settings import DEFAULT_OUTPUT_FOLDER, Settings, expand_folder
 
 __all__ = [
 	'TITLE', 'SettingsWindow', 'open_settings_window', 'close_settings_window', 'open_folder', 'choose_folder',
-	'show_error']
+	'choose_file', 'initialize_com', 'uninitialize_com', 'show_error']
 
 TITLE = 'Pywinauto Recorder settings'
 """The title of the Settings window."""
@@ -471,11 +472,11 @@ def _existing_folder(folder):
 
 
 _file_dialog = None
-"""The COM interfaces of the folder dialog box of Windows, declared at the first use."""
+"""The COM interfaces of the dialog boxes of Windows that choose a folder or a file, declared at the first use."""
 
 
 def _file_dialog_interfaces():
-	"""Returns the COM interfaces of the 'Select Folder' dialog box of Windows, IFileOpenDialog and IShellItem."""
+	"""Returns the COM interfaces of the dialog boxes that choose a folder or a file: IFileOpenDialog and IShellItem."""
 	global _file_dialog
 	if _file_dialog is not None:
 		return _file_dialog
@@ -549,27 +550,108 @@ _FOS_NOCHANGEDIR = 0x0008
 _FOS_PICKFOLDERS = 0x0020
 _FOS_FORCEFILESYSTEM = 0x0040
 _FOS_PATHMUSTEXIST = 0x0800
+_FOS_FILEMUSTEXIST = 0x1000
 _SIGDN_FILESYSPATH = 0x80058000
 _ERROR_CANCELLED = 0x800704C7  # HRESULT_FROM_WIN32(ERROR_CANCELLED)
 
 
+class _COMDLG_FILTERSPEC(ctypes.Structure):
+	_fields_ = [('pszName', wintypes.LPCWSTR), ('pszSpec', wintypes.LPCWSTR)]
+
+
+PYTHON_FILE_TYPES = (('Python files', '*.py'), ('All files', '*.*'))
+"""The types of files of the 'Open' dialog box that chooses a Python file: (name, pattern)."""
+
+
+def initialize_com():
+	"""
+	Initializes COM in the calling thread, in a single-threaded apartment: the dialog boxes of Windows that choose a
+	folder or a file need it.
+
+	:return: True if COM must be uninitialized (see uninitialize_com), False if COM is already initialized in another
+		mode in this thread
+	"""
+	try:
+		import comtypes
+		comtypes.CoInitializeEx(comtypes.COINIT_APARTMENTTHREADED)
+		return True
+	except Exception:  # COM already initialized in another mode in this thread
+		return False
+
+
+SHELL_TASKS_DELAY = 0.5
+"""
+The duration, in seconds, during which the messages of a thread are processed after a dialog box that chooses a folder
+or a file, before COM is uninitialized (see uninitialize_com).
+"""
+
+
+def uninitialize_com(delay=SHELL_TASKS_DELAY):
+	"""
+	Uninitializes COM in the calling thread, after a dialog box that chooses a folder or a file (see initialize_com).
+
+	Before, it processes the messages of the thread during a delay. When the dialog box is closed just after it is
+	displayed, the tasks of the shell that display the folder still call this thread: uninitialized at once, COM ends
+	them with errors (RPC_E_DISCONNECTED). Measured on Windows Server 2025: errors in all the tries without delay, none
+	with 0.5 second.
+
+	:param delay: The duration, in seconds, during which the messages of the thread are processed
+	"""
+	deadline = time.monotonic() + delay
+	while time.monotonic() < deadline:
+		win32gui.PumpWaitingMessages()
+		time.sleep(0.01)
+	import comtypes
+	comtypes.CoUninitialize()
+
+
 def choose_folder(owner=None, initial_folder=None, title=None):
 	"""
-	Displays the 'Select Folder' dialog box of Windows. COM must be initialized in the calling thread (apartment).
+	Displays the 'Select Folder' dialog box of Windows. COM must be initialized in the calling thread, in a
+	single-threaded apartment (see initialize_com).
 
 	:param owner: The handle of the window that owns the dialog box
 	:param initial_folder: The folder displayed at first, or its nearest existing parent folder
 	:param title: The title of the dialog box
 	:return: The chosen folder, or None if the dialog box is cancelled
 	"""
+	return _choose(_FOS_PICKFOLDERS, owner, initial_folder, title)
+
+
+def choose_file(owner=None, initial_folder=None, title=None, file_types=PYTHON_FILE_TYPES, ok_label=None):
+	"""
+	Displays the 'Open' dialog box of Windows to choose an existing file. COM must be initialized in the calling thread,
+	in a single-threaded apartment (see initialize_com).
+
+	:param owner: The handle of the window that owns the dialog box
+	:param initial_folder: The folder displayed at first, or its nearest existing parent folder
+	:param title: The title of the dialog box
+	:param file_types: The types of files that can be chosen: (name, pattern like '*.py'), the first one at first
+	:param ok_label: The label of the OK button, 'Open' by default
+	:return: The chosen file, or None if the dialog box is cancelled
+	"""
+	return _choose(_FOS_FILEMUSTEXIST, owner, initial_folder, title, file_types, ok_label)
+
+
+def _choose(options, owner, initial_folder, title, file_types=(), ok_label=None):
+	"""
+	Displays the dialog box of Windows that chooses a folder or a file.
+
+	:param options: The options of the dialog box: _FOS_PICKFOLDERS to choose a folder
+	:return: The chosen folder or file, or None if the dialog box is cancelled
+	"""
 	import comtypes
 	interfaces = _file_dialog_interfaces()
 	dialog = comtypes.CoCreateInstance(
 		interfaces.CLSID_FileOpenDialog, interface=interfaces.IFileOpenDialog, clsctx=comtypes.CLSCTX_INPROC_SERVER)
-	dialog.SetOptions(
-		dialog.GetOptions() | _FOS_PICKFOLDERS | _FOS_FORCEFILESYSTEM | _FOS_PATHMUSTEXIST | _FOS_NOCHANGEDIR)
+	dialog.SetOptions(dialog.GetOptions() | options | _FOS_FORCEFILESYSTEM | _FOS_PATHMUSTEXIST | _FOS_NOCHANGEDIR)
+	filter_specs = (_COMDLG_FILTERSPEC * len(file_types))(*file_types)  # kept until the dialog box is closed
+	if file_types:
+		dialog.SetFileTypes(len(file_types), ctypes.addressof(filter_specs))
 	if title:
 		dialog.SetTitle(title)
+	if ok_label:
+		dialog.SetOkButtonLabel(ok_label)
 	folder = _existing_folder(initial_folder)
 	if folder is not None:
 		item = ctypes.POINTER(interfaces.IShellItem)()
@@ -631,16 +713,6 @@ def _show_task_dialog(win, owner, instruction, details, icon_path, title):
 			win32gui.DestroyIcon(icon)
 
 
-def _initialize_com():
-	"""Initializes COM in the thread of the window, for the folder dialog box. Returns True if it must be uninitialized."""
-	try:
-		import comtypes
-		comtypes.CoInitializeEx(comtypes.COINIT_APARTMENTTHREADED)
-		return True
-	except Exception:  # COM already initialized in another mode in this thread
-		return False
-
-
 class SettingsWindow(object):
 	"""
 	The Settings window of Pywinauto Recorder: a modal dialog box, displayed by show() until it is closed.
@@ -690,7 +762,7 @@ class SettingsWindow(object):
 
 		:return: The new settings if the OK button is pressed, None otherwise
 		"""
-		com_initialized = _initialize_com()
+		com_initialized = initialize_com()  # for the 'Select Folder' dialog box
 		win = _windows_functions()
 		controls = _INITCOMMONCONTROLSEX(ctypes.sizeof(_INITCOMMONCONTROLSEX), _ICC_TAB_CLASSES | _ICC_HOTKEY_CLASS)
 		win.InitCommonControlsEx(ctypes.byref(controls))

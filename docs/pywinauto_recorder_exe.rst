@@ -35,7 +35,8 @@ Usage
 - The generated Python script is saved in the output folder, by default the "Pywinauto recorder" folder in your home
   folder (see Settings_), and copied in the clipboard.
 - Click on "Quit" in the tray menu.
-- To replay a Python script, you can drag and drop it to "pywinauto_recorder.exe_"
+- To replay a Python script, you can drag and drop it to "pywinauto_recorder.exe_", or click on "Start replaying a
+  file" in the tray menu and choose the script. "Start replaying clipboard" replays the code of the clipboard.
 
 These keyboard shortcuts are the default ones: you can change them in the Settings window (see `Keyboard shortcuts`_).
 

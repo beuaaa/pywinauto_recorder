@@ -26,7 +26,8 @@ import webbrowser
 from .recorder import Recorder, RecorderMode, IconSet, _overlay_add_mode_icon, _overlay_add_progress_icon
 from .keyboard_shortcuts import DEFAULT_SHORTCUTS
 from .settings import DEFAULT_OUTPUT_FOLDER, load_settings, save_settings
-from .settings_window import open_settings_window, close_settings_window, open_folder
+from .settings_window import (
+	open_settings_window, close_settings_window, open_folder, choose_file, initialize_com, uninitialize_com, show_error)
 from win32api import GetSystemMetrics, GetCursorPos
 import time
 
@@ -440,20 +441,29 @@ class TrayIcons(object):
 		self.favourite = str(folder / "favourite.ico")
 
 
-class ClipboardReplay(object):
-	"""It replays the Python code of the clipboard in a thread, so that the tray menu keeps working during the replay."""
+class Replay(object):
+	"""
+	It replays Python code in a thread, so that the tray menu keeps working during the replay: the code of the clipboard
+	("Start replaying clipboard"), or a Python file chosen in the 'Open' dialog box of Windows ("Start replaying a
+	file"). There is one replay at a time.
+	"""
 
-	def __init__(self, recorder):
+	FILE_DIALOG_TITLE = "Python file to replay"
+	"""The title of the 'Open' dialog box of "Start replaying a file"."""
+
+	def __init__(self, recorder, icons_folder=ICONS_FOLDER):
 		"""
-		Creates the replay of the clipboard. The replay is started by start().
+		Creates the replays of the tray menu. A replay is started by start() or start_file().
 
 		:param recorder: The Recorder that replays the code: it displays the 'play' icon during the replay
+		:param icons_folder: The folder of the icons, for the error messages
 		"""
 		self.recorder = recorder
+		self.icons_folder = icons_folder
 		self._thread = None
 
 	def is_running(self):
-		"""Returns True while a replay is in progress."""
+		"""Returns True while a replay is in progress, or while the file to replay is chosen."""
 		return self._thread is not None and self._thread.is_alive()
 
 	def start(self, code):
@@ -467,13 +477,65 @@ class ClipboardReplay(object):
 		:param code: The Python code to replay
 		:return: True if the replay was started, False if a replay is already in progress
 		"""
+		return self._start(self.recorder.playback, str_code=code, wait_for_enter=False)
+
+	def start_file(self):
+		"""
+		It chooses a Python file in the 'Open' dialog box of Windows, then replays it, unless a replay is already in
+		progress. At first, the dialog box displays the output folder, with the recorded scripts.
+
+		The dialog box is displayed in the thread of the replay, where COM is initialized in a single-threaded apartment
+		for it (see initialize_com and uninitialize_com). A recording in progress is written before the replay. Like the replay of the clipboard, the replay does
+		not wait for the Enter key after an error.
+
+		:return: True if the dialog box is displayed, False if a replay is already in progress
+		"""
+		return self._start(self._choose_and_replay_file)
+
+	def _start(self, target, **kwargs):
 		if self.is_running():
 			return False
-		self._thread = threading.Thread(
-			target=self.recorder.playback, kwargs={"str_code": code, "wait_for_enter": False},
-			name="Pywinauto Recorder replay", daemon=True)
+		self._thread = threading.Thread(target=target, kwargs=kwargs, name="Pywinauto Recorder replay", daemon=True)
 		self._thread.start()
 		return True
+
+	def _choose_and_replay_file(self):
+		filename = self._choose_file()
+		if not filename:
+			return
+		if self.recorder.mode == RecorderMode.RECORD:
+			self.recorder.stop_recording()  # the recording in progress is written before the replay: it is not lost
+		print("Replaying: " + filename)
+		current_folder, import_path = os.getcwd(), list(sys.path)
+		try:
+			self.recorder.playback(filename=filename, wait_for_enter=False)
+		except Exception as error:  # the file cannot be read: the errors of its code are printed by the replay
+			self._error("The file cannot be replayed", filename + "\n\n" + str(error))
+		finally:
+			# The replay changes the current folder and the import path: they are given back for the next replays
+			os.chdir(current_folder)
+			sys.path[:] = import_path
+
+	def _choose_file(self):
+		"""Returns the file chosen in the 'Open' dialog box, or None if it is cancelled or cannot be displayed."""
+		com_initialized = initialize_com()
+		try:
+			try:
+				return choose_file(
+					initial_folder=self.recorder.output_folder or DEFAULT_OUTPUT_FOLDER, title=self.FILE_DIALOG_TITLE,
+					ok_label="Replay")
+			except Exception as error:  # comtypes.COMError: the dialog box cannot be displayed
+				details = str(error)
+			self._error("The file to replay cannot be chosen", details)
+			return None
+		finally:
+			if com_initialized:
+				uninitialize_com()
+
+	def _error(self, instruction, details):
+		"""It prints an error, and displays it in an error message."""
+		print(instruction + ": " + details.replace("\n\n", ": "), file=sys.stderr)
+		show_error(None, instruction, details, icons_folder=self.icons_folder, title="Pywinauto Recorder")
 
 
 def toggle_recording(recorder):
@@ -561,20 +623,20 @@ def menu_label(label, keyboard_shortcut, tabs="\t"):
 	return label + tabs + keyboard_shortcut if keyboard_shortcut else label
 
 
-def build_menu(recorder, clipboard_replay, icons):
+def build_menu(recorder, replay, icons):
 	"""
 	Returns the entries of the tray menu.
 
-	Their texts, icons and states are evaluated each time the menu is displayed. During a replay of the clipboard,
-	the entries that would interfere with the replay are grayed, "Quit" included.
+	Their texts, icons and states are evaluated each time the menu is displayed. During a replay, and while the file to
+	replay is chosen, the entries that would interfere with the replay are grayed, "Quit" included.
 
 	:param recorder: The Recorder
-	:param clipboard_replay: The ClipboardReplay
+	:param replay: The Replay
 	:param icons: The TrayIcons
 	:return: A list of MenuItem and MENU_SEPARATOR
 	"""
 	def no_replay():
-		return not clipboard_replay.is_running()
+		return not replay.is_running()
 
 	def recording():
 		return recorder.mode == RecorderMode.RECORD
@@ -593,7 +655,7 @@ def build_menu(recorder, clipboard_replay, icons):
 		MenuItem(
 			lambda: "Start replaying clipboard" if no_replay() else "Wait end of replay",
 			lambda: icons.play if no_replay() else icons.stop,
-			action=lambda tray: clipboard_replay.start(pyperclip.paste()), enabled=no_replay),
+			action=lambda tray: replay.start(pyperclip.paste()), enabled=no_replay),
 		MenuItem(
 			lambda: menu_label(
 				("Stop" if displaying_info() else "Start") + " displaying element information",
@@ -607,6 +669,7 @@ def build_menu(recorder, clipboard_replay, icons):
 			action=lambda tray: setattr(recorder, "smart_mode", not recorder.smart_mode), enabled=no_replay),
 		MENU_SEPARATOR,
 		MenuItem("Open output folder", icons.folder_with_contents, action=lambda tray: open_output_folder(recorder)),
+		MenuItem("Start replaying a file", icons.play, action=lambda tray: replay.start_file(), enabled=no_replay),
 		MenuItem("Settings...", icons.settings, action=lambda tray: open_settings(recorder)),
 		MENU_SEPARATOR,
 		MenuItem("Help", icons.help, submenu=[
@@ -922,14 +985,14 @@ def run_interactive(args):
 	if not args.no_splash_screen:
 		display_splash_screen(recorder.keyboard_shortcuts)
 	icons = TrayIcons()
-	clipboard_replay = ClipboardReplay(recorder)
+	replay = Replay(recorder)
 
 	def double_click(tray):
-		if not clipboard_replay.is_running():
+		if not replay.is_running():
 			recorder.toggle_element_info()
 
 	tray = SysTrayIcon(
-		icons.pywinauto_recorder, "Pywinauto recorder", build_menu(recorder, clipboard_replay, icons),
+		icons.pywinauto_recorder, "Pywinauto recorder", build_menu(recorder, replay, icons),
 		on_quit=lambda tray: quit_recorder(recorder), default_action=double_click)
 	recorder.is_on_tray_icon = tray.contains  # the clicks on the tray icon start or stop the recording: not recorded
 	tray.run()
