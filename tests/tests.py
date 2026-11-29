@@ -18,6 +18,7 @@ from pywinauto_recorder import core, player, recorder
 from pywinauto_recorder import keyboard_shortcuts
 from pywinauto_recorder import colors as recorder_colors
 from pywinauto_recorder import settings as recorder_settings
+from pywinauto_recorder import window_filtering
 from pywinauto_recorder.player import UIPath, PlayerSettings, FailedSearch, click
 from pywinauto_recorder.settings import DEFAULT_OUTPUT_FOLDER, Settings, load_settings, save_settings
 from pywinauto_recorder.keyboard_shortcuts import DEFAULT_SHORTCUTS, parse_shortcut
@@ -2488,7 +2489,11 @@ def test_save_settings_keeps_the_other_lines(tmp_path):
 		"", "; my comment", "[generated_code]", "# menu_click is useful for Notepad", "menu_click = no", "",
 		"[my_section]", "my_option = 1"]
 	config_file.write_bytes("\r\n".join(lines).encode("utf-8") + b"\r\n")
-	save_settings(Settings(output_folder="", relative_coordinates=True, menu_click=True), config_file)
+	settings = load_settings(config_file)
+	assert (settings.window_filtering_mode, settings.admit_windows, settings.ignore_windows) == (
+		"admit_windows", ["Notepad"], [])
+	settings.relative_coordinates = settings.menu_click = True
+	save_settings(settings, config_file)
 	new_lines = config_file.read_bytes().decode("utf-8").split("\r\n")
 	assert new_lines == [
 		"[window_filtering]", "    mode = admit_windows", "    admit_windows = ['Notepad']", "    ignore_windows = []",
@@ -2672,6 +2677,242 @@ def test_read_config_file_with_the_settings_only(tmp_path, monkeypatch, capsys):
 
 
 ################################################################################################
+#                                Tests of the window filtering                                 #
+################################################################################################
+
+def test_window_filtering_mode():
+	"""Tests the modes of the window filtering: a mode that is not ignore_windows or admit_windows is refused."""
+	assert [window_filtering.parse_mode(text) for text in ("ignore_windows", " admit_windows ")] == [
+		"ignore_windows", "admit_windows"]
+	assert window_filtering.DEFAULT_MODE == "ignore_windows"
+	with pytest.raises(ValueError, match="'admit' is not a mode of the window filtering: write ignore_windows or "):
+		window_filtering.parse_mode("admit")
+	with pytest.raises(ValueError):
+		window_filtering.check_mode(None)
+
+
+@pytest.mark.parametrize("text, texts", [
+	("['Notepad', 'Google Chrome']", ["Notepad", "Google Chrome"]),
+	("[]", []),
+	("('Notepad',)", ["Notepad"]),
+	("['Notepad', '', 'Notepad', ' - Paint']", ["Notepad", " - Paint"]),  # without empty text and duplicates
+	("[\n    'Notepad',\n    'Paint']", ["Notepad", "Paint"]),  # a value written on several lines in config.ini
+	('["Bob\'s window", "é"]', ["Bob's window", "é"]),
+])
+def test_window_texts_are_read_like_a_list_of_python(text, texts):
+	"""Tests that the texts of the window titles are written in config.ini like a list of Python, and read again."""
+	assert window_filtering.parse_window_texts(text) == texts
+	assert window_filtering.parse_window_texts(window_filtering.format_window_texts(texts)) == texts
+
+
+@pytest.mark.parametrize("text", ["Notepad", "'Notepad'", "[1]", "{'Notepad'}", "['Notepad'", "[Notepad]", ""])
+def test_wrong_window_texts(text):
+	"""Tests that a text that is not a list of texts is refused, with an example of a list in the message."""
+	message = "is not a list of texts: write it like ['Notepad', 'Google Chrome']."
+	with pytest.raises(ValueError, match=re.escape(message)):
+		window_filtering.parse_window_texts(text)
+
+
+def test_check_window_texts():
+	"""Tests that the texts are a new list, without empty texts and duplicates, and that a text alone is refused."""
+	texts = ["Notepad", "Notepad", ""]
+	assert window_filtering.check_window_texts(texts) == ["Notepad"] and texts == ["Notepad", "Notepad", ""]
+	for wrong_texts in ("Notepad", [b"Notepad"], [None]):
+		with pytest.raises(ValueError):
+			window_filtering.check_window_texts(wrong_texts)
+
+
+@pytest.mark.parametrize("title, mode, expected", [
+	("Untitled - Notepad", "ignore_windows", True),
+	("New Tab - Google Chrome", "ignore_windows", False),
+	("Program Manager", "ignore_windows", False),
+	("google chrome", "ignore_windows", True),  # the uppercase and lowercase letters must be the same
+	(None, "ignore_windows", True),
+	("Untitled - Notepad", "admit_windows", True),
+	("Untitled - Paint", "admit_windows", False),
+	("untitled - notepad", "admit_windows", False),
+	(None, "admit_windows", False),
+])
+def test_is_taken_into_account(title, mode, expected):
+	"""Tests the window filtering: a window is in a list when its title contains one of its texts."""
+	assert window_filtering.is_taken_into_account(
+		title, mode, admit_windows=["Notepad"], ignore_windows=["Google Chrome", "Program Manager"]) is expected
+
+
+def test_no_window_is_admitted_with_an_empty_list():
+	"""Tests that no window is taken into account in the mode admit_windows when its list is empty."""
+	assert not window_filtering.is_taken_into_account("Untitled - Notepad", "admit_windows", [], ["Notepad"])
+	assert window_filtering.is_taken_into_account("Untitled - Notepad", "ignore_windows", ["Paint"], [])
+
+
+def test_window_filtering_is_saved_and_loaded(tmp_path):
+	"""
+	Tests that the window filtering is saved in the section [window_filtering] of config.ini, with the keys of the
+	previous versions, and loaded again.
+	"""
+	config_file = tmp_path / "config.ini"
+	settings = Settings(
+		window_filtering_mode="admit_windows", admit_windows=["Notepad", "Bob's window"], ignore_windows=["Chrome"])
+	save_settings(settings, config_file)
+	assert load_settings(config_file) == settings
+	text = config_file.read_text(encoding="utf-8")
+	assert "[window_filtering]\n    mode = admit_windows\n    admit_windows = ['Notepad', \"Bob's window\"]\n" in text
+	assert "    ignore_windows = ['Chrome']\n" in text
+	assert Settings().window_filtering_mode == "ignore_windows"
+	assert (Settings().admit_windows, Settings().ignore_windows) == ([], [])
+
+
+def test_window_filtering_section_is_added_with_its_comments(tmp_path):
+	"""Tests that the section [window_filtering] is added with comments when config.ini does not have it."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text("[output]\nfolder =\n", encoding="utf-8")
+	save_settings(Settings(ignore_windows=["Google Chrome", "Program Manager"]), config_file)
+	lines = config_file.read_text(encoding="utf-8").splitlines()
+	start = lines.index("[window_filtering]")
+	assert lines[start + 1:] == [
+		"# Windows taken into account to record and to replay: all the windows except the windows of ignore_windows",
+		"# (mode = ignore_windows), or only the windows of admit_windows (mode = admit_windows). A window is in a list",
+		"# when its title contains one of its texts, like ['Notepad', 'Google Chrome']",
+		"mode = ignore_windows", "admit_windows = []", "ignore_windows = ['Google Chrome', 'Program Manager']"]
+
+
+def test_load_settings_with_a_wrong_window_filtering(tmp_path, capsys):
+	"""
+	Tests that a mode or a list of the window filtering that cannot be read has its default value, and that the error
+	is printed.
+	"""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text(
+		"[window_filtering]\nmode = admit\nadmit_windows = Notepad\nignore_windows = ['Google Chrome']\n",
+		encoding="utf-8")
+	settings = load_settings(config_file)
+	assert (settings.window_filtering_mode, settings.admit_windows, settings.ignore_windows) == (
+		"ignore_windows", [], ["Google Chrome"])
+	output = capsys.readouterr().out
+	assert "'admit' is not a mode of the window filtering" in output and "default mode ignore_windows is used" in output
+	assert "'admit_windows': 'Notepad' is not a list of texts" in output and "The default list [] is used." in output
+
+
+def test_save_settings_refuses_a_wrong_window_filtering(tmp_path):
+	"""Tests that a wrong mode or a list that is not a list of texts is not saved."""
+	config_file = tmp_path / "config.ini"
+	wrong_settings = (
+		Settings(window_filtering_mode="admit"), Settings(ignore_windows=[1]), Settings(admit_windows="Notepad"))
+	for settings in wrong_settings:
+		with pytest.raises(ValueError):
+			save_settings(settings, config_file)
+	assert not config_file.exists()
+
+
+@pytest.fixture
+def config_file_of_core(tmp_path, monkeypatch):
+	"""The configuration file read by core.read_config_file. The window filtering of core is restored after the test."""
+	config_file = tmp_path / "config.ini"
+	monkeypatch.setattr(recorder_settings, "CONFIG_FILE", config_file)
+	monkeypatch.setattr(core, "core_settings", core.core_settings)
+	return config_file
+
+
+def test_read_config_file_reads_the_window_filtering(config_file_of_core, capsys):
+	"""
+	Tests that core reads the window filtering of config.ini, written with tabulations like in a tutorial, and the 2
+	lists whatever the mode.
+	"""
+	config_file_of_core.write_text(
+		"[window_filtering]\n\t\tmode = admit_windows\n\t\tadmit_windows = ['Notepad']\n"
+		"\t\tignore_windows = ['Google Chrome', 'Program Manager']", encoding="utf-8")
+	core.read_config_file()
+	window_filtering_of_core = core.core_settings.window_filtering
+	assert (window_filtering_of_core.mode, window_filtering_of_core.admit_windows) == ("admit_windows", ["Notepad"])
+	assert window_filtering_of_core.ignore_windows == ["Google Chrome", "Program Manager"]
+	output = capsys.readouterr().out
+	assert "Window filtering mode: admit_windows" in output and "Admitted windows: ['Notepad']" in output
+
+
+@pytest.mark.parametrize("text, error", [
+	("[window_filtering]\nmode = ignore_windows\nadmit_windows = []\nignore_windows = Notepad\n", True),
+	("[window_filtering]\nmode = ignore\nadmit_windows = []\nignore_windows = []\n", True),
+	("[window_filtering]\nmode = ignore_windows\n", False),  # the lists are missing: their default value
+	("mode = ignore_windows\n", True),  # not an INI file: no section
+	("[window_filtering]\nmode = ignore_windows\n[window_filtering]\n", True),  # 2 sections with the same name
+])
+def test_read_config_file_does_not_stop_on_a_wrong_window_filtering(config_file_of_core, capsys, text, error):
+	"""
+	Tests that core uses the default window filtering when config.ini cannot be read, and prints the error: before,
+	pywinauto_recorder could not be imported, so Pywinauto Recorder and the replayed scripts stopped at once.
+	"""
+	core.set_window_filtering("admit_windows", ["Notepad"], [])
+	config_file_of_core.write_text(text, encoding="utf-8")
+	core.read_config_file()
+	window_filtering_of_core = core.core_settings.window_filtering
+	assert (window_filtering_of_core.mode, window_filtering_of_core.ignore_windows) == ("ignore_windows", [])
+	output = capsys.readouterr().out
+	assert "Window filtering mode: ignore_windows" in output
+	assert ("Error in '" + str(config_file_of_core) + "'" in output) is error
+
+
+def test_read_config_file_creates_the_configuration_file(config_file_of_core, capsys):
+	"""Tests that core creates config.ini with the default window filtering when it does not exist."""
+	core.set_window_filtering("admit_windows", ["Notepad"], [])
+	core.read_config_file()
+	assert config_file_of_core.read_text() == recorder_settings.DEFAULT_CONFIG_TEXT
+	assert core.core_settings.window_filtering.mode == "ignore_windows"
+	assert "not found" in capsys.readouterr().out
+
+
+def _windows_named(*names):
+	return [types.SimpleNamespace(element_info=types.SimpleNamespace(name=name)) for name in names]
+
+
+def test_filter_window_candidates(monkeypatch):
+	"""Tests that the windows where the elements are searched are filtered like before the Settings window."""
+	monkeypatch.setattr(core, "core_settings", core.core_settings)
+	windows = _windows_named("Untitled - Notepad", "New Tab - Google Chrome", "Program Manager", None)
+	core.set_window_filtering("ignore_windows", ["Notepad"], ["Google Chrome", "Program Manager"])
+	assert [window.element_info.name for window in core.filter_window_candidates(windows)] == [
+		"Untitled - Notepad", None]
+	core.set_window_filtering("admit_windows", ["Notepad"], ["Google Chrome", "Program Manager"])
+	assert [window.element_info.name for window in core.filter_window_candidates(windows)] == ["Untitled - Notepad"]
+	with pytest.raises(ValueError):
+		core.set_window_filtering("admit", [], [])
+	assert core.core_settings.window_filtering.mode == "admit_windows"  # not changed
+
+
+def test_set_window_filtering_replaces_the_settings_of_core(monkeypatch):
+	"""
+	Tests that the window filtering of core is replaced at once: a search in another thread reads the old settings or
+	the new ones, never a mix of them. The lists given are copied.
+	"""
+	monkeypatch.setattr(core, "core_settings", core.core_settings)
+	old_settings = core.core_settings
+	admit_windows = ["Notepad"]
+	core.set_window_filtering("admit_windows", admit_windows, [])
+	admit_windows.append("Paint")
+	assert core.core_settings is not old_settings
+	assert core.core_settings.window_filtering.admit_windows == ["Notepad"]
+
+
+def test_recorder_set_window_filtering_searches_the_elements_again(monkeypatch):
+	"""
+	Tests that a new window filtering is used by the recorder at once: the elements found before are forgotten, and the
+	element under the mouse cursor is searched again.
+	"""
+	monkeypatch.setattr(core, "core_settings", core.core_settings)
+	cleared = []
+	monkeypatch.setattr(recorder.find_elements, "cache_clear", lambda: cleared.append("recorder"), raising=False)
+	monkeypatch.setattr(recorder, "find_cache_clear", lambda: cleared.append("player"))
+	fake_recorder = types.SimpleNamespace(_window_filtering_version=0)
+	recorder.Recorder.set_window_filtering(fake_recorder, "admit_windows", ["Notepad"], ["Paint"])
+	window_filtering_of_core = core.core_settings.window_filtering
+	assert (window_filtering_of_core.mode, window_filtering_of_core.admit_windows) == ("admit_windows", ["Notepad"])
+	assert window_filtering_of_core.ignore_windows == ["Paint"]
+	assert cleared == ["recorder", "player"] and fake_recorder._window_filtering_version == 1
+	with pytest.raises(ValueError):
+		recorder.Recorder.set_window_filtering(fake_recorder, "admit_windows", "Notepad", [])
+	assert fake_recorder._window_filtering_version == 1
+
+
+################################################################################################
 #                                Tests of the keyboard shortcuts                               #
 ################################################################################################
 
@@ -2800,12 +3041,18 @@ def test_the_script_is_written_in_the_default_folder_when_the_output_folder_cann
 
 def test_apply_settings(launcher, tmp_path):
 	"""Tests that the settings of the Settings window are applied to the recorder."""
-	fake_recorder = types.SimpleNamespace(output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False)
-	settings = Settings(str(tmp_path), relative_coordinates=True, menu_click=True)
+	window_filterings = []
+	fake_recorder = types.SimpleNamespace(
+		output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False,
+		set_window_filtering=lambda *args: window_filterings.append(args))
+	settings = Settings(
+		str(tmp_path), relative_coordinates=True, menu_click=True, window_filtering_mode="admit_windows",
+		admit_windows=["Notepad"], ignore_windows=["Google Chrome"])
 	settings.keyboard_shortcuts["record"] = "F9"
 	settings.colors["unique_element"] = (1, 2, 3)
 	settings.transparencies["frames"] = 25
 	launcher.apply_settings(fake_recorder, settings)
+	assert window_filterings == [("admit_windows", ["Notepad"], ["Google Chrome"])]
 	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode, fake_recorder.process_menu_click_mode) == (
 		tmp_path, True, True)
 	assert fake_recorder.keyboard_shortcuts == dict(DEFAULT_SHORTCUTS, record="F9")
@@ -2827,7 +3074,9 @@ def test_open_settings_saves_and_applies_the_new_settings(launcher, monkeypatch,
 	monkeypatch.setattr(
 		launcher, "open_settings_window",
 		lambda settings, on_ok, icons_folder: windows.append((settings, on_ok, icons_folder)) or "window")
-	fake_recorder = types.SimpleNamespace(output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False)
+	fake_recorder = types.SimpleNamespace(
+		output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False,
+		set_window_filtering=lambda *args: None)
 	assert launcher.open_settings(fake_recorder, "Icons") == "window"
 	(settings, on_ok, icons_folder), = windows
 	assert (settings, icons_folder) == (saved_settings, "Icons")
@@ -2913,9 +3162,13 @@ def test_the_tabs_have_no_icon_and_the_sections_have_their_icon():
 	assert not hasattr(settings_window, "_TAB_ICONS")
 	assert dict(settings_window._SECTION_ICONS) == {
 		settings_window.IDC_CODE_ICON: "components.ico", settings_window.IDC_FOLDER_ICON: "folder.ico",
-		settings_window.IDC_SHORTCUTS_ICON: "keyboard-shortcut.ico", settings_window.IDC_COLORS_ICON: "monitor.ico"}
-	assert {"keyboard-shortcut.ico", "monitor.ico", "settings.ico", "check.ico", "error.ico", "help.ico"} <= set(
-		settings_window._ICON_NAMES)
+		settings_window.IDC_SHORTCUTS_ICON: "keyboard-shortcut.ico", settings_window.IDC_COLORS_ICON: "monitor.ico",
+		settings_window.IDC_FILTER_ICON: "filter-list.ico"}
+	assert dict(settings_window._BUTTON_ICONS)[settings_window.IDC_FILTER_ADD] == "add.ico"
+	assert dict(settings_window._BUTTON_ICONS)[settings_window.IDC_FILTER_REMOVE] == "remove.ico"
+	assert {
+		"keyboard-shortcut.ico", "monitor.ico", "filter-list.ico", "add.ico", "remove.ico", "settings.ico", "check.ico",
+		"error.ico", "help.ico"} <= set(settings_window._ICON_NAMES)
 
 
 def test_colors_page_template():
@@ -2953,6 +3206,61 @@ def test_colors_page_template():
 		if isinstance(style, int):  # win32con is replaced on the other systems
 			assert style & 0x1F == sw._SS_OWNERDRAW
 	assert all(rect[0] + rect[2] <= page_width - 6 and rect[1] + rect[3] <= page_height - 6 for rect in rects.values())
+
+
+def test_window_filter_page_template():
+	"""
+	Tests the template of the page "Window filter": the radio buttons of the modes in a group, the field and the list
+	just after their label (their name for the accessibility tools), the buttons Add and Remove on their right, in the
+	order of the TAB key, and in the page.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	header, *controls = sw.SettingsWindow._window_filter_template()
+	page_width, page_height = header[1][2:]
+	ids = [control[2] for control in controls]
+	classes = {control[2]: control[0] for control in controls}
+	texts = {control[2]: control[1] for control in controls}
+	rects = {control[2]: control[3] for control in controls}
+	styles = {control[2]: control[4] for control in controls}
+	assert ids == [
+		sw.IDC_FILTER_ICON, sw.IDC_FILTER_TITLE, sw.IDC_FILTER_TEXT, sw.IDC_FILTER_IGNORE, sw.IDC_FILTER_ADMIT,
+		sw.IDC_FILTER_INPUT_LABEL, sw.IDC_FILTER_INPUT, sw.IDC_FILTER_ADD, sw.IDC_FILTER_LIST_LABEL, sw.IDC_FILTER_LIST,
+		sw.IDC_FILTER_REMOVE, sw.IDC_FILTER_HINT, sw.IDC_FILTER_DEFAULT]
+	assert (texts[sw.IDC_FILTER_TITLE], texts[sw.IDC_FILTER_TEXT]) == (
+		"Window filter", "Define the windows to be taken into account or not, to record and to replay.")
+	assert (texts[sw.IDC_FILTER_IGNORE], texts[sw.IDC_FILTER_ADMIT]) == (
+		"All the windows, except these ones", "Only these windows")
+	assert (classes[sw.IDC_FILTER_INPUT], classes[sw.IDC_FILTER_LIST]) == (0x0085, 0x0083)  # combo box, list box
+	assert (texts[sw.IDC_FILTER_ADD], texts[sw.IDC_FILTER_REMOVE]) == ("&Add", "&Remove")
+	assert texts[sw.IDC_FILTER_LIST_LABEL] == sw._FILTER_LIST_LABELS["ignore_windows"]
+	assert dict(sw._FILTER_MODES) == {sw.IDC_FILTER_IGNORE: "ignore_windows", sw.IDC_FILTER_ADMIT: "admit_windows"}
+	for button_id, control_id in ((sw.IDC_FILTER_ADD, sw.IDC_FILTER_INPUT), (sw.IDC_FILTER_REMOVE, sw.IDC_FILTER_LIST)):
+		assert rects[button_id][0] > rects[control_id][0] + rects[control_id][2]  # on the right
+		assert abs(rects[button_id][1] - rects[control_id][1]) <= 1
+	if isinstance(styles[sw.IDC_FILTER_IGNORE], int):  # win32con is replaced on the other systems
+		group, tab_stop = 0x00020000, 0x00010000  # WS_GROUP, WS_TABSTOP
+		assert styles[sw.IDC_FILTER_IGNORE] & (group | tab_stop) == group | tab_stop
+		assert not styles[sw.IDC_FILTER_ADMIT] & (group | tab_stop)  # the arrow keys select the other mode
+		assert styles[sw.IDC_FILTER_INPUT_LABEL] & group  # the end of the group of the radio buttons
+		assert styles[sw.IDC_FILTER_INPUT] & 0x000F == 0x0002  # CBS_DROPDOWN: a text can be typed
+		assert styles[sw.IDC_FILTER_LIST] & 0x0001  # LBS_NOTIFY
+	list_rect = rects[sw.IDC_FILTER_LIST]
+	assert list_rect[1] + list_rect[3] <= rects[sw.IDC_FILTER_HINT][1]
+	assert all(rect[0] + rect[2] <= page_width - 4 and rect[1] + rect[3] <= page_height - 6 for rect in rects.values())
+
+
+def test_titles_of_the_open_windows():
+	"""
+	Tests the titles of the open windows proposed in the tab "Window filter": the windows seen by the user, without
+	the windows of Pywinauto Recorder and without duplicates, sorted.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	windows = [
+		("Untitled - Notepad", True, False, 10), ("Program Manager", True, False, 11), ("", True, False, 12),
+		("Hidden window", False, False, 13), ("Settings", True, True, 14),  # cloaked: an application of the Store
+		(sw.TITLE, True, False, 42), ("untitled - Notepad ", True, False, 15), ("Untitled - Notepad", True, False, 16),
+		("  ", True, False, 17)]
+	assert sw._window_titles(windows, process_id=42) == ["Program Manager", "Untitled - Notepad", "untitled - Notepad"]
 
 
 def _fill_colors(shapes):
@@ -3453,6 +3761,55 @@ class _DisplayedSettingsWindow:
 		recorder.win32gui.SendMessage(trackbar, self.module._TBM_SETPOS, 1, position)
 		recorder.win32gui.SendMessage(recorder.win32gui.GetParent(trackbar), 0x0114, 4, trackbar)  # TB_THUMBPOSITION
 
+	def filter_mode(self):
+		"""Returns the mode of the radio button checked in the tab "Window filter"."""
+		modes = [
+			mode for control_id, mode in self.module._FILTER_MODES
+			if recorder.win32gui.SendMessage(self.item(control_id), self.module._BM_GETCHECK, 0, 0) == 1]
+		assert len(modes) == 1, modes
+		return modes[0]
+
+	def choose_filter_mode(self, mode):
+		"""Clicks on the radio button of a mode in the tab "Window filter"."""
+		for control_id, radio_button_mode in self.module._FILTER_MODES:
+			recorder.win32gui.SendMessage(
+				self.item(control_id), self.module._BM_SETCHECK, 1 if radio_button_mode == mode else 0, 0)
+		self.click({mode: control_id for control_id, mode in self.module._FILTER_MODES}[mode])
+
+	def filter_texts(self):
+		"""Returns the texts of the list of the tab "Window filter"."""
+		win = self.module._windows_functions()
+		list_box = self.item(self.module.IDC_FILTER_LIST)
+		texts = []
+		for index in range(win.SendMessageW(list_box, self.module._LB_GETCOUNT, 0, 0)):
+			buffer = ctypes.create_unicode_buffer(win.SendMessageW(list_box, 0x018A, index, 0) + 1)  # LB_GETTEXTLEN
+			win.SendMessageW(list_box, 0x0189, index, ctypes.addressof(buffer))  # LB_GETTEXT
+			texts.append(buffer.value)
+		return texts
+
+	def selected_filter_text(self):
+		"""Returns the index of the text selected in the list of the tab "Window filter", -1 if none."""
+		return self.module._windows_functions().SendMessageW(
+			self.item(self.module.IDC_FILTER_LIST), self.module._LB_GETCURSEL, 0, 0)
+
+	def filter_field(self):
+		"""Returns the edit box of the field of the tab "Window filter": a combo box."""
+		edit = recorder.win32gui.FindWindowEx(self.item(self.module.IDC_FILTER_INPUT), 0, "Edit", None)
+		assert edit, "The field of the tab 'Window filter' has no edit box."
+		return edit
+
+	def is_enabled(self, control_id):
+		return bool(recorder.win32gui.IsWindowEnabled(self.item(control_id)))
+
+	@staticmethod
+	def post_keys(hwnd, text="", key=None):
+		"""Types a text in a control, then presses a key: the messages are processed like the keys of the keyboard."""
+		for character in text:
+			recorder.win32gui.PostMessage(hwnd, 0x0102, ord(character), 1)  # WM_CHAR
+		if key is not None:
+			recorder.win32gui.PostMessage(hwnd, 0x0100, key, 1)  # WM_KEYDOWN
+			recorder.win32gui.PostMessage(hwnd, 0x0101, key, 0xC0000001)  # WM_KEYUP
+
 	@property
 	def folder(self):
 		return recorder.win32gui.GetWindowText(self.item(self.module.IDC_FOLDER_EDIT))
@@ -3601,16 +3958,18 @@ def test_settings_window_has_the_tabs_general_and_keyboard_shortcuts(tmp_path):
 	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
 	try:
 		module = window.module
-		assert recorder.win32gui.SendMessage(window.tabs, module._TCM_GETITEMCOUNT, 0, 0) == 3
+		assert recorder.win32gui.SendMessage(window.tabs, module._TCM_GETITEMCOUNT, 0, 0) == 4
 		titles = []
-		for index in range(3):
+		for index in range(4):
 			buffer = ctypes.create_unicode_buffer(64)
 			item = module._TCITEMW(mask=module._TCIF_TEXT, pszText=ctypes.cast(buffer, ctypes.c_wchar_p), cchTextMax=64)
 			recorder.win32gui.SendMessage(window.tabs, 0x133C, index, ctypes.addressof(item))  # TCM_GETITEMW
 			titles.append(buffer.value)
-		assert titles == ["General", "Keyboard shortcuts", "Colors"]
+		assert titles == ["General", "Keyboard shortcuts", "Colors", "Window filter"]
 		assert recorder.win32gui.SendMessage(window.tabs, 0x1302, 0, 0) == 0  # TCM_GETIMAGELIST: no icon in the tabs
-		for icon_id in (module.IDC_CODE_ICON, module.IDC_FOLDER_ICON, module.IDC_SHORTCUTS_ICON, module.IDC_COLORS_ICON):
+		for icon_id in (
+				module.IDC_CODE_ICON, module.IDC_FOLDER_ICON, module.IDC_SHORTCUTS_ICON, module.IDC_COLORS_ICON,
+				module.IDC_FILTER_ICON):
 			assert recorder.win32gui.SendMessage(window.item(icon_id), 0x0171, 0, 0), icon_id  # STM_GETICON
 		item_rect = module._RECT()
 		recorder.win32gui.SendMessage(window.tabs, 0x130A, 0, ctypes.addressof(item_rect))  # TCM_GETITEMRECT
@@ -3751,21 +4110,183 @@ def test_settings_window_ok_gives_the_new_colors(monkeypatch, tmp_path):
 
 
 @_windows_only
-def test_settings_window_help_of_the_colors(monkeypatch, tmp_path):
-	"""Tests that the Help button opens the section "Colors" of the documentation when the tab "Colors" is selected."""
+def test_settings_window_help_of_the_tabs(monkeypatch, tmp_path):
+	"""
+	Tests that the Help button opens the section of the documentation of the selected tab, like "Colors" when the tab
+	"Colors" is selected.
+	"""
 	from pywinauto_recorder import settings_window
 	opened_urls = []
 	monkeypatch.setattr(settings_window.webbrowser, "open", opened_urls.append)
 	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
 	try:
-		for tab in (0, 1, 2):
+		for tab in (0, 1, 2, 3):
 			window.select_tab(tab)
 			window.click(settings_window.IDC_HELP)
 	finally:
 		assert window.close(2) is None
 	assert opened_urls == [
-		settings_window.HELP_URL, settings_window.HELP_URL_KEYBOARD_SHORTCUTS, settings_window.HELP_URL_COLORS]
+		settings_window.HELP_URL, settings_window.HELP_URL_KEYBOARD_SHORTCUTS, settings_window.HELP_URL_COLORS,
+		settings_window.HELP_URL_WINDOW_FILTER]
 	assert settings_window.HELP_URL_COLORS.endswith("pywinauto_recorder_exe.html#colors")
+	assert settings_window.HELP_URL_WINDOW_FILTER.endswith("pywinauto_recorder_exe.html#window-filter")
+
+
+def _wait_until(condition, timeout=10):
+	"""Waits until a condition is true: the messages posted to a window are processed by its thread."""
+	deadline = time.time() + timeout
+	while not condition():
+		assert time.time() < deadline, "The condition is still false."
+		time.sleep(0.05)
+
+
+@_windows_only
+def test_settings_window_displays_the_window_filtering(tmp_path):
+	"""
+	Tests that the tab "Window filter" displays the mode and the list of the mode, that the list of each mode is kept
+	when the other mode is chosen, and that Default gives back all the windows, with empty lists.
+	"""
+	settings = Settings(
+		str(tmp_path), window_filtering_mode="admit_windows", admit_windows=["Notepad"],
+		ignore_windows=["Google Chrome", "Program Manager"])
+	window = _DisplayedSettingsWindow(settings)
+	module = window.module
+	try:
+		window.select_tab(3)
+		assert window.page_is_visible(3)
+		list_label = window.item(module.IDC_FILTER_LIST_LABEL)
+		assert (window.filter_mode(), window.filter_texts()) == ("admit_windows", ["Notepad"])
+		assert recorder.win32gui.GetWindowText(list_label) == "Windows taken into account:"
+		# Nothing is typed in the field and no text is selected in the list
+		assert not window.is_enabled(module.IDC_FILTER_ADD) and not window.is_enabled(module.IDC_FILTER_REMOVE)
+		window.choose_filter_mode("ignore_windows")
+		assert (window.filter_mode(), window.filter_texts()) == ("ignore_windows", ["Google Chrome", "Program Manager"])
+		assert recorder.win32gui.GetWindowText(list_label) == "Windows not taken into account:"
+		window.choose_filter_mode("admit_windows")
+		assert window.filter_texts() == ["Notepad"]
+		window.click(module.IDC_FILTER_DEFAULT)
+		assert (window.filter_mode(), window.filter_texts()) == ("ignore_windows", [])
+		window.choose_filter_mode("admit_windows")
+		assert window.filter_texts() == []
+		window.choose_filter_mode("ignore_windows")
+	except BaseException:
+		window.close(2)
+		raise
+	new_settings = window.close(1)  # IDOK
+	assert (new_settings.window_filtering_mode, new_settings.admit_windows, new_settings.ignore_windows) == (
+		"ignore_windows", [], [])
+
+
+@_windows_only
+def test_settings_window_adds_the_typed_texts_and_removes_them(tmp_path):
+	"""
+	Tests the list of the tab "Window filter": a text typed in the field is added by ENTER, which does not press the OK
+	button, or by the button Add, without duplicates; DELETE and the button Remove remove the selected text. The OK
+	button gives the lists.
+	"""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path), ignore_windows=["Google Chrome"]))
+	module = window.module
+	try:
+		window.select_tab(3)
+		field, combo_box = window.filter_field(), window.item(module.IDC_FILTER_INPUT)
+		window.post_keys(field, "  Notepad ")
+		_wait_until(lambda: recorder.win32gui.GetWindowText(combo_box) == "  Notepad ")
+		assert window.is_enabled(module.IDC_FILTER_ADD)
+		window.post_keys(field, key=0x0D)  # VK_RETURN
+		_wait_until(lambda: window.filter_texts() == ["Google Chrome", "Notepad"])
+		assert window.thread.is_alive()  # ENTER did not press the OK button
+		assert recorder.win32gui.GetWindowText(combo_box) == "" and not window.is_enabled(module.IDC_FILTER_ADD)
+		assert window.selected_filter_text() == 1 and window.is_enabled(module.IDC_FILTER_REMOVE)
+		for text in ("Google Chrome", "Paint"):  # a text of the list is not added again
+			recorder.win32gui.SetWindowText(combo_box, text)
+			window.click(module.IDC_FILTER_ADD)
+		assert window.filter_texts() == ["Google Chrome", "Notepad", "Paint"]
+		window.post_keys(window.item(module.IDC_FILTER_LIST), key=0x2E)  # VK_DELETE removes Paint
+		_wait_until(lambda: window.filter_texts() == ["Google Chrome", "Notepad"])
+		assert window.selected_filter_text() == 1  # the next text, or the last one
+		window.click(module.IDC_FILTER_REMOVE)
+		assert window.filter_texts() == ["Google Chrome"] and window.selected_filter_text() == 0
+		window.choose_filter_mode("admit_windows")
+		recorder.win32gui.SetWindowText(combo_box, "Calculator")
+		window.click(module.IDC_FILTER_ADD)
+		assert window.filter_texts() == ["Calculator"]
+	except BaseException:
+		window.close(2)
+		raise
+	new_settings = window.close(1)  # IDOK
+	assert (new_settings.window_filtering_mode, new_settings.admit_windows, new_settings.ignore_windows) == (
+		"admit_windows", ["Calculator"], ["Google Chrome"])
+
+
+@_windows_only
+def test_settings_window_refuses_only_these_windows_with_an_empty_list(monkeypatch, tmp_path):
+	"""
+	Tests that "Only these windows" with an empty list is refused, because no element could be found: the error is
+	displayed, and the tab "Window filter" is selected.
+	"""
+	from pywinauto_recorder import settings_window
+	errors = []
+	monkeypatch.setattr(settings_window, "show_error", lambda owner, instruction, details, *args: errors.append(
+		(owner, instruction)))
+	given_settings = []
+	window = _DisplayedSettingsWindow(
+		Settings(str(tmp_path), window_filtering_mode="admit_windows", admit_windows=["Notepad"]),
+		on_ok=given_settings.append)
+	try:
+		window.select_tab(3)
+		window.click(settings_window.IDC_FILTER_DEFAULT)
+		window.choose_filter_mode("admit_windows")
+		window.select_tab(0)
+		window.click(1)  # IDOK
+		assert errors == [(window.window.hwnd, "No window is taken into account")]
+		assert window.thread.is_alive() and given_settings == []
+		assert (window.selected_tab, window.page_is_visible(3)) == (3, True)
+	finally:
+		assert window.close(2) is None
+
+
+@_windows_only
+def test_settings_window_proposes_the_open_windows(tmp_path):
+	"""
+	Tests that the list of the field of the tab "Window filter" has the titles of the open windows, without the windows
+	of Pywinauto Recorder, and that a title chosen in it is added to the list.
+	"""
+	import subprocess
+	title = "Window of the test of the window filter " + str(os.getpid())
+	code = (
+		"import tkinter; root = tkinter.Tk(); root.title(%r); root.after(60000, root.destroy); root.mainloop()" % title)
+	process = subprocess.Popen([sys.executable, "-c", code])
+	try:
+		_wait_for_window(None, title)
+		window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+		module = window.module
+		win = module._windows_functions()
+		try:
+			window.select_tab(3)
+			combo_box = window.item(module.IDC_FILTER_INPUT)
+			recorder.win32gui.SendMessage(combo_box, 0x014F, 1, 0)  # CB_SHOWDROPDOWN: the list is filled
+			recorder.win32gui.SendMessage(combo_box, 0x014F, 0, 0)
+			titles = []
+			for index in range(win.SendMessageW(combo_box, 0x0146, 0, 0)):  # CB_GETCOUNT
+				length = win.SendMessageW(combo_box, module._CB_GETLBTEXTLEN, index, 0)
+				buffer = ctypes.create_unicode_buffer(length + 1)
+				win.SendMessageW(combo_box, module._CB_GETLBTEXT, index, ctypes.addressof(buffer))
+				titles.append(buffer.value)
+			assert title in titles and module.TITLE not in titles
+			assert titles == sorted(titles, key=lambda text: (text.casefold(), text))
+			# The title is chosen in the list of the field
+			recorder.win32gui.SendMessage(combo_box, 0x014E, titles.index(title), 0)  # CB_SETCURSEL
+			recorder.win32gui.SendMessage(
+				recorder.win32gui.GetParent(combo_box), 0x0111, module.IDC_FILTER_INPUT | (module._CBN_SELCHANGE << 16),
+				combo_box)
+			assert window.is_enabled(module.IDC_FILTER_ADD)
+			window.click(module.IDC_FILTER_ADD)
+			assert window.filter_texts() == [title]
+		finally:
+			assert window.close(2) is None
+	finally:
+		process.kill()
+		process.wait(10)
 
 
 @_windows_only
@@ -3822,11 +4343,12 @@ def test_ctrl_tab_selects_the_next_tab(monkeypatch, tmp_path):
 		ok_button = window.item(1)
 		assert key_down(ok_button, 0x09) and window.selected_tab == 1  # CTRL+TAB
 		assert key_down(window.hotkey("record"), 0x09) and window.selected_tab == 2  # also in a hotkey control
-		assert key_down(ok_button, 0x22) and window.selected_tab == 0  # CTRL+PAGE DOWN, after the last tab
+		assert key_down(ok_button, 0x22) and window.selected_tab == 3  # CTRL+PAGE DOWN
+		assert key_down(ok_button, 0x22) and window.selected_tab == 0  # after the last tab
 		assert not key_down(window.hotkey("record"), 0x22)  # CTRL+PAGE DOWN can be typed in a hotkey control
 		pressed.add(0x10)  # VK_SHIFT
-		assert key_down(ok_button, 0x09) and window.selected_tab == 2  # CTRL+SHIFT+TAB, before the first tab
-		assert [window.page_is_visible(index) for index in range(3)] == [False, False, True]
+		assert key_down(ok_button, 0x09) and window.selected_tab == 3  # CTRL+SHIFT+TAB, before the first tab
+		assert [window.page_is_visible(index) for index in range(4)] == [False, False, False, True]
 		pressed.clear()
 		assert not key_down(ok_button, 0x09)  # TAB alone moves the focus
 		alt_r = settings_window._MSG(hwnd=window.hotkey("record"), message=0x0106, wParam=ord("r"))  # WM_SYSCHAR

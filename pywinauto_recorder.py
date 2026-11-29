@@ -670,6 +670,7 @@ def apply_settings(recorder, settings):
 	recorder.keyboard_shortcuts = settings.keyboard_shortcuts
 	recorder.colors = settings.colors
 	recorder.transparencies = settings.transparencies
+	recorder.set_window_filtering(settings.window_filtering_mode, settings.admit_windows, settings.ignore_windows)
 
 
 def open_settings(recorder, icons_folder):

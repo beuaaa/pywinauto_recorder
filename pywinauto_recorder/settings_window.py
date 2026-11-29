@@ -1,10 +1,10 @@
 """
 This module contains the Settings window of Pywinauto Recorder, opened with "Settings..." in the menu of its tray icon.
 
-It is a native dialog box of Windows with 3 tabs: "General", with the options of the generated code and the output
-folder, "Keyboard shortcuts", and "Colors", with the colors and the transparencies of the drawings of Pywinauto
-Recorder. CTRL+TAB selects the next tab. Each tab displays its page: a child dialog box, like in the property sheets of
-Windows.
+It is a native dialog box of Windows with 4 tabs: "General", with the options of the generated code and the output
+folder, "Keyboard shortcuts", "Colors", with the colors and the transparencies of the drawings of Pywinauto Recorder,
+and "Window filter", with the windows taken into account, or not, to record and to replay. CTRL+TAB selects the next
+tab. Each tab displays its page: a child dialog box, like in the property sheets of Windows.
 
 Its check boxes are drawn with the icon check.ico, in a box larger than the box of the standard check boxes, but they
 are standard check boxes for the keyboard, the accessibility tools and Pywinauto. Its keyboard shortcuts are typed in
@@ -30,6 +30,7 @@ from .colors import (
 	check_transparency, mix)
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, find_problem, from_hotkey, parse_shortcut, to_hotkey
 from .settings import DEFAULT_OUTPUT_FOLDER, Settings, expand_folder
+from .window_filtering import DEFAULT_MODE, check_mode, check_window_texts
 
 __all__ = [
 	'TITLE', 'SettingsWindow', 'open_settings_window', 'close_settings_window', 'open_folder', 'choose_folder',
@@ -49,6 +50,9 @@ HELP_URL_KEYBOARD_SHORTCUTS = HELP_URL.replace('#settings', '#keyboard-shortcuts
 
 HELP_URL_COLORS = HELP_URL.replace('#settings', '#colors')
 """The section of the documentation opened by the Help button when the tab "Colors" is selected."""
+
+HELP_URL_WINDOW_FILTER = HELP_URL.replace('#settings', '#window-filter')
+"""The section of the documentation opened by the Help button when the tab "Window filter" is selected."""
 
 IDC_FOLDER_ICON = 1001
 IDC_FOLDER_TITLE = 1002
@@ -76,6 +80,19 @@ IDC_INFORMATION_TITLE = 1075
 IDC_FRAMES_PREVIEW = 1076
 IDC_INFORMATION_PREVIEW = 1077
 IDC_COLORS_DEFAULT = 1078
+IDC_FILTER_ICON = 1131
+IDC_FILTER_TITLE = 1132
+IDC_FILTER_TEXT = 1133
+IDC_FILTER_IGNORE = 1134
+IDC_FILTER_ADMIT = 1135
+IDC_FILTER_INPUT_LABEL = 1136
+IDC_FILTER_INPUT = 1137
+IDC_FILTER_ADD = 1138
+IDC_FILTER_LIST_LABEL = 1139
+IDC_FILTER_LIST = 1140
+IDC_FILTER_REMOVE = 1141
+IDC_FILTER_HINT = 1142
+IDC_FILTER_DEFAULT = 1143
 
 GENERAL_PAGE = 0
 """The index of the tab "General": the options of the generated code and the output folder."""
@@ -83,6 +100,8 @@ SHORTCUTS_PAGE = 1
 """The index of the tab "Keyboard shortcuts"."""
 COLORS_PAGE = 2
 """The index of the tab "Colors": the colors and the transparencies of the drawings of Pywinauto Recorder."""
+WINDOW_FILTER_PAGE = 3
+"""The index of the tab "Window filter": the windows taken into account, or not, to record and to replay."""
 
 _CodeOption = namedtuple('_CodeOption', ['name', 'label', 'code', 'implemented', 'check_box_id', 'code_id'])
 _CODE_OPTIONS = (
@@ -124,18 +143,30 @@ _COLOR_GROUPS = (
 	(IDC_INFORMATION_TITLE, 'Element information', INFORMATION_COLORS, _TRANSPARENCY_ROWS[1], IDC_INFORMATION_PREVIEW))
 """The groups of the tab "Colors": their title, their colors, their transparency and their preview."""
 
-_TITLE_IDS = (IDC_FOLDER_TITLE, IDC_CODE_TITLE, IDC_SHORTCUTS_TITLE, IDC_COLORS_TITLE)
-_TEXT_IDS = (IDC_FOLDER_TEXT, IDC_CODE_TEXT, IDC_SHORTCUTS_TEXT, IDC_SHORTCUTS_HINT, IDC_COLORS_TEXT)
+_FILTER_MODES = ((IDC_FILTER_IGNORE, 'ignore_windows'), (IDC_FILTER_ADMIT, 'admit_windows'))
+"""The radio buttons of the modes of the window filtering, and their mode (see window_filtering)."""
+_FILTER_MODE_IDS = dict(_FILTER_MODES)
+_FILTER_LIST_LABELS = {
+	'ignore_windows': 'Windows not taken into account:', 'admit_windows': 'Windows taken into account:'}
+"""The label of the list of the tab "Window filter": it displays the list of the selected mode."""
+
+_TITLE_IDS = (IDC_FOLDER_TITLE, IDC_CODE_TITLE, IDC_SHORTCUTS_TITLE, IDC_COLORS_TITLE, IDC_FILTER_TITLE)
+_TEXT_IDS = (
+	IDC_FOLDER_TEXT, IDC_CODE_TEXT, IDC_SHORTCUTS_TEXT, IDC_SHORTCUTS_HINT, IDC_COLORS_TEXT, IDC_FILTER_TEXT,
+	IDC_FILTER_HINT)
 
 _WINDOW_ICON = 'settings.ico'
 """The icon of the window, in its title bar and in the taskbar. The tabs have no icon."""
 _SECTION_ICONS = (
 	(IDC_CODE_ICON, 'components.ico'), (IDC_FOLDER_ICON, 'folder.ico'), (IDC_SHORTCUTS_ICON, 'keyboard-shortcut.ico'),
-	(IDC_COLORS_ICON, 'monitor.ico'))
-"""The large icons of the sections: the generated code, the output folder, the keyboard shortcuts and the colors."""
+	(IDC_COLORS_ICON, 'monitor.ico'), (IDC_FILTER_ICON, 'filter-list.ico'))
+"""
+The large icons of the sections: the generated code, the output folder, the keyboard shortcuts, the colors and the
+window filter.
+"""
 _BUTTON_ICONS = (
 	(IDC_BROWSE, 'folder.ico'), (IDC_OPEN, 'folder-with-contents.ico'), (IDC_DEFAULT, 'home.ico'),
-	(IDC_HELP, 'help.ico'))
+	(IDC_HELP, 'help.ico'), (IDC_FILTER_ADD, 'add.ico'), (IDC_FILTER_REMOVE, 'remove.ico'))
 """The small icons of the buttons. The default folder is in the home folder of the user."""
 _CHECK_ICON = 'check.ico'
 """The icon drawn in the box of a checked check box."""
@@ -158,6 +189,8 @@ vertically, in pixels at 100 %.
 _BUTTON = 0x0080  # the classes of the controls of the dialog template
 _EDIT = 0x0081
 _STATIC = 0x0082
+_LIST_BOX = 0x0083
+_COMBO_BOX = 0x0085
 _TAB_CONTROL = 'SysTabControl32'
 _HOTKEY_CONTROL = 'msctls_hotkey32'
 _TRACKBAR_CONTROL = 'msctls_trackbar32'
@@ -192,6 +225,25 @@ _TCM_ADJUSTRECT = 0x1328
 _TCM_INSERTITEMW = 0x133E
 _TCIF_TEXT = 0x0001
 _TCN_SELCHANGE = -551
+_CB_ADDSTRING = 0x0143
+_CB_RESETCONTENT = 0x014B
+_CB_GETDROPPEDSTATE = 0x0157
+_CB_SETDROPPEDWIDTH = 0x0160
+_CB_GETCURSEL = 0x0147
+_CB_GETLBTEXT = 0x0148
+_CB_GETLBTEXTLEN = 0x0149
+_CB_SETMINVISIBLE = 0x1701
+_CB_SETCUEBANNER = 0x1703
+_CBN_SELCHANGE = 1
+_CBN_EDITCHANGE = 5
+_CBN_DROPDOWN = 7
+_LB_ADDSTRING = 0x0180
+_LB_DELETESTRING = 0x0182
+_LB_RESETCONTENT = 0x0184
+_LB_SETCURSEL = 0x0186
+_LB_GETCURSEL = 0x0188
+_LB_GETCOUNT = 0x018B
+_LBN_SELCHANGE = 1
 _NM_CUSTOMDRAW = -12
 _CDDS_PREPAINT = 0x0001
 _CDRF_DODEFAULT = 0x0000
@@ -234,10 +286,13 @@ _ICC_HOTKEY_CLASS = 0x0040
 _WH_MSGFILTER = -1
 _MSGF_DIALOGBOX = 0
 _VK_TAB = 0x09
+_VK_RETURN = 0x0D
 _VK_SHIFT = 0x10
 _VK_CONTROL = 0x11
 _VK_PRIOR = 0x21
 _VK_NEXT = 0x22
+_VK_DELETE = 0x2E
+_DWMWA_CLOAKED = 14
 _TDF_USE_HICON_MAIN = 0x0002
 _TDF_ALLOW_DIALOG_CANCELLATION = 0x0008
 _TDF_POSITION_RELATIVE_TO_WINDOW = 0x1000
@@ -363,6 +418,7 @@ def _functions():
 		SetWindowTextW=declare(user32, 'SetWindowTextW', wintypes.BOOL, wintypes.HWND, wintypes.LPCWSTR),
 		IsWindow=declare(user32, 'IsWindow', wintypes.BOOL, wintypes.HWND),
 		IsWindowEnabled=declare(user32, 'IsWindowEnabled', wintypes.BOOL, wintypes.HWND),
+		EnableWindow=declare(user32, 'EnableWindow', wintypes.BOOL, wintypes.HWND, wintypes.BOOL),
 		IsWindowVisible=declare(user32, 'IsWindowVisible', wintypes.BOOL, wintypes.HWND),
 		IsIconic=declare(user32, 'IsIconic', wintypes.BOOL, wintypes.HWND),
 		ShowWindow=declare(user32, 'ShowWindow', wintypes.BOOL, wintypes.HWND, ctypes.c_int),
@@ -396,6 +452,8 @@ def _functions():
 		CallNextHookEx=declare(user32, 'CallNextHookEx', lresult, ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM,
 		                       wintypes.LPARAM),
 		GetCurrentThreadId=declare(kernel32, 'GetCurrentThreadId', wintypes.DWORD),
+		GetWindowThreadProcessId=declare(
+			user32, 'GetWindowThreadProcessId', wintypes.DWORD, wintypes.HWND, ctypes.POINTER(wintypes.DWORD)),
 		SetTextColor=declare(gdi32, 'SetTextColor', wintypes.COLORREF, wintypes.HDC, wintypes.COLORREF),
 		SetBkColor=declare(gdi32, 'SetBkColor', wintypes.COLORREF, wintypes.HDC, wintypes.COLORREF),
 		SetBkMode=declare(gdi32, 'SetBkMode', ctypes.c_int, wintypes.HDC, ctypes.c_int),
@@ -429,6 +487,13 @@ def _functions():
 		functions['TaskDialogIndirect'] = declare(
 			comctl32, 'TaskDialogIndirect', ctypes.c_long, ctypes.POINTER(_TASKDIALOGCONFIG),
 			ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(wintypes.BOOL))
+	try:
+		dwmapi = ctypes.WinDLL('dwmapi', use_last_error=True)
+		functions['DwmGetWindowAttribute'] = declare(
+			dwmapi, 'DwmGetWindowAttribute', ctypes.c_long, wintypes.HWND, wintypes.DWORD, ctypes.c_void_p,
+			wintypes.DWORD)
+	except (OSError, AttributeError):  # no Desktop Window Manager
+		pass
 	try:
 		uxtheme = ctypes.WinDLL('uxtheme', use_last_error=True)
 	except OSError:  # no visual styles
@@ -475,6 +540,52 @@ def _class_name(hwnd):
 	buffer = ctypes.create_unicode_buffer(256)
 	_windows_functions().GetClassNameW(hwnd, buffer, len(buffer))
 	return buffer.value
+
+
+def _send_text(hwnd, message, wparam, text):
+	"""Sends a message whose lParam is a text, like LB_ADDSTRING, and returns its result."""
+	buffer = ctypes.create_unicode_buffer(text)
+	return _windows_functions().SendMessageW(hwnd, message, wparam, ctypes.addressof(buffer))
+
+
+def _window_titles(windows, process_id):
+	"""
+	Returns the titles of the windows seen by the user, sorted, without duplicates: the hidden windows, the windows
+	without title and the windows of a process, Pywinauto Recorder, are not taken.
+
+	:param windows: The windows: (title, visible, cloaked, process id) by window
+	:param process_id: The process whose windows are not taken
+	:return: The titles, without the spaces around them
+	"""
+	titles = {
+		title.strip() for title, visible, cloaked, window_process_id in windows
+		if visible and not cloaked and window_process_id != process_id and title.strip()}
+	return sorted(titles, key=lambda title: (title.casefold(), title))
+
+
+def _open_window_titles():
+	"""Returns the titles of the windows displayed on the desktop, sorted, without the windows of Pywinauto Recorder."""
+	win = _windows_functions()
+	windows = []
+
+	def add(hwnd, extra):
+		process_id = wintypes.DWORD()
+		win.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+		windows.append((_window_text(hwnd), bool(win.IsWindowVisible(hwnd)), _is_cloaked(hwnd), process_id.value))
+		return True
+
+	win32gui.EnumWindows(add, None)
+	return _window_titles(windows, os.getpid())
+
+
+def _is_cloaked(hwnd):
+	"""Returns True if a window is cloaked: it is not on the screen, like the suspended applications of the Store."""
+	win = _windows_functions()
+	if not hasattr(win, 'DwmGetWindowAttribute'):
+		return False
+	cloaked = wintypes.DWORD()
+	result = win.DwmGetWindowAttribute(hwnd, _DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+	return result == _S_OK and bool(cloaked.value)
 
 
 def _is_high_contrast():
@@ -976,6 +1087,10 @@ class SettingsWindow(object):
 		"""The colors of the tab "Colors", by name: (red, green, blue). They change when a color is chosen."""
 		self._swatches = {}
 		"""The bitmaps of the colors displayed on the buttons of the tab "Colors", by button id."""
+		self._filter_mode = DEFAULT_MODE
+		"""The mode selected in the tab "Window filter": 'ignore_windows' or 'admit_windows'."""
+		self._filter_lists = {'admit_windows': [], 'ignore_windows': []}
+		"""The lists of the tab "Window filter", by mode: the texts of the window titles. The list of a mode is kept."""
 
 	def show(self):
 		"""
@@ -1166,6 +1281,46 @@ class SettingsWindow(object):
 		add(_BUTTON, 'Default', IDC_COLORS_DEFAULT, (34, y - 2, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
 		return template
 
+	@classmethod
+	def _window_filter_template(cls):
+		"""
+		Returns the dialog template of the page "Window filter": the mode, the field of a text to add to the list, which
+		also gives the titles of the open windows, and the list of the mode.
+		"""
+		child = win32con.WS_CHILD | win32con.WS_VISIBLE
+		tab_stop = child | win32con.WS_TABSTOP
+		text = child | win32con.SS_LEFTNOWORDWRAP | win32con.SS_NOPREFIX | win32con.SS_ENDELLIPSIS
+		paragraph = child | win32con.SS_LEFT | win32con.SS_NOPREFIX
+		radio_button = child | win32con.BS_AUTORADIOBUTTON
+		template = cls._page_template()
+
+		def add(class_atom, text_, control_id, rect, control_style):
+			template.append([class_atom, text_, control_id, rect, control_style])
+
+		add(_STATIC, '', IDC_FILTER_ICON, (6, 8, 20, 20), child | win32con.SS_ICON)
+		add(_STATIC, 'Window filter', IDC_FILTER_TITLE, (34, 8, 262, 13), text)
+		add(_STATIC, 'Define the windows to be taken into account or not, to record and to replay.', IDC_FILTER_TEXT,
+		    (34, 22, 262, 18), paragraph)
+		# The radio buttons are a group: the arrow keys select the other mode
+		add(_BUTTON, 'All the windows, except these ones', IDC_FILTER_IGNORE, (34, 44, 140, 12),
+		    radio_button | win32con.WS_GROUP | win32con.WS_TABSTOP)
+		add(_BUTTON, 'Only these windows', IDC_FILTER_ADMIT, (180, 44, 116, 12), radio_button)
+		# The label is just before the field: it is its name for the accessibility tools. It ends the group of the
+		# radio buttons.
+		add(_STATIC, 'Window title contains:', IDC_FILTER_INPUT_LABEL, (34, 62, 206, 10), text | win32con.WS_GROUP)
+		add(_COMBO_BOX, '', IDC_FILTER_INPUT, (34, 74, 206, 120),
+		    tab_stop | win32con.CBS_DROPDOWN | win32con.CBS_AUTOHSCROLL | win32con.WS_VSCROLL)
+		add(_BUTTON, '&Add', IDC_FILTER_ADD, (246, 73, 52, 14), tab_stop | win32con.BS_PUSHBUTTON)
+		# The label of the list changes with the mode
+		add(_STATIC, _FILTER_LIST_LABELS[DEFAULT_MODE], IDC_FILTER_LIST_LABEL, (34, 94, 206, 10), text)
+		add(_LIST_BOX, '', IDC_FILTER_LIST, (34, 106, 206, 74),
+		    tab_stop | win32con.WS_BORDER | win32con.WS_VSCROLL | win32con.LBS_NOTIFY | win32con.LBS_NOINTEGRALHEIGHT)
+		add(_BUTTON, '&Remove', IDC_FILTER_REMOVE, (246, 106, 52, 14), tab_stop | win32con.BS_PUSHBUTTON)
+		add(_STATIC, 'A window is in the list when its title contains one of these texts, with the same uppercase and '
+		    'lowercase letters.', IDC_FILTER_HINT, (34, 184, 262, 18), paragraph)
+		add(_BUTTON, 'Default', IDC_FILTER_DEFAULT, (34, 208, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
+		return template
+
 	def _item(self, control_id):
 		"""Returns a control of the window or of one of its pages, or None."""
 		win = _windows_functions()
@@ -1208,7 +1363,7 @@ class SettingsWindow(object):
 	def _create_tabs(self, tab):
 		"""Adds the tabs to the tab control, and creates their pages in its display area."""
 		win = _windows_functions()
-		for index, title in enumerate(('General', 'Keyboard shortcuts', 'Colors')):
+		for index, title in enumerate(('General', 'Keyboard shortcuts', 'Colors', 'Window filter')):
 			item = _TCITEMW(mask=_TCIF_TEXT, pszText=title)
 			win.SendMessageW(tab, _TCM_INSERTITEMW, index, ctypes.addressof(item))
 		# The display area of the tab control is below its tabs: they are inserted before
@@ -1217,7 +1372,8 @@ class SettingsWindow(object):
 		for template, on_init_dialog in (
 				(self._general_template(), self._on_init_general_page),
 				(self._shortcuts_template(), self._on_init_shortcuts_page),
-				(self._colors_template(), self._on_init_colors_page)):
+				(self._colors_template(), self._on_init_colors_page),
+				(self._window_filter_template(), self._on_init_window_filter_page)):
 			message_map = self._page_message_map(on_init_dialog)
 			self._message_maps.append(message_map)
 			page = win32gui.CreateDialogIndirect(win32gui.GetModuleHandle(None), template, self.hwnd, message_map, 0)
@@ -1288,6 +1444,155 @@ class SettingsWindow(object):
 			getattr(self.settings, 'colors', DEFAULT_COLORS), getattr(self.settings, 'transparencies', DEFAULT_TRANSPARENCIES),
 			page)
 		return False
+
+	def _on_init_window_filter_page(self, page, msg, wparam, lparam):
+		win = _windows_functions()
+		self._init_page(page, [icon for icon in _SECTION_ICONS if icon[0] == IDC_FILTER_ICON])
+		self._set_button_icons(page, _scaled(16, _window_dpi(page)))
+		combo_box = win.GetDlgItem(page, IDC_FILTER_INPUT)
+		_send_text(combo_box, _CB_SETCUEBANNER, 0, 'Type a text, or choose an open window')
+		win.SendMessageW(combo_box, _CB_SETMINVISIBLE, 12, 0)
+		self._set_window_filtering(
+			getattr(self.settings, 'window_filtering_mode', DEFAULT_MODE), getattr(self.settings, 'admit_windows', []),
+			getattr(self.settings, 'ignore_windows', []), page)
+		return False
+
+	def _set_window_filtering(self, mode, admit_windows, ignore_windows, page=None):
+		"""
+		Displays a window filtering in the tab "Window filter". A mode or a list that is not valid has its default
+		value.
+		"""
+		try:
+			mode = check_mode(mode)
+		except ValueError:
+			mode = DEFAULT_MODE
+		self._filter_lists = {}
+		for name, texts in (('admit_windows', admit_windows), ('ignore_windows', ignore_windows)):
+			try:
+				self._filter_lists[name] = check_window_texts(texts)
+			except (TypeError, ValueError):
+				self._filter_lists[name] = []
+		self._select_filter_mode(mode, page)
+
+	def _select_filter_mode(self, mode, page=None):
+		"""Selects a mode in the tab "Window filter": its radio button is checked, and its list is displayed."""
+		win = _windows_functions()
+
+		def item(control_id):
+			return win.GetDlgItem(page, control_id) if page else self._item(control_id)
+
+		self._filter_mode = mode
+		for control_id, radio_button_mode in _FILTER_MODES:
+			win.SendMessageW(item(control_id), _BM_SETCHECK, _BST_CHECKED if radio_button_mode == mode else 0, 0)
+		win.SetWindowTextW(item(IDC_FILTER_LIST_LABEL), _FILTER_LIST_LABELS[mode])
+		list_box = item(IDC_FILTER_LIST)
+		win.SendMessageW(list_box, _LB_RESETCONTENT, 0, 0)
+		for text in self._filter_lists[mode]:
+			_send_text(list_box, _LB_ADDSTRING, 0, text)
+		self._update_filter_buttons(page=page)
+
+	def _update_filter_buttons(self, input_text=None, page=None):
+		"""
+		Enables the button Add when a text is typed or chosen, and the button Remove when a text of the list is
+		selected.
+
+		:param input_text: The text of the field, when it is not displayed yet (an open window is chosen in its list)
+		"""
+		win = _windows_functions()
+
+		def item(control_id):
+			return win.GetDlgItem(page, control_id) if page else self._item(control_id)
+
+		if input_text is None:
+			input_text = _window_text(item(IDC_FILTER_INPUT))
+		win.EnableWindow(item(IDC_FILTER_ADD), bool(input_text.strip()))
+		win.EnableWindow(item(IDC_FILTER_REMOVE), win.SendMessageW(item(IDC_FILTER_LIST), _LB_GETCURSEL, 0, 0) >= 0)
+
+	def _add_filter_text(self):
+		"""
+		Adds the text of the field to the list of the selected mode, and empties the field. A text already in the list
+		is selected in the list.
+		"""
+		win = _windows_functions()
+		combo_box, list_box = self._item(IDC_FILTER_INPUT), self._item(IDC_FILTER_LIST)
+		text = _window_text(combo_box).strip()
+		if not text:
+			return
+		texts = self._filter_lists[self._filter_mode]
+		if text not in texts:
+			texts.append(text)
+			_send_text(list_box, _LB_ADDSTRING, 0, text)
+		win.SendMessageW(list_box, _LB_SETCURSEL, texts.index(text), 0)  # the text is visible in the list
+		win.SetWindowTextW(combo_box, '')
+		focus = win.GetFocus()
+		self._update_filter_buttons()
+		if focus == self._item(IDC_FILTER_ADD):  # the button Add is disabled: the next text is typed in the field
+			win.SetFocus(combo_box)
+
+	def _remove_filter_text(self):
+		"""Removes the text selected in the list of the selected mode, and selects the next one."""
+		win = _windows_functions()
+		list_box = self._item(IDC_FILTER_LIST)
+		texts = self._filter_lists[self._filter_mode]
+		index = win.SendMessageW(list_box, _LB_GETCURSEL, 0, 0)
+		if not 0 <= index < len(texts):
+			return
+		del texts[index]
+		win.SendMessageW(list_box, _LB_DELETESTRING, index, 0)
+		if texts:
+			win.SendMessageW(list_box, _LB_SETCURSEL, min(index, len(texts) - 1), 0)
+		focus = win.GetFocus()
+		self._update_filter_buttons()
+		if focus == self._item(IDC_FILTER_REMOVE) and not texts:  # the button Remove is disabled
+			win.SetFocus(self._item(IDC_FILTER_INPUT))
+
+	def _fill_open_windows(self):
+		"""Fills the list of the field of the tab "Window filter" with the titles of the open windows."""
+		win = _windows_functions()
+		combo_box = self._item(IDC_FILTER_INPUT)
+		text = _window_text(combo_box)
+		titles = _open_window_titles()
+		win.SendMessageW(combo_box, _CB_RESETCONTENT, 0, 0)  # it empties the field too
+		for title in titles:
+			_send_text(combo_box, _CB_ADDSTRING, 0, title)
+		win.SetWindowTextW(combo_box, text)
+		# The list is as wide as the longest title, up to twice the width of the field
+		dpi = _window_dpi(combo_box)
+		font = win.SendMessageW(combo_box, win32con.WM_GETFONT, 0, 0)
+		width = max([self._text_width(combo_box, title, font) for title in titles] or [0]) + _scaled(30, dpi)
+		rect = self._client_rect(combo_box)
+		win.SendMessageW(combo_box, _CB_SETDROPPEDWIDTH, min(width, 2 * (rect.right - rect.left)), 0)
+
+	@staticmethod
+	def _text_width(control, text, font):
+		"""Returns the width of a text written with a font in a control, in pixels."""
+		win = _windows_functions()
+		size = _SIZE()
+		hdc = win.GetDC(control)
+		try:
+			old_font = win.SelectObject(hdc, font) if font else None
+			win.GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(size))
+			if old_font:
+				win.SelectObject(hdc, old_font)
+		finally:
+			win.ReleaseDC(control, hdc)
+		return size.cx
+
+	def _on_filter_input(self, notification):
+		"""Processes the notifications of the field of the tab "Window filter", a combo box."""
+		win = _windows_functions()
+		if notification == _CBN_DROPDOWN:
+			self._fill_open_windows()
+		elif notification == _CBN_EDITCHANGE:
+			self._update_filter_buttons()
+		elif notification == _CBN_SELCHANGE:  # an open window is chosen: the field does not display it yet
+			combo_box = self._item(IDC_FILTER_INPUT)
+			index = win.SendMessageW(combo_box, _CB_GETCURSEL, 0, 0)
+			if index >= 0:
+				buffer = ctypes.create_unicode_buffer(win.SendMessageW(combo_box, _CB_GETLBTEXTLEN, index, 0) + 1)
+				win.SendMessageW(combo_box, _CB_GETLBTEXT, index, ctypes.addressof(buffer))
+				self._update_filter_buttons(input_text=buffer.value)
+		return 0
 
 	def _set_colors(self, colors, transparencies, page=None):
 		"""
@@ -1516,15 +1821,18 @@ class SettingsWindow(object):
 		"""
 		Processes a message of the window before the dialog box. CTRL+TAB and CTRL+PAGE DOWN select the next tab, like
 		in the property sheets of Windows. ALT+key typed in a hotkey control is a keyboard shortcut, not the mnemonic of
-		a button.
+		a button. ENTER and DELETE add and remove the texts of the tab "Window filter" (see _filter_list_key).
 
 		:return: True if the message is processed
 		"""
 		win = _windows_functions()
 		tab_key = msg.message == _WM_KEYDOWN and msg.wParam in (_VK_TAB, _VK_PRIOR, _VK_NEXT)
-		if not (tab_key or msg.message == _WM_SYSCHAR) or not self.hwnd or not (
+		list_key = msg.message == _WM_KEYDOWN and msg.wParam in (_VK_RETURN, _VK_DELETE)
+		if not (tab_key or list_key or msg.message == _WM_SYSCHAR) or not self.hwnd or not (
 				msg.hwnd == self.hwnd or win.IsChild(self.hwnd, msg.hwnd)):
 			return False  # another message, or a message of another window, like an error message
+		if list_key:
+			return self._filter_list_key(msg)
 		in_hotkey = _class_name(msg.hwnd) == _HOTKEY_CONTROL
 		if msg.message == _WM_SYSCHAR:
 			return in_hotkey
@@ -1535,6 +1843,25 @@ class SettingsWindow(object):
 		else:
 			self._select_next_page(-1 if msg.wParam == _VK_PRIOR else 1)
 		return True
+
+	def _filter_list_key(self, msg):
+		"""
+		Processes ENTER typed in the field of the tab "Window filter": it adds the text to the list, it does not press
+		the OK button. DELETE typed in the list removes the selected text.
+
+		:return: True if the key is processed
+		"""
+		win = _windows_functions()
+		combo_box, list_box = self._item(IDC_FILTER_INPUT), self._item(IDC_FILTER_LIST)
+		if msg.wParam == _VK_RETURN and combo_box and win.GetParent(msg.hwnd) == combo_box:  # the edit box of the field
+			if win.SendMessageW(combo_box, _CB_GETDROPPEDSTATE, 0, 0):
+				return False  # ENTER chooses an open window in the list of the field
+			self._add_filter_text()
+			return True
+		if msg.wParam == _VK_DELETE and list_box and msg.hwnd == list_box:
+			self._remove_filter_text()
+			return True
+		return False
 
 	def _on_foreground(self, hwnd, msg, wparam, lparam):
 		_windows_functions().SetForegroundWindow(hwnd)
@@ -1704,6 +2031,12 @@ class SettingsWindow(object):
 
 	def _on_command(self, hwnd, msg, wparam, lparam):
 		control_id, notification = wparam & 0xFFFF, (wparam >> 16) & 0xFFFF
+		if control_id == IDC_FILTER_INPUT:
+			return self._on_filter_input(notification)
+		if control_id == IDC_FILTER_LIST:
+			if notification == _LBN_SELCHANGE:
+				self._update_filter_buttons()
+			return 0
 		if notification != win32con.BN_CLICKED:
 			return 0
 		if control_id == win32con.IDOK and hwnd == self.hwnd:
@@ -1730,8 +2063,19 @@ class SettingsWindow(object):
 			self._choose_color(_COLOR_BUTTON_IDS[control_id])
 		elif control_id == IDC_COLORS_DEFAULT:
 			self._set_colors(DEFAULT_COLORS, DEFAULT_TRANSPARENCIES)
+		elif control_id in _FILTER_MODE_IDS:  # the list of the other mode is displayed
+			if _FILTER_MODE_IDS[control_id] != self._filter_mode:
+				self._select_filter_mode(_FILTER_MODE_IDS[control_id])
+		elif control_id == IDC_FILTER_ADD:
+			self._add_filter_text()
+		elif control_id == IDC_FILTER_REMOVE:
+			self._remove_filter_text()
+		elif control_id == IDC_FILTER_DEFAULT:
+			self._set_window_filtering(DEFAULT_MODE, [], [])
 		elif control_id == IDC_HELP:
-			help_urls = {SHORTCUTS_PAGE: HELP_URL_KEYBOARD_SHORTCUTS, COLORS_PAGE: HELP_URL_COLORS}
+			help_urls = {
+				SHORTCUTS_PAGE: HELP_URL_KEYBOARD_SHORTCUTS, COLORS_PAGE: HELP_URL_COLORS,
+				WINDOW_FILTER_PAGE: HELP_URL_WINDOW_FILTER}
 			webbrowser.open(help_urls.get(self._selected_page(), HELP_URL))
 		else:
 			return 0
@@ -1758,8 +2102,8 @@ class SettingsWindow(object):
 
 	def _ok(self):
 		"""
-		Checks the keyboard shortcuts and the output folder, gives the new settings to on_ok, with the colors and the
-		transparencies, and closes the window.
+		Checks the keyboard shortcuts, the window filtering and the output folder, gives the new settings to on_ok, with
+		the colors and the transparencies, and closes the window.
 		"""
 		win = _windows_functions()
 		shortcuts, problem = self._shortcuts_of_the_hotkeys()
@@ -1768,6 +2112,14 @@ class SettingsWindow(object):
 			self._select_page(SHORTCUTS_PAGE)
 			self._error(instruction, details)
 			win.SetFocus(self._item({row.action.name: row.hotkey_id for row in _SHORTCUT_ROWS}[names[0]]))
+			return
+		if self._filter_mode == 'admit_windows' and not self._filter_lists['admit_windows']:
+			self._select_page(WINDOW_FILTER_PAGE)
+			self._error(
+				'No window is taken into account',
+				'Add a text of the title of a window to the list of "Only these windows", or choose "All the windows, '
+				'except these ones".')
+			win.SetFocus(self._item(IDC_FILTER_INPUT))
 			return
 		text = self._folder_text().strip()
 		folder = expand_folder(text)
@@ -1784,7 +2136,8 @@ class SettingsWindow(object):
 		transparencies = {row.transparency.name: self._transparency(row) for row in _TRANSPARENCY_ROWS}
 		new_settings = Settings(
 			output_folder=text, keyboard_shortcuts=keyboard_shortcuts, colors=colors, transparencies=transparencies,
-			**values)
+			window_filtering_mode=self._filter_mode, admit_windows=list(self._filter_lists['admit_windows']),
+			ignore_windows=list(self._filter_lists['ignore_windows']), **values)
 		if self.on_ok is not None:
 			try:
 				self.on_ok(new_settings)
