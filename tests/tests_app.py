@@ -5,15 +5,19 @@ Tests of the Pywinauto Recorder application (pywinauto_recorder/app.py).
 They need no application under test and no user interaction, so they run in the CI.
 """
 
+import ctypes
 import pathlib
+import re
 import warnings
 
 import pytest
 
 import pywinauto_recorder
 from pywinauto_recorder import app, recorder
+from pywinauto_recorder import keyboard_shortcuts
 from pywinauto_recorder import settings as recorder_settings
 from pywinauto_recorder.settings import DEFAULT_OUTPUT_FOLDER, Settings, load_settings, save_settings
+from pywinauto_recorder.keyboard_shortcuts import DEFAULT_SHORTCUTS, parse_shortcut
 
 PACKAGE_DIR = pathlib.Path(pywinauto_recorder.__file__).resolve().parent
 
@@ -29,7 +33,7 @@ def test_icons_are_in_the_package():
 	for name in (
 			"IconPyRec.ico", "record.ico", "stop.ico", "play.ico", "folder.ico", "search.ico", "light-on.ico",
 			"settings.ico", "check.ico", "cross.ico", "power.ico", "help.ico", "comments.ico", "favourite.ico",
-			"paste.ico"):
+			"paste.ico", "folder-with-contents.ico", "components.ico", "home.ico", "error.ico"):
 		assert (icons_dir / name).is_file(), name
 	assert pathlib.Path(recorder.IconSet.path_icons).resolve() == PACKAGE_DIR
 
@@ -519,42 +523,190 @@ def test_keyboard_hooks_do_not_work(monkeypatch):
 	assert recorder.KEYBOARD_HOOKS_CHECK_TIMEOUT == 1.0
 
 
-def _fake_recorder_for_shortcuts(mode):
-	"""Returns an object that records the actions started by the keyboard shortcuts."""
-	actions = []
-	return types.SimpleNamespace(
-		mode=mode, event_list=[], actions=actions, smart_mode=False,
-		_Recorder__start_stop_recording_by_key=lambda: actions.append("record"),
-		_Recorder__display_found_element_by_key=lambda: actions.append("copy code"),
-		_Recorder__start_stop_displaying_info_by_key=lambda: actions.append("info"))
+_SHORTCUT_KEYS = {
+	"record": recorder._ShortcutKey(19, 0x52, False, frozenset({"ctrl", "alt"})),
+	"smart_mode": recorder._ShortcutKey(31, 0x53, False, frozenset({"ctrl", "alt"})),
+	"element_info": recorder._ShortcutKey(32, 0x44, False, frozenset({"ctrl", "shift"})),
+	"copy_code": recorder._ShortcutKey(33, 0x46, False, frozenset({"ctrl", "shift"}))}
+"""The keys of the default keyboard shortcuts, with the scan codes of R, S, D and F (see recorder._shortcut_keys)."""
+
+_SCAN_CODES = {0x52: 19, 0x53: 31, 0x44: 32, 0x46: 33, 0x41: 30, 0x78: 67, 0x24: 71, 0x67: 71}
+"""The scan codes of some virtual-key codes: R, S, D, F, A, F9, HOME and NUM 7 (see win32api.MapVirtualKey)."""
 
 
-@pytest.mark.parametrize("key, pressed, action", [
-	("r", ("ctrl", "alt"), "record"), ("D", ("ctrl", "shift"), "info"), ("F", ("ctrl", "shift"), "copy code")])
-def test_shortcuts_are_ignored_during_a_replay(monkeypatch, key, pressed, action):
-	"""Tests that the keyboard shortcuts work when the recorder is stopped, and are ignored during a replay."""
-	monkeypatch.setattr(recorder, "keyboard", _FakeKeyboard(*pressed))
-	event = types.SimpleNamespace(name=key, event_type="up")
-	stopped = _fake_recorder_for_shortcuts(recorder.RecorderMode.STOP)
-	recorder.Recorder._Recorder__key_on(stopped, event)
-	assert stopped.actions == [action]
-	playing = _fake_recorder_for_shortcuts(recorder.RecorderMode.PLAY)
-	recorder.Recorder._Recorder__key_on(playing, event)
-	assert playing.actions == []
-	assert playing.event_list == []
+@pytest.fixture
+def fake_hooks(monkeypatch):
+	"""
+	The window 7 belongs to the recorder, like its Settings window, and the window 8 is in the foreground. The window 6
+	is the hidden window of the tray icon of the recorder.
+	"""
+	windows = types.SimpleNamespace(foreground=8)
+	monkeypatch.setattr(recorder.win32gui, "GetForegroundWindow", lambda: windows.foreground)
+	monkeypatch.setattr(recorder.win32gui, "IsWindowVisible", lambda window_handle: window_handle != 6)
+	monkeypatch.setattr(recorder, "_is_window_of_this_process", lambda window_handle: window_handle in (6, 7))
+	return windows
 
 
-def test_the_keys_typed_in_the_windows_of_the_recorder_are_not_recorded(monkeypatch):
+def test_the_keys_typed_in_the_windows_of_the_recorder_are_not_recorded(fake_hooks):
 	"""Tests that the keys typed in a window of the recorder, like the Settings window, are not recorded."""
-	monkeypatch.setattr(recorder, "keyboard", _FakeKeyboard())
-	windows = {"foreground": 8}
-	monkeypatch.setattr(recorder.win32gui, "GetForegroundWindow", lambda: windows["foreground"])
-	monkeypatch.setattr(recorder, "_is_window_of_this_process", lambda window: window == 7)
-	recording = _fake_recorder_for_shortcuts(recorder.RecorderMode.RECORD)
-	recorder.Recorder._Recorder__key_on(recording, types.SimpleNamespace(name="a", event_type="down"))
-	windows["foreground"] = 7  # the Settings window
-	recorder.Recorder._Recorder__key_on(recording, types.SimpleNamespace(name="b", event_type="down"))
+	recording = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS, recorder.RecorderMode.RECORD)
+	recorder.Recorder._Recorder__key_on(recording, _key("down", "a", 30))
+	fake_hooks.foreground = 7  # the Settings window
+	recorder.Recorder._Recorder__key_on(recording, _key("down", "b", 48))
 	assert [event.name for event in recording.event_list] == ["a"]
+
+
+class _FakeRecorderForShortcuts(types.SimpleNamespace):
+	"""A recorder that writes the actions started by its keyboard shortcuts."""
+
+	def __init__(self, shortcuts, mode=recorder.RecorderMode.STOP):
+		actions = []
+		super().__init__(
+			mode=mode, event_list=[], actions=actions, _shortcut_keys=recorder._shortcut_keys(shortcuts),
+			_Recorder__start_stop_recording_by_key=lambda: actions.append("record"),
+			_Recorder__display_found_element_by_key=lambda: actions.append("copy_code"),
+			_Recorder__start_stop_displaying_info_by_key=lambda: actions.append("element_info"))
+		self._smart_mode = False
+
+	@property
+	def smart_mode(self):
+		return self._smart_mode
+
+	@smart_mode.setter
+	def smart_mode(self, value):
+		self.actions.append("smart_mode")
+		self._smart_mode = value
+
+
+@pytest.fixture
+def pressed_keys(monkeypatch):
+	"""The keys pressed, by scan code, like keyboard._pressed_events, and the scan codes of the keys of _SCAN_CODES."""
+	pressed = {}
+	monkeypatch.setattr(recorder.keyboard, "_pressed_events", pressed, raising=False)
+	monkeypatch.setattr(recorder.win32api, "MapVirtualKey", lambda virtual_key, map_type: _SCAN_CODES[virtual_key])
+	return pressed
+
+
+def _shortcut(fake_recorder, pressed_keys, modifiers, name, scan_code, is_keypad=False):
+	"""Types a key while modifier keys are pressed: the release of the key starts the action of a keyboard shortcut."""
+	key_on = recorder.Recorder._Recorder__key_on
+	pressed_keys.clear()
+	pressed_keys.update({_MODIFIER_SCAN_CODES[modifier]: None for modifier in modifiers})
+	for event in _press(name, scan_code, is_keypad):
+		key_on(fake_recorder, event)
+	pressed_keys.clear()
+
+
+def test_shortcuts_are_ignored_during_a_replay(fake_hooks, pressed_keys):
+	"""Tests that the keyboard shortcuts work when the recorder is stopped, and are ignored during a replay."""
+	stopped = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS)
+	playing = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS, recorder.RecorderMode.PLAY)
+	for fake_recorder in (stopped, playing):
+		_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "r", 19)
+		_shortcut(fake_recorder, pressed_keys, ["ctrl", "shift"], "D", 32)
+		_shortcut(fake_recorder, pressed_keys, ["ctrl", "shift"], "F", 33)
+	assert stopped.actions == ["record", "element_info", "copy_code"]
+	assert playing.actions == [] and playing.event_list == []
+
+
+def test_shortcut_keys(pressed_keys):
+	"""Tests the keys of the keyboard shortcuts, as the 'keyboard' library gives them."""
+	assert recorder._shortcut_keys(DEFAULT_SHORTCUTS) == _SHORTCUT_KEYS
+	shortcuts = dict(record="F9", smart_mode="", element_info="unknown", copy_code="CTRL+NUM 7")
+	assert recorder._shortcut_keys(shortcuts) == {
+		"record": recorder._ShortcutKey(67, 0x78, False, frozenset()),
+		"copy_code": recorder._ShortcutKey(71, 0x67, True, frozenset({"ctrl"}))}
+
+
+def test_default_keyboard_shortcuts_start_the_actions(fake_hooks, pressed_keys):
+	"""Tests that the default keyboard shortcuts start their actions when their keys are released."""
+	fake_recorder = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "r", 19)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "s", 31)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "shift"], "D", 32)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "shift"], "F", 33)
+	assert fake_recorder.actions == ["record", "smart_mode", "element_info", "copy_code"]
+
+
+def test_keyboard_shortcuts_need_their_modifier_keys_only(fake_hooks, pressed_keys):
+	"""
+	Tests that the modifier keys must be the ones of the keyboard shortcut: CTRL+ALT+SHIFT+R and ALT GR+R are not
+	CTRL+ALT+R, and are recorded.
+	"""
+	fake_recorder = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS, mode=recorder.RecorderMode.RECORD)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt", "shift"], "R", 19)
+	_shortcut(fake_recorder, pressed_keys, ["alt gr", "alt"], "r", 19)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl"], "r", 19)
+	assert fake_recorder.actions == []
+	assert [(event.event_type, event.scan_code) for event in fake_recorder.event_list] == [("down", 19), ("up", 19)] * 3
+
+
+def test_changed_keyboard_shortcuts_start_the_actions(fake_hooks, pressed_keys):
+	"""Tests the keyboard shortcuts changed in the Settings window: a function key alone, a disabled keyboard shortcut,
+	a navigation key that is not the key of the numeric keypad."""
+	fake_recorder = _FakeRecorderForShortcuts(
+		dict(record="F9", smart_mode="", element_info="CTRL+HOME", copy_code="CTRL+SHIFT+F"))
+	_shortcut(fake_recorder, pressed_keys, [], "f9", 67)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "r", 19)  # the default keyboard shortcuts
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "s", 31)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl"], "7", 71, is_keypad=True)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl"], "home", 71)
+	assert fake_recorder.actions == ["record", "element_info"]
+
+
+def test_keyboard_shortcuts_sent_without_scan_code(fake_hooks, pressed_keys):
+	"""
+	Tests the keyboard shortcuts sent by an application without the scan codes of their keys: the 'keyboard' library
+	gives the opposite of their virtual-key codes.
+	"""
+	fake_recorder = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS)
+	key_on = recorder.Recorder._Recorder__key_on
+	pressed_keys.update({-0xA2: None, -0x12: None})  # VK_LCONTROL, VK_MENU
+	key_on(fake_recorder, _key("up", "r", -0x52))
+	assert fake_recorder.actions == ["record"]
+
+
+def test_keyboard_shortcuts_are_ignored_in_the_settings_window(fake_hooks, pressed_keys):
+	"""
+	Tests that the keyboard shortcuts typed in the Settings window do not start their actions: they are typed in its
+	fields of keyboard shortcuts. They are not ignored when the hidden window of the tray icon is in the foreground,
+	after its menu.
+	"""
+	fake_recorder = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS)
+	fake_hooks.foreground = 7  # the Settings window
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "r", 19)
+	assert fake_recorder.actions == []
+	fake_hooks.foreground = 6  # the hidden window of the tray icon
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "r", 19)
+	assert fake_recorder.actions == ["record"]
+
+
+def test_clean_events_removes_the_releases_of_the_modifier_keys_of_the_keyboard_shortcut():
+	"""
+	Tests that the releases of the modifier keys of the keyboard shortcut that starts the recording are removed, even
+	after a key released before them, and only them: before, the 2 first releases were removed, for CTRL+ALT+R.
+	"""
+	events = [
+		_move(1, 1), _key("down", "a", 30), _key("up", "ctrl", 29), _key("up", "a", 30), _key("up", "shift", 42)] + \
+		_typed("b")
+	recorder._clean_events(events, released_modifiers={"ctrl", "shift"})
+	assert [(event.event_type, event.name) for event in events[1:]] == [
+		("down", "a"), ("up", "a"), ("down", "b"), ("up", "b")]
+	events = [_move(1, 1)] + _typed("c")
+	recorder._clean_events(events, released_modifiers=())  # a keyboard shortcut without modifier key, like F9
+	assert [(event.event_type, event.name) for event in events[1:]] == [("down", "c"), ("up", "c")]
+
+
+def test_the_keys_of_the_keyboard_shortcuts_are_not_written():
+	"""Tests that the keyboard shortcuts typed during a recording are not written, with their modifier keys only."""
+	keys = dict(_SHORTCUT_KEYS, copy_code=recorder._ShortcutKey(67, 0x78, False, frozenset()))  # F9
+	events = _press("f9", 67) + _held("ctrl", _held("shift", _press("F", 33))) + _held("ctrl", _held("alt", _held(
+		"shift", _press("R", 19)))) + _typed("a")
+	recorder._process_events(events, shortcut_keys=keys)
+	assert events == [recorder.SendKeysEvent(
+		'"{VK_CONTROL down}{VK_SHIFT down}F{VK_SHIFT up}{VK_CONTROL up}'
+		'{VK_CONTROL down}{VK_MENU down}{VK_SHIFT down}R{VK_SHIFT up}{VK_MENU up}{VK_CONTROL up}"'),
+		recorder.SendKeysEvent('"a"')]
 
 
 ################################################################################################
@@ -573,6 +725,7 @@ class _FakeRecorderForMenu:
 		self.relative_coordinate_mode = False
 		self.process_menu_click_mode = False
 		self.output_folder = None
+		self.keyboard_shortcuts = dict(DEFAULT_SHORTCUTS)
 		self.calls = []
 
 	def start_recording(self):
@@ -587,8 +740,8 @@ class _FakeRecorderForMenu:
 		self.calls.append("toggle_element_info")
 
 
-class _FakeClipboardReplay:
-	"""Replaces the ClipboardReplay in the tests of the menu."""
+class _FakeReplay:
+	"""Replaces the Replay in the tests of the menu."""
 
 	def __init__(self, running=False):
 		self.running = running
@@ -601,11 +754,15 @@ class _FakeClipboardReplay:
 		self.started.append(code)
 		return True
 
+	def start_file(self):
+		self.started.append("a chosen file")
+		return True
+
 
 def _menu(recorder_=None, replay=None):
 	"""Returns the tray menu with fake recorder and replay, and the TrayIcons."""
 	icons = app.TrayIcons()
-	return app.build_menu(recorder_ or _FakeRecorderForMenu(), replay or _FakeClipboardReplay(), icons), icons
+	return app.build_menu(recorder_ or _FakeRecorderForMenu(), replay or _FakeReplay(), icons), icons
 
 
 def _entries(menu):
@@ -631,9 +788,21 @@ def test_menu_when_the_recorder_is_stopped():
 		"Start replaying clipboard",
 		"Start displaying element information\t" + recorder.HOTKEY_ELEMENT_INFO,
 		"Start Smart mode\t\t" + recorder.HOTKEY_SMART_MODE,
-		None, "Open output folder", "Settings...", None, "Help", "Quit"]
+		None, "Open output folder", "Start replaying a file", "Settings...", None, "Help", "Quit"]
 	assert [item.current_icon() for item in menu[:4]] == [icons.record, icons.play, icons.search, icons.light_on]
 	assert all(item.is_enabled() for item in menu if item is not app.MENU_SEPARATOR)
+	assert _entries(menu)["Start replaying a file"].current_icon() == icons.play
+
+
+def test_menu_with_the_keyboard_shortcuts_of_the_settings():
+	"""Tests that the menu displays the keyboard shortcuts of the Settings window: an action can have none."""
+	fake_recorder = _FakeRecorderForMenu()
+	fake_recorder.keyboard_shortcuts.update(record="F9", smart_mode="")
+	menu, icons = _menu(fake_recorder)
+	assert [item.current_text() for item in menu[:4]] == [
+		"Start recording\t\tF9", "Start replaying clipboard", "Start displaying element information\tCTRL+SHIFT+D",
+		"Start Smart mode"]
+	assert app.menu_label("Start recording", "CTRL+ALT+R", "\t\t") == "Start recording\t\tCTRL+ALT+R"
 
 
 def test_menu_depends_on_the_state_of_the_recorder():
@@ -650,18 +819,20 @@ def test_menu_depends_on_the_state_of_the_recorder():
 	assert "Start recording" in entries
 
 
-def test_menu_during_a_replay_of_the_clipboard():
+def test_menu_during_a_replay():
 	"""
-	Tests that, during a replay of the clipboard, the entries that would interfere with the replay are grayed.
+	Tests that, during a replay, and while the file to replay is chosen, the entries that would interfere with the
+	replay are grayed.
 
 	"Quit" is grayed too. The other entries stay enabled.
 	"""
-	menu, icons = _menu(replay=_FakeClipboardReplay(running=True))
+	menu, icons = _menu(replay=_FakeReplay(running=True))
 	entries = _entries(menu)
 	assert entries["Wait end of replay"].current_icon() == icons.stop
 	grayed = {text for text, item in entries.items() if not item.is_enabled()}
 	assert grayed == {
-		"Start recording", "Wait end of replay", "Start displaying element information", "Start Smart mode", "Quit"}
+		"Start recording", "Wait end of replay", "Start displaying element information", "Start Smart mode",
+		"Start replaying a file", "Quit"}
 	help_entries = _entries(entries["Help"].submenu)
 	assert not help_entries["About"].is_enabled()
 	assert help_entries["Web site"].is_enabled()
@@ -683,7 +854,7 @@ def test_menu_settings_opens_the_settings_window(monkeypatch):
 def test_menu_actions(monkeypatch, tmp_path):
 	"""Tests the actions of the entries of the menu."""
 	fake_recorder = _FakeRecorderForMenu()
-	replay = _FakeClipboardReplay()
+	replay = _FakeReplay()
 	menu, _ = _menu(fake_recorder, replay)
 	entries = _entries(menu)
 	entries["Start recording"].action(None)
@@ -694,6 +865,8 @@ def test_menu_actions(monkeypatch, tmp_path):
 	monkeypatch.setattr(app.pyperclip, "paste", lambda: "print('replayed')")
 	entries["Start replaying clipboard"].action(None)
 	assert replay.started == ["print('replayed')"]
+	entries["Start replaying a file"].action(None)
+	assert replay.started == ["print('replayed')", "a chosen file"]
 
 	entries["Start displaying element information"].action(None)
 	assert fake_recorder.calls[-1] == "toggle_element_info"
@@ -742,6 +915,86 @@ def test_info_tooltip_does_not_display_the_windows_of_the_recorder(monkeypatch):
 	assert element_observer.wrapper_old_info_tip is None
 
 
+def test_icons_of_the_tray_menu_and_of_the_settings_window_are_in_the_icons_folder():
+	"""Tests that the icons of the tray menu and of the Settings window are in the folder of the icons: a missing icon
+	is not displayed."""
+	from pywinauto_recorder import settings_window
+	icons = app.TrayIcons()
+	assert icons.folder_with_contents.endswith("folder-with-contents.ico")  # "Open output folder"
+	assert {"components.ico", "home.ico", "error.ico"} <= set(settings_window._ICON_NAMES)
+	for path in vars(icons).values():
+		assert pathlib.Path(path).is_file(), path
+	for name in settings_window._ICON_NAMES:
+		assert (settings_window.ICONS_FOLDER / name).is_file(), name
+
+
+def test_settings_window_templates():
+	"""
+	Tests the templates of the Settings window: the tab control is its last control, so that the pages are displayed
+	above it, and the label of each hotkey control is just before it: it is its name for the accessibility tools.
+	"""
+	from pywinauto_recorder import settings_window
+	window = settings_window.SettingsWindow(Settings())
+	header, *controls = window._template()
+	assert controls[-1][:3] == ["SysTabControl32", "", settings_window.IDC_TABS]
+	header, *controls = window._shortcuts_template()
+	hotkeys = [i for i, control in enumerate(controls) if control[0] == "msctls_hotkey32"]
+	assert [controls[i - 1][1] for i in hotkeys] == [action.label for action in keyboard_shortcuts.ACTIONS]
+	header, *controls = window._general_template()
+	assert settings_window.IDC_FOLDER_EDIT in [control[2] for control in controls]
+
+
+def test_the_general_page_has_the_generated_code_at_the_top_and_the_output_folder_at_the_bottom():
+	"""
+	Tests the template of the page "General": the section "Generated code" is above the section "Output folder", the TAB
+	key reaches the check boxes before the edit box of the folder, and the controls are in the page.
+	"""
+	from pywinauto_recorder import settings_window
+	window = settings_window.SettingsWindow(Settings())
+	header, *controls = window._general_template()
+	page_height = header[1][3]
+	ids = [control[2] for control in controls]
+	tops = {control[2]: control[3][1] for control in controls}
+	assert tops[settings_window.IDC_CODE_TITLE] < tops[settings_window.IDC_SEPARATOR] < tops[
+		settings_window.IDC_FOLDER_TITLE]
+	assert tops[settings_window.IDC_CODE_ICON] < tops[settings_window.IDC_FOLDER_ICON]
+	check_boxes = [ids.index(option.check_box_id) for option in settings_window._CODE_OPTIONS]
+	assert max(check_boxes) < ids.index(settings_window.IDC_FOLDER_EDIT) < ids.index(settings_window.IDC_BROWSE)
+	# The title of the folder is just before the edit box: it is its name for the accessibility tools
+	assert ids.index(settings_window.IDC_FOLDER_TITLE) == ids.index(settings_window.IDC_FOLDER_EDIT) - 1
+	assert all(control[3][1] + control[3][3] <= page_height for control in controls)
+
+
+def test_the_tabs_have_no_icon_and_the_sections_have_their_icon():
+	"""
+	Tests the icons of the Settings window: the tabs have no icon, and the section "Keyboard shortcuts" has the icon
+	keyboard-shortcut.ico. These icons must be in the folder of the icons.
+	"""
+	from pywinauto_recorder import settings_window
+	assert not hasattr(settings_window, "_TAB_ICONS")
+	assert dict(settings_window._SECTION_ICONS) == {
+		settings_window.IDC_CODE_ICON: "components.ico", settings_window.IDC_FOLDER_ICON: "folder.ico",
+		settings_window.IDC_SHORTCUTS_ICON: "keyboard-shortcut.ico"}
+	assert {"keyboard-shortcut.ico", "settings.ico", "check.ico", "error.ico", "help.ico"} <= set(
+		settings_window._ICON_NAMES)
+
+
+def test_message_filter_of_the_settings_window_ignores_the_other_windows(monkeypatch):
+	"""Tests that the filter of the messages ignores the messages of the other windows, like an error message."""
+	from pywinauto_recorder import settings_window
+	functions = types.SimpleNamespace(IsChild=lambda parent, child: False, GetKeyState=lambda key: -128)
+	monkeypatch.setattr(settings_window, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(settings_window, "_class_name", lambda hwnd: "Button")
+	window = settings_window.SettingsWindow(Settings())
+	window.hwnd = 10
+	selected = []
+	monkeypatch.setattr(window, "_select_next_page", selected.append)
+	assert not window._filter_message(settings_window._MSG(hwnd=20, message=0x0100, wParam=0x09))  # another window
+	assert window._filter_message(settings_window._MSG(hwnd=10, message=0x0100, wParam=0x09))
+	assert not window._filter_message(settings_window._MSG(hwnd=10, message=0x0200, wParam=0))  # WM_MOUSEMOVE
+	assert selected == [-1]  # SHIFT is pressed too: the previous tab
+
+
 def test_open_folder_creates_the_folder(monkeypatch, tmp_path):
 	"""Tests that the folder opened in the Explorer is created if needed."""
 	from pywinauto_recorder import settings_window
@@ -751,6 +1004,69 @@ def test_open_folder_creates_the_folder(monkeypatch, tmp_path):
 	settings_window.open_folder(output_folder)
 	assert output_folder.is_dir()
 	assert opened == [str(output_folder)]
+
+
+def test_task_dialog_configuration_has_the_size_given_by_windows():
+	"""Tests that the configuration of a task dialog has the size of TASKDIALOGCONFIG in CommCtrl.h (packed)."""
+	from pywinauto_recorder import settings_window
+	assert ctypes.sizeof(settings_window._TASKDIALOGCONFIG) == (160 if ctypes.sizeof(ctypes.c_void_p) == 8 else 96)
+
+
+@pytest.mark.parametrize("icon", [1234, None])
+def test_show_error_displays_a_task_dialog_with_the_icon_error_ico(monkeypatch, icon):
+	"""
+	Tests that an error is displayed in a task dialog of Windows, with the icon error.ico at the size given by the DPI,
+	or with the error icon of Windows if error.ico cannot be loaded.
+	"""
+	from pywinauto_recorder import settings_window
+	task_dialogs, loaded_icons, destroyed_icons = [], [], []
+
+	def task_dialog_indirect(config, button, radio_button, verification_flag_checked):
+		fields = config.contents
+		task_dialogs.append((
+			fields.cbSize, fields.hwndParent, fields.dwFlags, fields.dwCommonButtons, fields.hMainIcon,
+			fields.pszWindowTitle, fields.pszMainInstruction, fields.pszContent))
+		return 0  # S_OK
+
+	def load_icon_file(path, size):
+		loaded_icons.append((pathlib.Path(path), size))
+		return icon
+
+	functions = types.SimpleNamespace(TaskDialogIndirect=task_dialog_indirect, GetDpiForWindow=lambda hwnd: 144)
+	monkeypatch.setattr(settings_window, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(settings_window, "_load_icon_file", load_icon_file)
+	monkeypatch.setattr(settings_window.win32gui, "DestroyIcon", destroyed_icons.append)
+	settings_window.show_error(42, "The settings cannot be saved", "The disk is full.", icons_folder="Icons")
+	assert loaded_icons == [(pathlib.Path("Icons", "error.ico"), 48)]  # 32 pixels at 150 %
+	flags = settings_window._TDF_ALLOW_DIALOG_CANCELLATION | settings_window._TDF_POSITION_RELATIVE_TO_WINDOW
+	if icon:
+		flags |= settings_window._TDF_USE_HICON_MAIN
+	assert task_dialogs == [(
+		ctypes.sizeof(settings_window._TASKDIALOGCONFIG), 42, flags, settings_window._TDCBF_OK_BUTTON,
+		icon or settings_window._TD_ERROR_ICON, settings_window.TITLE, "The settings cannot be saved",
+		"The disk is full.")]
+	assert destroyed_icons == ([icon] if icon else [])  # the icon is destroyed once the error is closed
+
+
+@pytest.mark.parametrize("task_dialog_result", [None, -2147024809])  # no task dialogs, E_INVALIDARG
+def test_show_error_displays_a_message_box_without_task_dialog(monkeypatch, task_dialog_result):
+	"""
+	Tests that an error is displayed in a message box, with the error icon of Windows, without the task dialogs (version
+	5 of the common controls) or if the task dialog cannot be displayed.
+	"""
+	from pywinauto_recorder import settings_window
+	message_boxes = []
+	functions = types.SimpleNamespace(
+		MessageBoxW=lambda *args: message_boxes.append(args), GetDpiForWindow=lambda hwnd: 96)
+	if task_dialog_result is not None:
+		functions.TaskDialogIndirect = lambda *args: task_dialog_result
+	monkeypatch.setattr(settings_window, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(settings_window, "_load_icon_file", lambda path, size: None)
+	settings_window.show_error(None, "The folder cannot be chosen", "The folder dialog box is not available.")
+	error_style = settings_window.win32con.MB_OK | settings_window.win32con.MB_ICONERROR
+	assert message_boxes == [(
+		None, "The folder cannot be chosen\n\nThe folder dialog box is not available.", settings_window.TITLE,
+		error_style)]
 
 
 def test_open_web_site(monkeypatch):
@@ -862,7 +1178,7 @@ def test_clipboard_replay_runs_in_a_thread():
 	meanwhile.
 	"""
 	blocking_recorder = _BlockingRecorder()
-	replay = app.ClipboardReplay(blocking_recorder)
+	replay = app.Replay(blocking_recorder)
 	assert replay.is_running() is False
 	assert replay.start("first code") is True
 	assert replay.is_running() is True
@@ -885,10 +1201,158 @@ def test_clipboard_replay_does_not_wait_for_enter():
 	"""
 	blocking_recorder = _BlockingRecorder()
 	blocking_recorder.finish.set()
-	replay = app.ClipboardReplay(blocking_recorder)
+	replay = app.Replay(blocking_recorder)
 	assert replay.start("code") is True
 	replay._thread.join(5)
 	assert blocking_recorder.waits_for_enter == [False]
+
+
+class _FakeRecorderForReplays:
+	"""Replaces the Recorder for "Start replaying a file": the replay changes the current folder and the import path,
+	like player.playback."""
+
+	def __init__(self, mode=recorder.RecorderMode.INFO, output_folder=None):
+		self.mode = mode
+		self.output_folder = output_folder
+		self.calls = []
+
+	def stop_recording(self):
+		self.calls.append("stop_recording")
+		self.mode = recorder.RecorderMode.STOP
+
+	def playback(self, str_code='', filename='', wait_for_enter=True):
+		self.calls.append(("playback", str_code, filename, wait_for_enter, threading.current_thread().name))
+		if filename:
+			os.chdir(os.path.dirname(filename))
+			sys.path.append(os.path.dirname(filename))
+		return True
+
+
+@pytest.fixture
+def file_replay(monkeypatch, tmp_path):
+	"""
+	Replaces the 'Open' dialog box of "Start replaying a file", the initialization of COM and the error messages: they
+	are written in the returned namespace. The dialog box returns the file 'chosen', None by default.
+	"""
+	replay = types.SimpleNamespace(chosen=None, dialogs=[], com=[], errors=[])
+
+	def choose_file(**options):
+		replay.dialogs.append(dict(options, thread=threading.current_thread().name))
+		if isinstance(replay.chosen, Exception):
+			raise replay.chosen
+		return replay.chosen() if callable(replay.chosen) else replay.chosen
+
+	monkeypatch.setattr(app, "choose_file", choose_file)
+	monkeypatch.setattr(app, "initialize_com", lambda: replay.com.append("initialize") or True)
+	monkeypatch.setattr(app, "uninitialize_com", lambda: replay.com.append("uninitialize"))
+	monkeypatch.setattr(app, "show_error", lambda owner, *args, **kwargs: replay.errors.append(args))
+	monkeypatch.chdir(tmp_path)
+	monkeypatch.setattr(sys, "path", list(sys.path))
+	return replay
+
+
+def _replay_a_chosen_file(fake_recorder):
+	"""Starts the replay of a file chosen in the 'Open' dialog box, and waits for its end."""
+	replay = app.Replay(fake_recorder)
+	assert replay.start_file() is True
+	replay._thread.join(20)
+	assert not replay.is_running(), "The replay is not finished."
+	return replay
+
+
+def test_replay_file_replays_the_chosen_file(file_replay, tmp_path):
+	"""
+	Tests "Start replaying a file" of the tray menu: it chooses a Python file in the 'Open' dialog box of Windows, in the
+	output folder at first, then replays it in a thread, without waiting for the Enter key after an error. COM is
+	initialized in this thread for the dialog box. The recording in progress is written before the replay: it is not
+	lost. The current folder and the import path changed by the replay are given back after it.
+	"""
+	script = tmp_path / "scripts" / "recorded.py"
+	script.parent.mkdir()
+	script.write_text("print('replayed')", encoding="utf-8")
+	file_replay.chosen = str(script)
+	fake_recorder = _FakeRecorderForReplays(recorder.RecorderMode.RECORD, output_folder=tmp_path / "output")
+	current_folder, import_path = os.getcwd(), list(sys.path)
+	_replay_a_chosen_file(fake_recorder)
+	thread_name = "Pywinauto Recorder replay"
+	assert file_replay.dialogs == [
+		dict(initial_folder=tmp_path / "output", title="Python file to replay", ok_label="Replay", thread=thread_name)]
+	assert file_replay.com == ["initialize", "uninitialize"]
+	assert fake_recorder.calls == ["stop_recording", ("playback", "", str(script), False, thread_name)]
+	assert (os.getcwd(), sys.path) == (current_folder, import_path)
+	assert file_replay.errors == []
+
+
+def test_replay_file_displays_the_default_output_folder_at_first(file_replay):
+	"""Tests that the 'Open' dialog box of "Start replaying a file" displays the default output folder at first."""
+	_replay_a_chosen_file(_FakeRecorderForReplays(output_folder=None))
+	assert file_replay.dialogs[0]["initial_folder"] == DEFAULT_OUTPUT_FOLDER
+
+
+def test_replay_file_cancelled(file_replay):
+	"""Tests that nothing is replayed when the 'Open' dialog box is cancelled: the recording in progress goes on."""
+	fake_recorder = _FakeRecorderForReplays(recorder.RecorderMode.RECORD)
+	_replay_a_chosen_file(fake_recorder)
+	assert (fake_recorder.calls, fake_recorder.mode) == ([], recorder.RecorderMode.RECORD)
+	assert file_replay.com == ["initialize", "uninitialize"]
+
+
+def test_replay_file_when_the_dialog_box_cannot_be_displayed(file_replay, capsys):
+	"""Tests that an error message is displayed when the 'Open' dialog box cannot be displayed: nothing is replayed."""
+	file_replay.chosen = OSError("No dialog box.")
+	fake_recorder = _FakeRecorderForReplays()
+	_replay_a_chosen_file(fake_recorder)
+	assert file_replay.errors == [("The file to replay cannot be chosen", "No dialog box.")]
+	assert fake_recorder.calls == []
+	assert file_replay.com == ["initialize", "uninitialize"]
+	assert "The file to replay cannot be chosen: No dialog box." in capsys.readouterr().err
+
+
+def test_replay_file_when_the_file_cannot_be_read(file_replay, tmp_path):
+	"""Tests that an error message is displayed when the chosen file cannot be read, and that the folder is restored."""
+	script = tmp_path / "not utf-8.py"
+	file_replay.chosen = str(script)
+	fake_recorder = _FakeRecorderForReplays()
+
+	def playback(str_code='', filename='', wait_for_enter=True):
+		os.chdir(os.path.dirname(filename) + os.sep + "..")
+		raise UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid continuation byte")
+
+	fake_recorder.playback = playback
+	current_folder = os.getcwd()
+	_replay_a_chosen_file(fake_recorder)
+	(instruction, details), = file_replay.errors
+	assert instruction == "The file cannot be replayed"
+	assert details.startswith(str(script) + "\n\n") and "invalid continuation byte" in details
+	assert os.getcwd() == current_folder
+
+
+def test_one_replay_at_a_time(file_replay):
+	"""
+	Tests that the tray menu starts one replay at a time: while the file to replay is chosen, and during a replay,
+	start_file() and start() do nothing. The tray menu grays the entries of the replays.
+	"""
+	dialog_displayed, dialog_closed = threading.Event(), threading.Event()
+
+	def chosen():
+		dialog_displayed.set()
+		assert dialog_closed.wait(20)
+		return None
+
+	file_replay.chosen = chosen
+	fake_recorder = _FakeRecorderForReplays()
+	replay = app.Replay(fake_recorder)
+	assert replay.start_file() is True
+	try:
+		assert dialog_displayed.wait(20)
+		assert replay.is_running()
+		assert (replay.start_file(), replay.start("code")) == (False, False)
+		assert fake_recorder.calls == []
+	finally:
+		dialog_closed.set()
+		replay._thread.join(20)
+	assert not replay.is_running()
+	assert len(file_replay.dialogs) == 1
 
 
 class _FakeWin32Gui:
@@ -1127,15 +1591,23 @@ def test_check_version_is_done_once(monkeypatch, capsys, version_not_checked):
 
 
 def test_splash_screen_text_lines():
-	"""Tests that the splash screen displays the keyboard shortcuts of the recorder, at the same places as before."""
+	"""Tests the lines of text of the splash screen: the titles of the actions and their keyboard shortcuts are in its
+	columns."""
 	text_lines = app._splash_screen_text_lines("Pywinauto recorder 1.2.3")
 	assert len(text_lines) == 24
 	assert text_lines[6] == "Pywinauto recorder 1.2.3"
-	assert text_lines[9] == 'Record / Stop                            Smart mode On / Off'
-	assert text_lines[10] == 'CTRL+ALT+R                                      CTRL+ALT+S'
-	assert text_lines[13] == '                                                       CTRL+SHIFT+D'
-	assert text_lines[16] == 'CTRL+SHIFT+F                                tray menu to quit'
+	assert text_lines[9:17] == [''] * 8
 	assert text_lines[23] == ''
+
+
+def test_splash_screen_displays_the_keyboard_shortcuts():
+	"""Tests that the splash screen displays the keyboard shortcuts under the titles of their actions."""
+	assert app._splash_screen_columns() == [
+		(9, "Record / Stop", "Smart mode On / Off"), (10, "CTRL+ALT+R", "CTRL+ALT+S"),
+		(12, "Search algorithm speed", "Display / Hide information"), (13, "", "CTRL+SHIFT+D"),
+		(15, "Copy python code in clipboard", 'Click on "Quit" in'), (16, "CTRL+SHIFT+F", "tray menu to quit")]
+	columns = app._splash_screen_columns(dict(DEFAULT_SHORTCUTS, record="F9", smart_mode=""))
+	assert columns[1] == (10, "F9", "")
 
 
 class _FakeSplashOverlay:
@@ -1220,6 +1692,20 @@ def test_splash_screen_closed_when_the_mouse_cursor_moves_over_it(monkeypatch):
 	assert foreground.closed and background.closed
 
 
+def test_splash_screen_draws_the_columns_without_shape(monkeypatch):
+	"""
+	Tests that the columns of the splash screen are drawn after its lines, as texts without shape: the rectangle of a
+	shape is filled with the transparent color, and would erase the text of the other column.
+	"""
+	foreground, background = _display_splash_screen(
+		monkeypatch, [IN_SPLASH_SCREEN, IN_SPLASH_SCREEN, OUT_OF_SPLASH_SCREEN])
+	columns = [item for item in foreground.frames[0][24:] if "text" in item]
+	assert [item["text"] for item in columns[:4]] == [
+		"Record / Stop", "Smart mode On / Off", "CTRL+ALT+R", "CTRL+ALT+S"]
+	assert all("geometry" not in item for item in columns)
+	assert ["DT_LEFT" in item["text_format"] for item in columns[:2]] == [True, False]
+
+
 def test_splash_screen_closed_after_an_error(monkeypatch):
 	"""
 	Tests that the overlays of the splash screen are closed, even after an error.
@@ -1268,7 +1754,7 @@ def test_run_interactive(monkeypatch, argv, events):
 
 	monkeypatch.setattr(app, "Recorder", lambda: happened.append("recorder") or fake_recorder)
 	monkeypatch.setattr(app, "load_settings", lambda: Settings(menu_click=True))
-	monkeypatch.setattr(app, "display_splash_screen", lambda: happened.append("splash screen"))
+	monkeypatch.setattr(app, "display_splash_screen", lambda *args: happened.append("splash screen"))
 	monkeypatch.setattr(app, "SysTrayIcon", FakeSysTrayIcon)
 	assert app.run_interactive(app.parse_arguments(argv)) == app.EXIT_OK
 	assert happened == events
@@ -1277,7 +1763,7 @@ def test_run_interactive(monkeypatch, argv, events):
 	assert fake_recorder.is_on_tray_icon == tray.contains
 	tray.default_action(tray)
 	assert fake_recorder.calls == ["toggle_element_info"]
-	monkeypatch.setattr(app.ClipboardReplay, "is_running", lambda self: True)
+	monkeypatch.setattr(app.Replay, "is_running", lambda self: True)
 	tray.default_action(tray)
 	assert fake_recorder.calls == ["toggle_element_info"]
 	tray.on_quit(tray)
@@ -1738,7 +2224,7 @@ def test_process_events_keyboard(events, expected):
 	type no character were written with names that send_keys does not know, like {f4} (issue #60).
 	"""
 	events = list(events)
-	recorder._process_events(events)
+	recorder._process_events(events, shortcut_keys=_SHORTCUT_KEYS)
 	assert events == [recorder.SendKeysEvent(line) for line in expected]
 
 
@@ -2388,7 +2874,9 @@ def test_save_settings_keeps_the_other_lines(tmp_path):
 		"[window_filtering]", "    mode = admit_windows", "    admit_windows = ['Notepad']", "    ignore_windows = []",
 		"", "; my comment", "[generated_code]", "# menu_click is useful for Notepad", "menu_click = yes",
 		"relative_coordinates = yes", "", "[my_section]", "my_option = 1", "",
-		"[output]", "# Folder of the recorded scripts (empty: the folder of this file)", "folder =", ""]
+		"[output]", "# Folder of the recorded scripts (empty: the folder of this file)", "folder =", "",
+		"[keyboard_shortcuts]", "# Keyboard shortcuts, like CTRL+ALT+R (empty: no keyboard shortcut)",
+		"record = CTRL+ALT+R", "smart_mode = CTRL+ALT+S", "element_info = CTRL+SHIFT+D", "copy_code = CTRL+SHIFT+F", ""]
 
 
 def test_save_settings_replaces_the_values(tmp_path):
@@ -2398,8 +2886,9 @@ def test_save_settings_replaces_the_values(tmp_path):
 		"[output]\nfolder = D:\\a\n    b\n    # comment\n[generated_code]\nMenu_Click: yes\nrelative_coordinates = no\n",
 		encoding="utf-8")
 	save_settings(Settings(output_folder="E:\\scripts", relative_coordinates=True, menu_click=False), config_file)
-	assert config_file.read_text(encoding="utf-8") == (
-		"[output]\nfolder = E:\\scripts\n    # comment\n[generated_code]\nMenu_Click = no\nrelative_coordinates = yes\n")
+	assert config_file.read_text(encoding="utf-8").startswith(
+		"[output]\nfolder = E:\\scripts\n    # comment\n[generated_code]\nMenu_Click = no\n"
+		"relative_coordinates = yes\n\n[keyboard_shortcuts]\n")
 	assert load_settings(config_file) == Settings(output_folder="E:\\scripts", relative_coordinates=True, menu_click=False)
 
 
@@ -2411,6 +2900,43 @@ def test_the_default_output_folder_is_saved_as_an_empty_value(tmp_path, output_f
 	save_settings(Settings(output_folder=output_folder), config_file)
 	assert "\nfolder =\n" in config_file.read_text(encoding="utf-8")
 	assert load_settings(config_file).output_folder_path == DEFAULT_OUTPUT_FOLDER
+
+
+def test_keyboard_shortcuts_are_saved_and_loaded(tmp_path):
+	"""Tests that the keyboard shortcuts are saved in config.ini: an empty value disables a keyboard shortcut."""
+	config_file = tmp_path / "config.ini"
+	settings = Settings()
+	assert settings.keyboard_shortcuts == DEFAULT_SHORTCUTS and settings.keyboard_shortcuts is not DEFAULT_SHORTCUTS
+	settings.keyboard_shortcuts.update(record="F9", smart_mode="", copy_code="alt+ctrl+c")
+	save_settings(settings, config_file)
+	assert (
+		"[keyboard_shortcuts]\n# Keyboard shortcuts, like CTRL+ALT+R (empty: no keyboard shortcut)\nrecord = F9\n"
+		"smart_mode =\nelement_info = CTRL+SHIFT+D\ncopy_code = CTRL+ALT+C\n"
+	) in config_file.read_text(encoding="utf-8")
+	assert load_settings(config_file).keyboard_shortcuts == dict(
+		record="F9", smart_mode="", element_info="CTRL+SHIFT+D", copy_code="CTRL+ALT+C")
+	assert Settings().keyboard_shortcuts == DEFAULT_SHORTCUTS  # the default keyboard shortcuts are not changed
+
+
+def test_load_keyboard_shortcuts_with_wrong_values(tmp_path, capsys):
+	"""Tests that a keyboard shortcut that is unknown or not allowed in config.ini has its default value."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text(
+		"[keyboard_shortcuts]\nrecord = SHIFT+R\nsmart_mode = CTRL+ALT+;\nelement_info = ctrl + num 5\n",
+		encoding="utf-8")
+	assert load_settings(config_file).keyboard_shortcuts == dict(DEFAULT_SHORTCUTS, element_info="CTRL+NUM 5")
+	out = capsys.readouterr().out
+	assert "keyboard shortcut 'record': CTRL or ALT is required" in out and "CTRL+ALT+R is used" in out
+	assert "keyboard shortcut 'smart_mode': ';' is not a key of a keyboard shortcut" in out
+
+
+def test_save_settings_with_a_keyboard_shortcut_not_allowed(tmp_path):
+	"""Tests that a keyboard shortcut that is not allowed is not saved."""
+	settings = Settings()
+	settings.keyboard_shortcuts["record"] = "R"
+	with pytest.raises(ValueError, match="CTRL or ALT is required"):
+		save_settings(settings, tmp_path / "config.ini")
+	assert not (tmp_path / "config.ini").exists()
 
 
 def test_load_settings_with_wrong_values(tmp_path, capsys):
@@ -2474,6 +3000,96 @@ def test_read_config_file_with_the_settings_only(tmp_path, monkeypatch, capsys):
 
 
 ################################################################################################
+#                                Tests of the keyboard shortcuts                               #
+################################################################################################
+
+@pytest.mark.parametrize("text, expected", [
+	("CTRL+ALT+R", "CTRL+ALT+R"),
+	("alt + ctrl + r", "CTRL+ALT+R"),
+	("Control+Shift+f", "CTRL+SHIFT+F"),
+	("ctrl+alt+shift+1", "CTRL+ALT+SHIFT+1"),
+	("f9", "F9"),
+	("shift+F24", "SHIFT+F24"),
+	("ctrl+alt+page  up", "CTRL+ALT+PAGE UP"),
+	("alt+num 5", "ALT+NUM 5"),
+	("CTRL+NUM ADD", "CTRL+NUM ADD"),
+	("", ""),
+	("  ", ""),
+])
+def test_normalize_shortcut(text, expected):
+	"""Tests the text of a keyboard shortcut, written like in config.ini and in the tray menu."""
+	assert keyboard_shortcuts.normalize_shortcut(text) == expected
+
+
+@pytest.mark.parametrize("text, message", [
+	("CTRL+ALT", "'ALT' is not a key"),
+	("CTRL+", "'' is not a key"),
+	("WIN+R", "'WIN' is not a modifier key"),
+	("CTRL+ALT+;", "';' is not a key"),
+	("CTRL+NUM +", "'NUM' is not a modifier key"),
+	("R", "CTRL or ALT is required"),
+	("SHIFT+R", "CTRL or ALT is required"),
+	("SHIFT+NUM 5", "CTRL or ALT is required"),
+	("HOME", "CTRL or ALT is required"),
+])
+def test_normalize_shortcut_errors(text, message):
+	"""Tests the keyboard shortcuts that are unknown or not allowed: CTRL or ALT is required, except with F1 to F24."""
+	with pytest.raises(ValueError, match=re.escape(message)):
+		keyboard_shortcuts.normalize_shortcut(text)
+
+
+def test_find_problem_of_keyboard_shortcuts():
+	"""Tests the problems of the keyboard shortcuts of the Settings window: not allowed, or of several actions."""
+	shortcuts = {action.name: parse_shortcut(action.default) for action in keyboard_shortcuts.ACTIONS}
+	assert keyboard_shortcuts.find_problem(shortcuts) is None
+	assert keyboard_shortcuts.find_problem(dict(shortcuts, smart_mode=None, copy_code=None)) is None
+	assert keyboard_shortcuts.find_problem(dict(shortcuts, element_info=parse_shortcut("SHIFT+A"))) == (
+		["element_info"], 'The keyboard shortcut of "Display / hide element information" is not allowed',
+		"SHIFT+A: CTRL or ALT is required, except with the function keys F1 to F24.")
+	assert keyboard_shortcuts.find_problem(dict(shortcuts, copy_code=parse_shortcut("CTRL+ALT+R"))) == (
+		["record", "copy_code"], "Several actions have the same keyboard shortcut",
+		'CTRL+ALT+R: "Start / stop recording", "Copy the code that finds the element".')
+
+
+@pytest.mark.parametrize("text, value", [
+	("CTRL+ALT+R", 0x52 | (0x02 | 0x04) << 8),
+	("SHIFT+F9", 0x78 | 0x01 << 8),
+	("CTRL+HOME", 0x24 | (0x02 | 0x08) << 8),  # an extended key: not the key 7 of the numeric keypad
+	("ALT+NUM 7", 0x67 | 0x04 << 8),
+	("ALT+NUM DIVIDE", 0x6F | (0x04 | 0x08) << 8),
+	("", 0),
+])
+def test_keyboard_shortcut_of_a_hotkey_control(text, value):
+	"""Tests the value of the hotkey control of Windows that displays a keyboard shortcut in the Settings window."""
+	shortcut = parse_shortcut(text)
+	assert keyboard_shortcuts.to_hotkey(shortcut) == value
+	assert keyboard_shortcuts.from_hotkey(value) == shortcut
+
+
+def test_keyboard_shortcuts_of_all_the_keys_in_a_hotkey_control():
+	"""Tests that the keyboard shortcuts of all the keys are given back by a hotkey control."""
+	for key in keyboard_shortcuts.KEYS:
+		for modifiers in ([], ["CTRL"], ["ALT", "SHIFT"], ["CTRL", "ALT", "SHIFT"]):
+			shortcut = keyboard_shortcuts.Shortcut(frozenset(modifiers), key)
+			assert keyboard_shortcuts.from_hotkey(keyboard_shortcuts.to_hotkey(shortcut)) == shortcut
+			assert parse_shortcut(str(shortcut)) == shortcut
+
+
+def test_keyboard_shortcut_of_the_numeric_keypad_without_num_lock():
+	"""Tests that a key of the numeric keypad pressed without NUM LOCK is not taken for a navigation key."""
+	assert str(keyboard_shortcuts.from_hotkey(0x24 | 0x02 << 8)) == "CTRL+NUM 7"  # VK_HOME, not extended
+	assert str(keyboard_shortcuts.from_hotkey(0x0C | 0x02 << 8)) == "CTRL+NUM 5"  # VK_CLEAR
+	assert str(keyboard_shortcuts.from_hotkey(0x2E | 0x04 << 8)) == "ALT+NUM DECIMAL"  # VK_DELETE, not extended
+
+
+def test_keys_that_cannot_be_used_in_a_hotkey_control():
+	"""Tests that the keys whose names depend on the keyboard layout cannot be used, like ; or the Windows keys."""
+	for virtual_key in (0xBA, 0xDE, 0x5B, 0x20):  # VK_OEM_1, VK_OEM_7, VK_LWIN, VK_SPACE
+		with pytest.raises(ValueError, match="This key cannot be used"):
+			keyboard_shortcuts.from_hotkey(virtual_key | 0x02 << 8)
+
+
+################################################################################################
 #                                Tests of the output folder                                    #
 ################################################################################################
 
@@ -2513,9 +3129,12 @@ def test_the_script_is_written_in_the_default_folder_when_the_output_folder_cann
 def test_apply_settings(tmp_path):
 	"""Tests that the settings of the Settings window are applied to the recorder."""
 	fake_recorder = types.SimpleNamespace(output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False)
-	app.apply_settings(fake_recorder, Settings(str(tmp_path), relative_coordinates=True, menu_click=True))
+	settings = Settings(str(tmp_path), relative_coordinates=True, menu_click=True)
+	settings.keyboard_shortcuts["record"] = "F9"
+	app.apply_settings(fake_recorder, settings)
 	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode, fake_recorder.process_menu_click_mode) == (
 		tmp_path, True, True)
+	assert fake_recorder.keyboard_shortcuts == dict(DEFAULT_SHORTCUTS, record="F9")
 	app.apply_settings(fake_recorder, Settings())
 	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode, fake_recorder.process_menu_click_mode) == (
 		DEFAULT_OUTPUT_FOLDER, False, False)
@@ -2567,7 +3186,11 @@ class _DisplayedSettingsWindow:
 		self.returned = self.window.show()
 
 	def item(self, control_id):
-		return recorder.win32gui.GetDlgItem(self.window.hwnd, control_id)
+		"""Returns a control of the window or of one of the pages of its tabs."""
+		control = self.window._item(control_id)
+		assert control, "The control " + str(control_id) + " is not found."
+		return control
+
 
 	def check_box(self, name):
 		option, = [option for option in self.module._CODE_OPTIONS if option.name == name]
@@ -2580,9 +3203,43 @@ class _DisplayedSettingsWindow:
 		recorder.win32gui.SendMessage(self.check_box(name), self.module._BM_SETCHECK, 1 if checked else 0, 0)
 
 	def click(self, button_id, wait=True):
-		"""Clicks on a button: the window receives the notification of the click (BN_CLICKED)."""
+		"""Clicks on a button: the window, or the page of the button, receives the notification of the click."""
 		send = recorder.win32gui.SendMessage if wait else recorder.win32gui.PostMessage
-		send(self.window.hwnd, 0x0111, button_id, self.item(button_id))  # WM_COMMAND
+		button = self.item(button_id)
+		send(recorder.win32gui.GetParent(button), 0x0111, button_id, button)  # WM_COMMAND, BN_CLICKED
+
+	@property
+	def tabs(self):
+		return self.item(self.module.IDC_TABS)
+
+	@property
+	def selected_tab(self):
+		return recorder.win32gui.SendMessage(self.tabs, self.module._TCM_GETCURSEL, 0, 0)
+
+	def select_tab(self, index):
+		"""Clicks on a tab: the window receives the notification of the change of tab (TCN_SELCHANGE)."""
+		recorder.win32gui.SendMessage(self.tabs, self.module._TCM_SETCURSEL, index, 0)
+		header = self.module._NMHDR(hwndFrom=self.tabs, idFrom=self.module.IDC_TABS, code=self.module._TCN_SELCHANGE)
+		recorder.win32gui.SendMessage(self.window.hwnd, 0x004E, self.module.IDC_TABS, ctypes.addressof(header))
+
+	def page_is_visible(self, index):
+		return bool(recorder.win32gui.IsWindowVisible(self.window.pages[index]))
+
+	def hotkey(self, name):
+		row, = [row for row in self.module._SHORTCUT_ROWS if row.action.name == name]
+		return self.item(row.hotkey_id)
+
+	def shortcut(self, name):
+		"""Returns the keyboard shortcut of an action displayed by its hotkey control, like 'CTRL+ALT+R'."""
+		shortcut = keyboard_shortcuts.from_hotkey(
+			recorder.win32gui.SendMessage(self.hotkey(name), self.module._HKM_GETHOTKEY, 0, 0))
+		return str(shortcut) if shortcut else ""
+
+	def type_shortcut(self, name, shortcut):
+		"""Types a keyboard shortcut in the hotkey control of an action: a Shortcut, or None to remove it."""
+		recorder.win32gui.SendMessage(
+			self.hotkey(name), self.module._HKM_SETHOTKEY, keyboard_shortcuts.to_hotkey(shortcut), 0)
+
 
 	@property
 	def folder(self):
@@ -2648,45 +3305,259 @@ def test_settings_window_default_button(tmp_path):
 	assert window.close(2) is None
 
 
-def _message_boxes(window):
-	"""Returns the message boxes displayed by the Settings window."""
+def _error_messages(window):
+	"""Returns the error messages displayed by the Settings window: the other dialog boxes of its thread."""
 	thread_id = recorder.win32process.GetWindowThreadProcessId(window.window.hwnd)[0]
-	boxes = []
+	messages = []
 
-	def add_message_box(hwnd, extra):
-		# A message box is visible once its controls are created
+	def add_error_message(hwnd, extra):
+		# A dialog box is visible once its controls are created
 		if hwnd != window.window.hwnd and recorder.win32gui.GetClassName(hwnd) == "#32770" and \
 				recorder.win32gui.IsWindowVisible(hwnd):
-			boxes.append(hwnd)
+			messages.append(hwnd)
 		return True
 
-	recorder.win32gui.EnumThreadWindows(thread_id, add_message_box, None)
-	return boxes
+	recorder.win32gui.EnumThreadWindows(thread_id, add_error_message, None)
+	return messages
 
 
 @_windows_only
-def test_settings_window_stays_open_when_the_settings_cannot_be_saved(tmp_path):
-	"""Tests that an error of on_ok is displayed, and that the window stays open."""
+def test_settings_window_stays_open_when_the_settings_cannot_be_saved(monkeypatch, tmp_path):
+	"""
+	Tests that an error of on_ok is displayed in a task dialog of Windows, with the icon error.ico, and that the window
+	stays open.
+	"""
+	from pywinauto_recorder import settings_window
+	win = settings_window._windows_functions()
+	assert hasattr(win, "TaskDialogIndirect"), "The version 6 of the common controls is not loaded."
+	task_dialog_indirect = win.TaskDialogIndirect
+	task_dialogs, results = [], []
+
+	def displayed_task_dialog(config, *args):
+		fields = config.contents
+		error_icon = bool(fields.dwFlags & settings_window._TDF_USE_HICON_MAIN and fields.hMainIcon)
+		task_dialogs.append((fields.pszWindowTitle, fields.pszMainInstruction, fields.pszContent, error_icon))
+		results.append(task_dialog_indirect(config, *args))
+		return results[-1]
+
+	monkeypatch.setattr(win, "TaskDialogIndirect", displayed_task_dialog)
+
 	def on_ok(settings):
 		raise OSError("The disk is full.")
 
 	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=on_ok)
-	window.click(1, wait=False)  # IDOK: the message box is displayed in the thread of the window
+	window.click(1, wait=False)  # IDOK: the error is displayed in the thread of the window
 	deadline = time.time() + 20
-	while not _message_boxes(window):
+	while not _error_messages(window):
 		assert time.time() < deadline, "The error is not displayed."
 		time.sleep(0.05)
-	message_box, = _message_boxes(window)
-	message = recorder.win32gui.GetWindowText(recorder.win32gui.GetDlgItem(message_box, 0xFFFF))
-	assert "The settings cannot be saved" in message and "The disk is full." in message
-	ok_button = recorder.win32gui.FindWindowEx(message_box, 0, "Button", None)  # its id is not always IDOK
-	recorder.win32gui.PostMessage(message_box, 0x0111, recorder.win32gui.GetDlgCtrlID(ok_button), ok_button)  # WM_COMMAND
+	assert task_dialogs == [(settings_window.TITLE, "The settings cannot be saved", "The disk is full.", True)]
+	task_dialog, = _error_messages(window)
+	recorder.win32gui.PostMessage(task_dialog, 0x0466, 1, 0)  # TDM_CLICK_BUTTON: the OK button (IDOK) is pressed
 	deadline = time.time() + 20
-	while _message_boxes(window):
+	while _error_messages(window) or not results:
 		assert time.time() < deadline, "The error is not closed."
 		time.sleep(0.05)
+	assert results == [0]  # S_OK: the task dialog has been displayed
 	assert window.thread.is_alive()
 	assert window.close(2) is None
+
+
+@_windows_only
+def test_settings_window_has_the_tabs_general_and_keyboard_shortcuts(tmp_path):
+	"""Tests the tabs of the Settings window: a click on a tab displays its page."""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+	try:
+		module = window.module
+		assert recorder.win32gui.SendMessage(window.tabs, module._TCM_GETITEMCOUNT, 0, 0) == 2
+		titles = []
+		for index in range(2):
+			buffer = ctypes.create_unicode_buffer(64)
+			item = module._TCITEMW(mask=module._TCIF_TEXT, pszText=ctypes.cast(buffer, ctypes.c_wchar_p), cchTextMax=64)
+			recorder.win32gui.SendMessage(window.tabs, 0x133C, index, ctypes.addressof(item))  # TCM_GETITEMW
+			titles.append(buffer.value)
+		assert titles == ["General", "Keyboard shortcuts"]
+		assert recorder.win32gui.SendMessage(window.tabs, 0x1302, 0, 0) == 0  # TCM_GETIMAGELIST: no icon in the tabs
+		for icon_id in (module.IDC_CODE_ICON, module.IDC_FOLDER_ICON, module.IDC_SHORTCUTS_ICON):
+			assert recorder.win32gui.SendMessage(window.item(icon_id), 0x0171, 0, 0), icon_id  # STM_GETICON
+		item_rect = module._RECT()
+		recorder.win32gui.SendMessage(window.tabs, 0x130A, 0, ctypes.addressof(item_rect))  # TCM_GETITEMRECT
+		tabs_left, tabs_top = recorder.win32gui.ClientToScreen(window.tabs, (0, 0))
+		for page in window.window.pages:  # the pages are below the tabs: a click on a tab selects it
+			assert recorder.win32gui.GetWindowRect(page)[1] >= tabs_top + item_rect.bottom
+		assert (window.selected_tab, window.page_is_visible(0), window.page_is_visible(1)) == (0, True, False)
+		window.select_tab(1)
+		assert (window.selected_tab, window.page_is_visible(0), window.page_is_visible(1)) == (1, False, True)
+		window.select_tab(0)
+		assert (window.page_is_visible(0), window.page_is_visible(1)) == (True, False)
+	finally:
+		assert window.close(2) is None
+
+
+@_windows_only
+def test_settings_window_displays_the_keyboard_shortcuts(tmp_path):
+	"""Tests that the Settings window displays the keyboard shortcuts, and that its Default button restores them."""
+	settings = Settings(str(tmp_path))
+	settings.keyboard_shortcuts.update(record="F9", smart_mode="", copy_code="CTRL+NUM 5")
+	window = _DisplayedSettingsWindow(settings)
+	assert [window.shortcut(action.name) for action in keyboard_shortcuts.ACTIONS] == [
+		"F9", "", "CTRL+SHIFT+D", "CTRL+NUM 5"]
+	window.click(window.module.IDC_SHORTCUTS_DEFAULT)
+	assert [window.shortcut(action.name) for action in keyboard_shortcuts.ACTIONS] == [
+		"CTRL+ALT+R", "CTRL+ALT+S", "CTRL+SHIFT+D", "CTRL+SHIFT+F"]
+	assert window.close(1).keyboard_shortcuts == DEFAULT_SHORTCUTS  # IDOK
+
+
+@_windows_only
+def test_settings_window_ok_gives_the_new_keyboard_shortcuts(tmp_path):
+	"""Tests that the OK button gives the keyboard shortcuts typed in the hotkey controls, even an empty one."""
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=given_settings.append)
+	window.select_tab(1)
+	window.type_shortcut("record", parse_shortcut("CTRL+ALT+PAGE UP"))
+	window.type_shortcut("smart_mode", None)
+	window.type_shortcut("copy_code", parse_shortcut("SHIFT+F2"))
+	new_settings = window.close(1)  # IDOK
+	assert new_settings.keyboard_shortcuts == dict(
+		record="CTRL+ALT+PAGE UP", smart_mode="", element_info="CTRL+SHIFT+D", copy_code="SHIFT+F2")
+	assert given_settings == [new_settings]
+
+
+@_windows_only
+@pytest.mark.parametrize("action, shortcut, instruction", [
+	("smart_mode", "CTRL+ALT+R", "Several actions have the same keyboard shortcut"),
+	("element_info", "SHIFT+A", 'The keyboard shortcut of "Display / hide element information" is not allowed'),
+	("record", 0xBA | 0x06 << 8, 'The keyboard shortcut of "Start / stop recording" cannot be used'),  # CTRL+ALT+;
+])
+def test_settings_window_refuses_the_wrong_keyboard_shortcuts(monkeypatch, tmp_path, action, shortcut, instruction):
+	"""
+	Tests that a keyboard shortcut of several actions, without CTRL or ALT, or with a key whose name depends on the
+	keyboard layout, is refused: the error is displayed, and the tab "Keyboard shortcuts" is selected.
+	"""
+	from pywinauto_recorder import settings_window
+	errors = []
+	monkeypatch.setattr(settings_window, "show_error", lambda owner, instruction, details, *args: errors.append(
+		(owner, instruction)))
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=given_settings.append)
+	if isinstance(shortcut, int):
+		recorder.win32gui.SendMessage(window.hotkey(action), window.module._HKM_SETHOTKEY, shortcut, 0)
+	else:
+		key, modifiers = shortcut.split("+")[-1], shortcut.split("+")[:-1]
+		window.type_shortcut(action, keyboard_shortcuts.Shortcut(frozenset(modifiers), key))
+	window.click(1)  # IDOK
+	assert errors == [(window.window.hwnd, instruction)]
+	assert window.thread.is_alive() and given_settings == []
+	assert (window.selected_tab, window.page_is_visible(1)) == (1, True)
+	assert window.close(2) is None
+
+
+@_windows_only
+def test_ctrl_tab_selects_the_next_tab(monkeypatch, tmp_path):
+	"""Tests that CTRL+TAB and CTRL+PAGE DOWN select the next tab, and CTRL+SHIFT+TAB the previous one."""
+	from pywinauto_recorder import settings_window
+	pressed = {0x11}  # VK_CONTROL
+	monkeypatch.setattr(
+		settings_window._windows_functions(), "GetKeyState", lambda key: -128 if key in pressed else 0)
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+	try:
+		def key_down(hwnd, key):
+			return window.window._filter_message(settings_window._MSG(hwnd=hwnd, message=0x0100, wParam=key))
+
+		ok_button = window.item(1)
+		assert key_down(ok_button, 0x09) and window.selected_tab == 1  # CTRL+TAB
+		assert key_down(window.hotkey("record"), 0x09) and window.selected_tab == 0  # also in a hotkey control
+		assert key_down(ok_button, 0x22) and window.selected_tab == 1  # CTRL+PAGE DOWN
+		assert not key_down(window.hotkey("record"), 0x22)  # CTRL+PAGE DOWN can be typed in a hotkey control
+		pressed.add(0x10)  # VK_SHIFT
+		assert key_down(ok_button, 0x09) and window.selected_tab == 0  # CTRL+SHIFT+TAB
+		assert window.page_is_visible(0) and not window.page_is_visible(1)
+		pressed.clear()
+		assert not key_down(ok_button, 0x09)  # TAB alone moves the focus
+		alt_r = settings_window._MSG(hwnd=window.hotkey("record"), message=0x0106, wParam=ord("r"))  # WM_SYSCHAR
+		assert window.window._filter_message(alt_r)  # ALT+R in a hotkey control is not the mnemonic of a button
+		assert not window.window._filter_message(settings_window._MSG(hwnd=ok_button, message=0x0106, wParam=ord("h")))
+	finally:
+		assert window.close(2) is None
+
+
+def test_uninitialize_com_processes_the_messages_before(monkeypatch):
+	"""
+	Tests that COM is uninitialized after the messages of the thread are processed during a delay: the tasks of the shell
+	that display the folder of a dialog box closed at once call this thread. Before, they ended with errors.
+	"""
+	from pywinauto_recorder import settings_window
+	calls = []
+	monkeypatch.setattr(settings_window, "win32gui", types.SimpleNamespace(
+		PumpWaitingMessages=lambda: calls.append("messages")))
+	monkeypatch.setitem(sys.modules, "comtypes", types.SimpleNamespace(CoUninitialize=lambda: calls.append("end")))
+	start = time.monotonic()
+	settings_window.uninitialize_com(delay=0.2)
+	assert time.monotonic() - start >= 0.2
+	assert calls[-1] == "end" and calls.count("messages") >= 2 and calls.count("end") == 1
+	calls.clear()
+	settings_window.uninitialize_com(delay=0)
+	assert calls == ["end"]
+	assert settings_window.SHELL_TASKS_DELAY == 0.5
+
+
+def _wait_for_window(class_name, title, timeout=20):
+	"""Returns the handle of a window displayed within the timeout: its class and its title."""
+	deadline = time.time() + timeout
+	while time.time() < deadline:
+		hwnd = recorder.win32gui.FindWindow(class_name, title)
+		if hwnd and recorder.win32gui.IsWindowVisible(hwnd):
+			return hwnd
+		time.sleep(0.1)
+	raise AssertionError("The window '" + title + "' is not displayed.")
+
+
+@_windows_only
+def test_choose_file_returns_the_file_chosen_in_the_open_dialog_box(tmp_path):
+	"""
+	Tests the 'Open' dialog box of "Start replaying a file": it has the title and the OK button given, and returns the
+	chosen file, or None when it is cancelled. COM is initialized in its thread, in a single-threaded apartment.
+	"""
+	from pywinauto_recorder import settings_window
+	script = tmp_path / "recorded.py"
+	script.write_text("print('replayed')", encoding="utf-8")
+	results = []
+
+	def choose():
+		com_initialized = settings_window.initialize_com()
+		try:
+			results.append(settings_window.choose_file(
+				initial_folder=tmp_path, title="Python file to replay", ok_label="Replay"))
+		finally:
+			if com_initialized:
+				# The dialog box is closed just after it is displayed: the tasks of the shell end before COM
+				settings_window.uninitialize_com()
+
+	win32gui = recorder.win32gui
+
+	def descendants(hwnd, class_name, control_id=None):
+		found = []
+		win32gui.EnumChildWindows(hwnd, lambda child, extra: found.append(child) or True, None)
+		return [child for child in found if win32gui.GetClassName(child) == class_name and (
+			control_id is None or win32gui.GetDlgCtrlID(child) == control_id)]
+
+	for chosen_file in (str(script), None):
+		thread = threading.Thread(target=choose, daemon=True)
+		thread.start()
+		dialog = _wait_for_window("#32770", "Python file to replay")
+		ok_button, = descendants(dialog, "Button", 1)  # IDOK
+		assert win32gui.GetWindowText(ok_button).replace("&", "") == "Replay"
+		if chosen_file:
+			file_name, = descendants(dialog, "ComboBoxEx32", 0x047C)  # the combo box "File name:"
+			edit = descendants(file_name, "Edit")[0]
+			win32gui.SendMessage(edit, 0x00B1, 0, -1)  # EM_SETSEL: all the text
+			win32gui.SendMessage(edit, 0x00C2, 1, chosen_file)  # EM_REPLACESEL: like typed with the keyboard
+			win32gui.PostMessage(dialog, 0x0111, 1, ok_button)  # WM_COMMAND: the OK button is clicked
+		else:
+			win32gui.PostMessage(dialog, 0x0111, 2, 0)  # WM_COMMAND: IDCANCEL
+		thread.join(20)
+		assert not thread.is_alive(), "The 'Open' dialog box is not closed."
+	assert results == [str(script), None]
 
 
 @_windows_only
