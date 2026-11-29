@@ -151,6 +151,53 @@ def open_editor():
 	shot("c1_editor", editor.handle)
 
 
+
+def uia():
+	try:
+		from pywinauto.uia_defines import IUIA
+	except ImportError:
+		from pywinauto.windows.uia_defines import IUIA
+	return IUIA()
+
+
+def focused_element():
+	element = uia().iuia.GetFocusedElement()
+	return repr(element.CurrentName) + " " + str(element.CurrentControlType)
+
+
+def deepest_at(hit, x, y):
+	"""The deepest descendants of hit whose rectangle contains (x, y), with their depth, from a cached subtree."""
+	api = uia()
+	cache = api.iuia.CreateCacheRequest()
+	for property_id in (30001, 30005, 30003, 30022):  # BoundingRectangle, Name, ControlType, IsOffscreen
+		cache.AddProperty(property_id)
+	cache.TreeScope = 7  # TreeScope_Subtree
+	root = hit.element_info.element.BuildUpdatedCache(cache)
+	found = []
+
+	def visit(element, depth):
+		rect = element.CachedBoundingRectangle
+		if not element.CachedIsOffscreen and rect.left <= x < rect.right and rect.top <= y < rect.bottom and depth:
+			found.append((depth, element.CachedName, element.CachedControlType, (rect.left, rect.top, rect.right, rect.bottom)))
+		children = element.GetCachedChildren()
+		if children is not None:
+			for i in range(children.Length):
+				visit(children.GetElement(i), depth + 1)
+
+	visit(root, 0)
+	count = [0]
+
+	def size(element):
+		count[0] += 1
+		children = element.GetCachedChildren()
+		if children is not None:
+			for i in range(children.Length):
+				size(children.GetElement(i))
+
+	size(root)
+	found.sort(key=lambda item: -item[0])
+	return found, count[0]
+
 def describe(element):
 	info = element.element_info
 	return repr(info.name) + " " + str(info.control_type)
@@ -161,7 +208,7 @@ def probe(title):
 	say("=== " + title)
 	tree = editor.descendants(control_type="Tree")[0]
 	items = tree.descendants(control_type="TreeItem")
-	say("tree:", describe(tree), tree.rectangle(), "|", len(items), "tree items")
+	say("tree:", describe(tree), tree.rectangle(), "|", len(items), "tree items | focus:", focused_element())
 	for item in items:
 		try:
 			rect = item.rectangle()
@@ -177,6 +224,9 @@ def probe(title):
 			found_at_point = core_find_elements(path_at_point)
 			path_of_item = get_wrapper_path(item)
 			found_of_item = core_find_elements(path_of_item)
+			if at_point.element_info.control_type != "TreeItem":
+				deepest, size = deepest_at(at_point, x, y)
+				say("    deepest under the cursor in the " + str(size) + " elements of the subtree: " + str(deepest[:3]))
 			say(line + "\n    under the cursor (" + str(x) + ", " + str(y) + "): " + describe(at_point) + " rect=" +
 			    str(at_point.rectangle()) + "\n    path under the cursor: " + repr(path_at_point) + " found: " +
 			    str(len(found_at_point)) + "\n    path of the item: " + repr(path_of_item) + " found: " +
@@ -218,6 +268,11 @@ def mouse_expand_films():
 	time.sleep(1)
 	shot("c4_films_expanded_again", editor.handle)
 	probe("Films collapsed and expanded again by double clicks")
+	name_field = next(e for e in editor.descendants(control_type="Edit") if e.window_text() == "Test page")
+	name_field.click_input()
+	time.sleep(1)
+	shot("c5_focus_in_the_name", editor.handle)
+	probe("the focus is in the field Name")
 
 
 step("open the editor", open_editor)
