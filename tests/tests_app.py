@@ -15,6 +15,7 @@ import pytest
 import pywinauto_recorder
 from pywinauto_recorder import app, recorder
 from pywinauto_recorder import keyboard_shortcuts
+from pywinauto_recorder import colors as recorder_colors
 from pywinauto_recorder import settings as recorder_settings
 from pywinauto_recorder.settings import DEFAULT_OUTPUT_FOLDER, Settings, load_settings, save_settings
 from pywinauto_recorder.keyboard_shortcuts import DEFAULT_SHORTCUTS, parse_shortcut
@@ -915,6 +916,134 @@ def test_info_tooltip_does_not_display_the_windows_of_the_recorder(monkeypatch):
 	assert element_observer.wrapper_old_info_tip is None
 
 
+class _FakeTooltipForColors:
+	"""Replaces the element information tooltip: it writes the displays given to set_display."""
+
+	def __init__(self):
+		self.displays = []
+
+	def set_display(self, colors, transparency):
+		self.displays.append((dict(colors), transparency))
+
+
+def test_recorder_colors_and_transparencies(monkeypatch):
+	"""
+	Tests the colors and the transparencies of the recorder: the frames drawn after a change have the new colors, the
+	transparency of the frames is applied to the window of the overlay at once, and the element information is given
+	its colors and its transparency.
+	"""
+	layered = []
+	monkeypatch.setattr(recorder.win32gui, "SetLayeredWindowAttributes", lambda *args: layered.append(args))
+	fake_recorder = types.SimpleNamespace(
+		_colors=dict(recorder_colors.DEFAULT_COLORS), _transparencies=dict(recorder_colors.DEFAULT_TRANSPARENCIES),
+		element_info_tooltip=_FakeTooltipForColors(), main_overlay=types.SimpleNamespace(h_window=12, transparency=153))
+	recorder.Recorder.colors.fset(fake_recorder, {"unique_element": [1, 2, 3], "parent_outline": (255, 255, 255)})
+	colors = recorder.Recorder.colors.fget(fake_recorder)
+	assert colors == dict(recorder_colors.DEFAULT_COLORS, unique_element=(1, 2, 3), parent_outline=(255, 255, 255))
+	assert recorder.Recorder._frame_color(fake_recorder, "unique_element") == (1, 2, 3)
+	recorder.Recorder.transparencies.fset(fake_recorder, {"frames": 25, "information": 60})
+	assert recorder.Recorder.transparencies.fget(fake_recorder) == {"frames": 25, "information": 60}
+	assert fake_recorder.main_overlay.transparency == 191  # 255 * 75 %
+	assert layered == [(12, 0xFFFFFF, 191, recorder.win32con.LWA_COLORKEY | recorder.win32con.LWA_ALPHA)]
+	assert fake_recorder.element_info_tooltip.displays == [(colors, 0), (colors, 60)]
+	with pytest.raises(ValueError):
+		recorder.Recorder.transparencies.fset(fake_recorder, {"frames": 101})
+	with pytest.raises(ValueError):
+		recorder.Recorder.colors.fset(fake_recorder, {"unique_element": (0, 0, 300)})
+	assert recorder.Recorder.colors.fget(fake_recorder) == colors
+
+
+def test_overlay_transparency_before_the_creation_of_its_window(monkeypatch):
+	"""
+	Tests that the transparency of an overlay is used when its window is created after the constructor, like with
+	overlay_arrows_and_more 0.5.
+	"""
+	monkeypatch.setattr(recorder.win32gui, "SetLayeredWindowAttributes", lambda *args: pytest.fail("no window yet"))
+	overlay = types.SimpleNamespace(h_window=None, transparency=255)
+	recorder._set_overlay_transparency(overlay, 0)
+	assert overlay.transparency == 255
+	recorder._set_overlay_transparency(overlay, 100)
+	assert overlay.transparency == 0
+
+
+def test_recorder_draws_the_frames_with_their_colors(monkeypatch):
+	"""Tests that the frames of an element in an array and of the other elements of the same path have their colors."""
+	brush_colors = []
+	fake_recorder = types.SimpleNamespace(
+		_colors=dict(recorder_colors.DEFAULT_COLORS, array_element=(1, 1, 1), same_path_elements=(255, 255, 255)),
+		main_overlay=types.SimpleNamespace(add=lambda **kwargs: brush_colors.append(kwargs["brush_color"])))
+	fake_recorder._frame_color = lambda name: recorder.Recorder._frame_color(fake_recorder, name)
+	fake_recorder._Recorder__overlay_add_bold_rectangle = lambda rectangle, color: recorder.Recorder.\
+		_Recorder__overlay_add_bold_rectangle(fake_recorder, rectangle, color)
+	rectangles = [_Rectangle((0, 0, 10, 10)), _Rectangle((20, 0, 30, 10))]
+	elements = ["element 1", "element 2"]
+	monkeypatch.setattr(
+		recorder, "get_sorted_rectangles", lambda elements_: (1, 2, [list(zip(rectangles, elements))]))
+	unique_array_2d = recorder.Recorder._Recorder__find_unique_element_array_2d(fake_recorder, rectangles[1], elements)
+	assert unique_array_2d == "#[0,1]"
+	# 4 sides by frame: the other element in red, here white, drawn as #FFFFFE, then the element in an array
+	assert brush_colors == [(255, 255, 254)] * 4 + [(1, 1, 1)] * 4
+
+
+class _FakeDisplay(list):
+	"""Replaces the array shared with the process of the tooltip: a list with a lock."""
+
+	def get_lock(self):
+		return threading.RLock()
+
+
+def test_info_tooltip_applies_the_display_of_the_settings(monkeypatch):
+	"""
+	Tests that the process of the tooltip applies the colors and the transparency changed in the Settings window, once
+	by change, and draws the tooltip again.
+	"""
+	from pywinauto_recorder import element_observer
+	transparencies = []
+	monkeypatch.setattr(element_observer, "_set_overlay_transparency", lambda overlay, value: transparencies.append(value))
+	monkeypatch.setattr(element_observer, "outline_colors", dict(element_observer.outline_colors))
+	monkeypatch.setattr(element_observer, "wrapper_old_info_tip", "the element under the mouse cursor")
+	display = _FakeDisplay([0] + element_observer._display_values(recorder_colors.DEFAULT_COLORS, 0))
+	tooltip = types.SimpleNamespace(display=display)
+	assert element_observer._apply_display(display, None, "overlay") == 0
+	assert (transparencies, element_observer.wrapper_old_info_tip) == ([0], None)
+	element_observer.ElementInfoTooltip.set_display(
+		tooltip, dict(recorder_colors.DEFAULT_COLORS, element_outline=(1, 2, 3), parent_outline=(4, 5, 6)), 30)
+	assert display == [1, 0x010203, 0x040506, 30]
+	assert element_observer._apply_display(display, 0, "overlay") == 1
+	assert element_observer.outline_colors == {"element_outline": (1, 2, 3), "parent_outline": (4, 5, 6)}
+	assert element_observer._apply_display(display, 1, "overlay") == 1  # no change
+	assert transparencies == [0, 30]
+	assert element_observer._apply_display(None, 7, "overlay") == 7  # no shared array: the default display
+
+
+def test_info_tooltip_draws_the_outlines_with_their_colors(monkeypatch):
+	"""Tests that the outlines of the element and of its common parent have the colors of the settings."""
+	from pywinauto_recorder import element_observer
+	window = types.SimpleNamespace(path="W||Window", rect=_Rectangle((0, 0, 400, 300)), parent=lambda: None)
+	button = types.SimpleNamespace(path="W||Window->A||Button", rect=_Rectangle((10, 10, 50, 30)), parent=lambda: window)
+	edit = types.SimpleNamespace(path="W||Window->B||Edit", rect=_Rectangle((10, 40, 50, 60)), parent=lambda: window)
+	for element in (window, button, edit):
+		element.rectangle = lambda element=element: element.rect
+		element.element_info = types.SimpleNamespace(process_id=7, handle=None)
+	monkeypatch.setattr(element_observer, "get_wrapper_path", lambda element: element.path)
+	monkeypatch.setattr(element_observer, "GetCursorPos", lambda: (1, 2))
+	monkeypatch.setattr(element_observer, "wrapper_old_info_tip", None)
+	monkeypatch.setattr(
+		element_observer, "outline_colors", {"element_outline": (1, 2, 3), "parent_outline": (255, 255, 255)})
+	outlines = []
+
+	def add(**kwargs):
+		if kwargs.get("geometry") is element_observer.oaam.Shape.rectangle and kwargs.get("brush") is None:
+			outlines.append((kwargs["x"], kwargs["y"], kwargs["thickness"], kwargs["color"]))
+
+	overlay = types.SimpleNamespace(clear_all=lambda: None, refresh=lambda: None, add=add)
+	for element in (button, edit):
+		desktop = types.SimpleNamespace(from_point=lambda x, y, element=element: element)
+		element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
+	# The button, then the edit box and its common parent with the button, the window: pure white is drawn as #FFFFFE
+	assert outlines == [(10, 10, 4, (1, 2, 3)), (0, 0, 1, (255, 255, 254)), (10, 40, 4, (1, 2, 3))]
+
+
 def test_icons_of_the_tray_menu_and_of_the_settings_window_are_in_the_icons_folder():
 	"""Tests that the icons of the tray menu and of the Settings window are in the folder of the icons: a missing icon
 	is not displayed."""
@@ -974,9 +1103,96 @@ def test_the_tabs_have_no_icon_and_the_sections_have_their_icon():
 	assert not hasattr(settings_window, "_TAB_ICONS")
 	assert dict(settings_window._SECTION_ICONS) == {
 		settings_window.IDC_CODE_ICON: "components.ico", settings_window.IDC_FOLDER_ICON: "folder.ico",
-		settings_window.IDC_SHORTCUTS_ICON: "keyboard-shortcut.ico"}
-	assert {"keyboard-shortcut.ico", "settings.ico", "check.ico", "error.ico", "help.ico"} <= set(
+		settings_window.IDC_SHORTCUTS_ICON: "keyboard-shortcut.ico", settings_window.IDC_COLORS_ICON: "monitor.ico"}
+	assert {"keyboard-shortcut.ico", "monitor.ico", "settings.ico", "check.ico", "error.ico", "help.ico"} <= set(
 		settings_window._ICON_NAMES)
+
+
+def test_colors_page_template():
+	"""
+	Tests the template of the page "Colors": a button by color in the order of colors.COLORS, the label of each button
+	and of each trackbar just before it (its name for the accessibility tools), and the previews on the right of the
+	controls of their group, in the page.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	header, *controls = sw.SettingsWindow._colors_template()
+	page_width, page_height = header[1][2:]
+	ids = [control[2] for control in controls]
+	rects = {control[2]: control[3] for control in controls}
+	buttons = [row.button_id for row in sw._COLOR_ROWS]
+	assert [control[1] for control in controls if control[2] in buttons] == [
+		recorder_colors.format_color(color.default) for color in recorder_colors.COLORS]
+	for row in sw._COLOR_ROWS:
+		assert ids.index(row.label_id) == ids.index(row.button_id) - 1
+		assert controls[ids.index(row.label_id)][1] == row.color.label
+	for row in sw._TRANSPARENCY_ROWS:
+		assert ids.index(row.label_id) == ids.index(row.trackbar_id) - 1
+		assert controls[ids.index(row.trackbar_id)][0] == "msctls_trackbar32"
+	for title_id, title, colors, transparency_row, preview_id in sw._COLOR_GROUPS:
+		left, top, width, height = rects[preview_id]
+		group_ids = [title_id, transparency_row.trackbar_id, transparency_row.value_id] + [
+			row.button_id for row in sw._COLOR_ROWS if row.color in colors]
+		assert all(rects[control_id][0] + rects[control_id][2] < left for control_id in group_ids)
+		assert top == rects[title_id][1] and top + height == sum(rects[transparency_row.trackbar_id][1::2])
+		style = controls[ids.index(preview_id)][4]
+		if isinstance(style, int):  # win32con is replaced on the other systems
+			assert style & 0x1F == sw._SS_OWNERDRAW
+	assert all(rect[0] + rect[2] <= page_width - 6 and rect[1] + rect[3] <= page_height - 6 for rect in rects.values())
+
+
+def _fill_colors(shapes):
+	return [shape[2] for shape in shapes if shape[0] == "fill"]
+
+
+@pytest.mark.parametrize("transparency", [0, 40, 100])
+def test_frames_preview(transparency):
+	"""
+	Tests the preview of the frames: sample elements of a window with their frames, in the colors seen through their
+	transparency, inside the preview.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	colors = dict(recorder_colors.DEFAULT_COLORS, unique_element=(1, 2, 3))
+	shapes = sw._frames_preview(182, 170, colors, transparency, scale=1.0)
+	assert shapes[:2] == [("fill", (0, 0, 182, 170), (160, 160, 160)), ("fill", (1, 1, 181, 169), (255, 255, 255))]
+	assert all(0 <= left <= right <= 182 and 0 <= top <= bottom <= 170 for _, (left, top, right, bottom), *_ in shapes)
+	frames = _fill_colors(shapes)[-20:]  # 5 frames of 4 sides: the button, the label, its value and 2 items
+	assert frames == [recorder_colors.mix(color, under, transparency) for color, under in (
+		((1, 2, 3), (225, 225, 225)), ((0, 0, 255), (240, 240, 240)), ((255, 200, 0), (255, 255, 255)),
+		((255, 0, 0), (255, 255, 255)), ((255, 0, 0), (255, 255, 255))) for side in range(4)]
+	assert [shape[3] for shape in shapes if shape[0] == "text"] == ["OK", "Name", "Value", "Item 1", "Item 2"]
+
+
+def test_preview_at_150_percent():
+	"""Tests that the elements of the previews are larger at 150 %, and stay in the previews."""
+	from pywinauto_recorder import settings_window as sw
+	colors = recorder_colors.DEFAULT_COLORS
+	for preview, width, height in ((sw._frames_preview, 273, 255), (sw._information_preview, 273, 165)):
+		shapes = preview(width, height, colors, 40, scale=1.5)
+		assert all(0 <= left <= right <= width and 0 <= top <= bottom <= height for _, (left, top, right, bottom), *_ in
+		           shapes)
+	button = sw._frames_preview(273, 255, colors, 40, scale=1.5)[2][1]
+	assert button == (12, 12, 108, 48)  # 8 + 64 and 8 + 24 pixels at 100 %
+
+
+def test_information_preview():
+	"""Tests the preview of the element information: an element and its group, with their outlines."""
+	from pywinauto_recorder import settings_window as sw
+	colors = dict(recorder_colors.DEFAULT_COLORS, element_outline=(1, 2, 3), parent_outline=(4, 5, 6))
+	shapes = sw._information_preview(182, 110, colors, 50, scale=1.0)
+	outlines = _fill_colors(shapes)[-8:]  # the group, then the element
+	assert outlines == [recorder_colors.mix((4, 5, 6), (243, 243, 243), 50)] * 4 + [
+		recorder_colors.mix((1, 2, 3), (255, 255, 255), 50)] * 4
+	assert [shape[3] for shape in shapes if shape[0] == "text"] == ["Group", "Text"]
+	bars = [shape[1] for shape in shapes if shape[0] == "fill"][-4:]
+	assert bars[0][3] - bars[0][1] == 4  # the outline of the element is 4 pixels thick, like on the screen
+
+
+def test_custom_colors_of_the_color_dialog():
+	"""Tests that the custom colors of the 'Color' dialog box are the default colors at first, without duplicates."""
+	from pywinauto_recorder import settings_window as sw
+	custom_colors = list(sw._default_custom_colors())
+	assert custom_colors[:5] == [0x00FF00, 0x00C8FF, 0xFF0000, 0x0000FF, 0xFF00FF]  # COLORREF: 0x00BBGGRR
+	assert custom_colors[5:] == [0xFFFFFF] * 11
 
 
 def test_message_filter_of_the_settings_window_ignores_the_other_windows(monkeypatch):
@@ -2434,6 +2650,7 @@ def _recorder_for_the_loop(wrapper, mode=recorder.RecorderMode.RECORD):
 	fake_recorder._mode = mode
 	fake_recorder._smart_mode = False
 	fake_recorder._copy_count = 0
+	fake_recorder._colors = dict(recorder_colors.DEFAULT_COLORS)
 	fake_recorder.main_overlay = _FakeOverlayForTheLoop()
 	fake_recorder.desktop = types.SimpleNamespace(from_point=lambda x, y: wrapper)
 	fake_recorder.event_list = [recorder.mouse.MoveEvent(0, 0, 0.0)]
@@ -2876,7 +3093,13 @@ def test_save_settings_keeps_the_other_lines(tmp_path):
 		"relative_coordinates = yes", "", "[my_section]", "my_option = 1", "",
 		"[output]", "# Folder of the recorded scripts (empty: the folder of this file)", "folder =", "",
 		"[keyboard_shortcuts]", "# Keyboard shortcuts, like CTRL+ALT+R (empty: no keyboard shortcut)",
-		"record = CTRL+ALT+R", "smart_mode = CTRL+ALT+S", "element_info = CTRL+SHIFT+D", "copy_code = CTRL+SHIFT+F", ""]
+		"record = CTRL+ALT+R", "smart_mode = CTRL+ALT+S", "element_info = CTRL+SHIFT+D", "copy_code = CTRL+SHIFT+F", "",
+		"[colors]",
+		"# Colors of the frames around the elements and of the outlines of the element information, like #00FF00 (red,",
+		"# green and blue), and transparencies in % (0: opaque, 100: invisible)",
+		"unique_element = #00FF00", "array_element = #FFC800", "reference_element = #0000FF",
+		"same_path_elements = #FF0000", "frames_transparency = 40", "element_outline = #0000FF",
+		"parent_outline = #FF00FF", "information_transparency = 0", ""]
 
 
 def test_save_settings_replaces_the_values(tmp_path):
@@ -2948,6 +3171,120 @@ def test_load_settings_with_wrong_values(tmp_path, capsys):
 	config_file.write_text("folder = without section\n", encoding="utf-8")
 	assert load_settings(config_file) == Settings()
 	assert "the default settings are used" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text, color", [
+	("#00FF00", (0, 255, 0)), ("00ff00", (0, 255, 0)), (" #FfC800 ", (255, 200, 0)), ("#000000", (0, 0, 0)),
+	("#FFFFFF", (255, 255, 255)),
+])
+def test_parse_and_format_a_color(text, color):
+	"""Tests that a color is written like #00FF00 in config.ini: red, green and blue, from 00 to FF."""
+	assert recorder_colors.parse_color(text) == color
+	assert recorder_colors.format_color(color) == "#" + text.strip().lstrip("#").upper()
+
+
+@pytest.mark.parametrize("text", ["#00FF0", "green", "#00FF00FF", "", "#GG0000", "0, 255, 0"])
+def test_parse_a_wrong_color(text):
+	"""Tests that a text that is not a color is refused, with the way to write a color."""
+	with pytest.raises(ValueError, match="is not a color: write it like #00FF00"):
+		recorder_colors.parse_color(text)
+
+
+@pytest.mark.parametrize("text, transparency", [("40", 40), ("40 %", 40), ("40%", 40), ("0", 0), (" 100 ", 100)])
+def test_parse_a_transparency(text, transparency):
+	"""Tests that a transparency is a percentage, from 0 (opaque) to 100 (invisible)."""
+	assert recorder_colors.parse_transparency(text) == transparency
+	assert recorder_colors.check_transparency(transparency) == transparency
+
+
+@pytest.mark.parametrize("value", ["101", "-1", "4.5", "x", "", "40 %%"])
+def test_parse_a_wrong_transparency(value):
+	with pytest.raises(ValueError, match="is not a transparency: write a percentage from 0"):
+		recorder_colors.parse_transparency(value)
+
+
+@pytest.mark.parametrize("value", [101, -1, 40.5, "40", None, (40,)])
+def test_check_a_wrong_transparency(value):
+	with pytest.raises(ValueError, match="is not a transparency"):
+		recorder_colors.check_transparency(value)
+
+
+@pytest.mark.parametrize("value", [(0, 255), (0, 255, 256), (-1, 0, 0), "#00FF00", None, (0.5, 1, 2)])
+def test_check_a_wrong_color(value):
+	with pytest.raises(ValueError, match="is not a color"):
+		recorder_colors.check_color(value)
+
+
+def test_default_colors_and_transparencies():
+	"""Tests the default colors and transparencies: the colors that Pywinauto Recorder has always used."""
+	assert recorder_colors.DEFAULT_COLORS == dict(
+		unique_element=(0, 255, 0), array_element=(255, 200, 0), reference_element=(0, 0, 255),
+		same_path_elements=(255, 0, 0), element_outline=(0, 0, 255), parent_outline=(255, 0, 255))
+	assert recorder_colors.DEFAULT_TRANSPARENCIES == dict(frames=40, information=0)
+	assert [color.name for color in recorder_colors.COLORS] == list(recorder_colors.DEFAULT_COLORS)
+	assert recorder_colors.check_color([0, 255.0, 0]) == (0, 255, 0)
+
+
+def test_white_is_drawn_almost_white():
+	"""Tests that pure white, the transparent color of the overlays, is drawn as #FFFFFE: it stays visible."""
+	assert recorder_colors.overlay_color((255, 255, 255)) == (255, 255, 254)
+	assert recorder_colors.overlay_color([0, 255, 0]) == (0, 255, 0)
+
+
+def test_mix_of_a_color_with_its_transparency():
+	"""Tests the color seen on the screen when a color is drawn with a transparency on another color."""
+	assert recorder_colors.mix((0, 255, 0), (255, 255, 255), 40) == (102, 255, 102)
+	assert recorder_colors.mix((0, 255, 0), (255, 255, 255), 0) == (0, 255, 0)
+	assert recorder_colors.mix((0, 255, 0), (10, 20, 30), 100) == (10, 20, 30)
+	assert recorder_colors.from_int(recorder_colors.to_int((255, 200, 1))) == (255, 200, 1)
+	assert recorder_colors.to_int((255, 200, 1)) == 0xFFC801
+
+
+def test_colors_are_saved_and_loaded(tmp_path):
+	"""Tests that the colors and the transparencies are saved in the section [colors] of config.ini, and loaded again."""
+	config_file = tmp_path / "config.ini"
+	settings = Settings()
+	assert settings.colors == recorder_colors.DEFAULT_COLORS and settings.colors is not recorder_colors.DEFAULT_COLORS
+	settings.colors.update(unique_element=(1, 2, 3), parent_outline=(255, 255, 255))
+	settings.transparencies.update(frames=25)
+	save_settings(settings, config_file)
+	assert (
+		"[colors]\n"
+		"# Colors of the frames around the elements and of the outlines of the element information, like #00FF00 (red,\n"
+		"# green and blue), and transparencies in % (0: opaque, 100: invisible)\n"
+		"unique_element = #010203\narray_element = #FFC800\nreference_element = #0000FF\nsame_path_elements = #FF0000\n"
+		"frames_transparency = 25\nelement_outline = #0000FF\nparent_outline = #FFFFFF\ninformation_transparency = 0\n"
+	) in config_file.read_text(encoding="utf-8")
+	loaded = load_settings(config_file)
+	assert (loaded.colors, loaded.transparencies) == (settings.colors, settings.transparencies)
+	assert Settings().colors == recorder_colors.DEFAULT_COLORS  # the default colors are not changed
+
+
+def test_load_colors_with_wrong_values(tmp_path, capsys):
+	"""Tests that a color or a transparency that cannot be read in config.ini has its default value."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text(
+		"[colors]\nunique_element = green\narray_element = #123456\nframes_transparency = 150\n"
+		"information_transparency = 10 %\n", encoding="utf-8")
+	settings = load_settings(config_file)
+	assert settings.colors == dict(recorder_colors.DEFAULT_COLORS, array_element=(0x12, 0x34, 0x56))
+	assert settings.transparencies == dict(frames=40, information=10)
+	out = capsys.readouterr().out
+	assert "color 'unique_element': 'green' is not a color" in out and "The default color #00FF00 is used." in out
+	assert "'frames_transparency': '150' is not a transparency" in out and "The default transparency 40 % is used." in out
+
+
+def test_save_settings_with_a_wrong_color(tmp_path):
+	"""Tests that a color or a transparency that is not valid is not saved."""
+	settings = Settings()
+	settings.colors["unique_element"] = (0, 256, 0)
+	with pytest.raises(ValueError, match="is not a color"):
+		save_settings(settings, tmp_path / "config.ini")
+	settings = Settings()
+	settings.transparencies["frames"] = 101
+	with pytest.raises(ValueError, match="is not a transparency"):
+		save_settings(settings, tmp_path / "config.ini")
+	assert not (tmp_path / "config.ini").exists()
 
 
 def test_configuration_file_in_the_encoding_of_windows(tmp_path, monkeypatch):
@@ -3131,10 +3468,14 @@ def test_apply_settings(tmp_path):
 	fake_recorder = types.SimpleNamespace(output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False)
 	settings = Settings(str(tmp_path), relative_coordinates=True, menu_click=True)
 	settings.keyboard_shortcuts["record"] = "F9"
+	settings.colors["unique_element"] = (1, 2, 3)
+	settings.transparencies["frames"] = 25
 	app.apply_settings(fake_recorder, settings)
 	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode, fake_recorder.process_menu_click_mode) == (
 		tmp_path, True, True)
 	assert fake_recorder.keyboard_shortcuts == dict(DEFAULT_SHORTCUTS, record="F9")
+	assert fake_recorder.colors == dict(recorder_colors.DEFAULT_COLORS, unique_element=(1, 2, 3))
+	assert fake_recorder.transparencies == dict(frames=25, information=0)
 	app.apply_settings(fake_recorder, Settings())
 	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode, fake_recorder.process_menu_click_mode) == (
 		DEFAULT_OUTPUT_FOLDER, False, False)
@@ -3240,6 +3581,30 @@ class _DisplayedSettingsWindow:
 		recorder.win32gui.SendMessage(
 			self.hotkey(name), self.module._HKM_SETHOTKEY, keyboard_shortcuts.to_hotkey(shortcut), 0)
 
+
+	def color_row(self, name):
+		row, = [row for row in self.module._COLOR_ROWS if row.color.name == name]
+		return row
+
+	def color(self, name):
+		"""Returns the code of a color displayed on its button, like '#00FF00'."""
+		return recorder.win32gui.GetWindowText(self.item(self.color_row(name).button_id))
+
+	def transparency_row(self, name):
+		row, = [row for row in self.module._TRANSPARENCY_ROWS if row.transparency.name == name]
+		return row
+
+	def transparency(self, name):
+		"""Returns the position of the trackbar of a transparency, and the text of its value, like (40, '40 %')."""
+		row = self.transparency_row(name)
+		position = recorder.win32gui.SendMessage(self.item(row.trackbar_id), self.module._TBM_GETPOS, 0, 0)
+		return position, recorder.win32gui.GetWindowText(self.item(row.value_id))
+
+	def move_trackbar(self, name, position):
+		"""Moves the trackbar of a transparency: its page receives the notification of the move (WM_HSCROLL)."""
+		trackbar = self.item(self.transparency_row(name).trackbar_id)
+		recorder.win32gui.SendMessage(trackbar, self.module._TBM_SETPOS, 1, position)
+		recorder.win32gui.SendMessage(recorder.win32gui.GetParent(trackbar), 0x0114, 4, trackbar)  # TB_THUMBPOSITION
 
 	@property
 	def folder(self):
@@ -3369,27 +3734,32 @@ def test_settings_window_has_the_tabs_general_and_keyboard_shortcuts(tmp_path):
 	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
 	try:
 		module = window.module
-		assert recorder.win32gui.SendMessage(window.tabs, module._TCM_GETITEMCOUNT, 0, 0) == 2
+		assert recorder.win32gui.SendMessage(window.tabs, module._TCM_GETITEMCOUNT, 0, 0) == 3
 		titles = []
-		for index in range(2):
+		for index in range(3):
 			buffer = ctypes.create_unicode_buffer(64)
 			item = module._TCITEMW(mask=module._TCIF_TEXT, pszText=ctypes.cast(buffer, ctypes.c_wchar_p), cchTextMax=64)
 			recorder.win32gui.SendMessage(window.tabs, 0x133C, index, ctypes.addressof(item))  # TCM_GETITEMW
 			titles.append(buffer.value)
-		assert titles == ["General", "Keyboard shortcuts"]
+		assert titles == ["General", "Keyboard shortcuts", "Colors"]
 		assert recorder.win32gui.SendMessage(window.tabs, 0x1302, 0, 0) == 0  # TCM_GETIMAGELIST: no icon in the tabs
-		for icon_id in (module.IDC_CODE_ICON, module.IDC_FOLDER_ICON, module.IDC_SHORTCUTS_ICON):
+		for icon_id in (module.IDC_CODE_ICON, module.IDC_FOLDER_ICON, module.IDC_SHORTCUTS_ICON, module.IDC_COLORS_ICON):
 			assert recorder.win32gui.SendMessage(window.item(icon_id), 0x0171, 0, 0), icon_id  # STM_GETICON
 		item_rect = module._RECT()
 		recorder.win32gui.SendMessage(window.tabs, 0x130A, 0, ctypes.addressof(item_rect))  # TCM_GETITEMRECT
 		tabs_left, tabs_top = recorder.win32gui.ClientToScreen(window.tabs, (0, 0))
 		for page in window.window.pages:  # the pages are below the tabs: a click on a tab selects it
 			assert recorder.win32gui.GetWindowRect(page)[1] >= tabs_top + item_rect.bottom
-		assert (window.selected_tab, window.page_is_visible(0), window.page_is_visible(1)) == (0, True, False)
+		def visible_pages():
+			return [index for index in range(3) if window.page_is_visible(index)]
+
+		assert (window.selected_tab, visible_pages()) == (0, [0])
 		window.select_tab(1)
-		assert (window.selected_tab, window.page_is_visible(0), window.page_is_visible(1)) == (1, False, True)
+		assert (window.selected_tab, visible_pages()) == (1, [1])
+		window.select_tab(2)
+		assert (window.selected_tab, visible_pages()) == (2, [2])
 		window.select_tab(0)
-		assert (window.page_is_visible(0), window.page_is_visible(1)) == (True, False)
+		assert visible_pages() == [0]
 	finally:
 		assert window.close(2) is None
 
@@ -3453,6 +3823,118 @@ def test_settings_window_refuses_the_wrong_keyboard_shortcuts(monkeypatch, tmp_p
 
 
 @_windows_only
+def test_settings_window_displays_the_colors(tmp_path):
+	"""
+	Tests that the tab "Colors" displays the colors and the transparencies of the settings, and that its Default button
+	gives back the default ones.
+	"""
+	settings = Settings(str(tmp_path))
+	settings.colors.update(unique_element=(1, 2, 3), parent_outline=(255, 255, 255))
+	settings.transparencies.update(frames=25)
+	window = _DisplayedSettingsWindow(settings)
+	window.select_tab(2)
+	assert [window.color(color.name) for color in recorder_colors.COLORS] == [
+		"#010203", "#FFC800", "#0000FF", "#FF0000", "#0000FF", "#FFFFFF"]
+	assert (window.transparency("frames"), window.transparency("information")) == ((25, "25 %"), (0, "0 %"))
+	module = window.module
+	for row in module._COLOR_ROWS:  # a rectangle of the color on each button
+		assert recorder.win32gui.SendMessage(window.item(row.button_id), 0x00F6, module._IMAGE_BITMAP, 0)  # BM_GETIMAGE
+	window.click(module.IDC_COLORS_DEFAULT)
+	assert [window.color(color.name) for color in recorder_colors.COLORS] == [
+		recorder_colors.format_color(color.default) for color in recorder_colors.COLORS]
+	assert (window.transparency("frames"), window.transparency("information")) == ((40, "40 %"), (0, "0 %"))
+	new_settings = window.close(1)  # IDOK
+	assert (new_settings.colors, new_settings.transparencies) == (
+		recorder_colors.DEFAULT_COLORS, recorder_colors.DEFAULT_TRANSPARENCIES)
+
+
+@_windows_only
+def test_settings_window_ok_gives_the_new_colors(monkeypatch, tmp_path):
+	"""
+	Tests that a color chosen in the 'Color' dialog box of Windows, and a transparency changed with its trackbar, are
+	given by the OK button. A cancelled 'Color' dialog box does not change the color.
+	"""
+	from pywinauto_recorder import settings_window
+	chosen = []
+
+	def choose_color(owner, color):
+		chosen.append((owner, color))
+		return (10, 20, 30) if len(chosen) == 1 else None  # the second 'Color' dialog box is cancelled
+
+	monkeypatch.setattr(settings_window, "choose_color", choose_color)
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=given_settings.append)
+	window.select_tab(2)
+	for name in ("same_path_elements", "same_path_elements"):
+		window.click(window.color_row(name).button_id)
+	assert chosen == [(window.window.hwnd, (255, 0, 0)), (window.window.hwnd, (10, 20, 30))]
+	assert window.color("same_path_elements") == "#0A141E"
+	window.move_trackbar("information", 70)
+	assert window.transparency("information") == (70, "70 %")
+	new_settings = window.close(1)  # IDOK
+	assert new_settings.colors == dict(recorder_colors.DEFAULT_COLORS, same_path_elements=(10, 20, 30))
+	assert new_settings.transparencies == dict(frames=40, information=70)
+	assert given_settings == [new_settings]
+
+
+@_windows_only
+def test_settings_window_help_of_the_colors(monkeypatch, tmp_path):
+	"""Tests that the Help button opens the section "Colors" of the documentation when the tab "Colors" is selected."""
+	from pywinauto_recorder import settings_window
+	opened_urls = []
+	monkeypatch.setattr(settings_window.webbrowser, "open", opened_urls.append)
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+	try:
+		for tab in (0, 1, 2):
+			window.select_tab(tab)
+			window.click(settings_window.IDC_HELP)
+	finally:
+		assert window.close(2) is None
+	assert opened_urls == [
+		settings_window.HELP_URL, settings_window.HELP_URL_KEYBOARD_SHORTCUTS, settings_window.HELP_URL_COLORS]
+	assert settings_window.HELP_URL_COLORS.endswith("pywinauto_recorder_exe.html#colors")
+
+
+@_windows_only
+def test_choose_color_returns_the_color_of_the_color_dialog_box():
+	"""
+	Tests the 'Color' dialog box of Windows: it is displayed with the color given, its OK button gives the color typed in
+	its fields of red, green and blue, and its Cancel button gives None.
+	"""
+	from pywinauto_recorder import settings_window
+	win32gui = recorder.win32gui
+	results = []
+
+	def color_dialog(thread_id):
+		deadline = time.time() + 20
+		while time.time() < deadline:
+			found = []
+			win32gui.EnumThreadWindows(
+				thread_id, lambda hwnd, extra: found.append(hwnd) if win32gui.GetClassName(hwnd) == "#32770" else None,
+				None)
+			if found and win32gui.IsWindowVisible(found[0]):
+				return found[0]
+			time.sleep(0.1)
+		raise AssertionError("The 'Color' dialog box is not displayed.")
+
+	for color, typed in (((255, 200, 0), (12, 34, 56)), ((1, 2, 3), None)):
+		thread = threading.Thread(target=lambda color=color: results.append(settings_window.choose_color(None, color)))
+		thread.start()
+		dialog = color_dialog(thread.native_id)
+		fields = [win32gui.GetDlgItem(dialog, control_id) for control_id in (706, 707, 708)]  # COLOR_RED, GREEN, BLUE
+		assert [int(win32gui.GetWindowText(field)) for field in fields] == list(color)
+		if typed:
+			for field, value in zip(fields, typed):
+				win32gui.SendMessage(field, 0x000C, 0, str(value))  # WM_SETTEXT
+			win32gui.PostMessage(dialog, 0x0111, 1, 0)  # IDOK
+		else:
+			win32gui.PostMessage(dialog, 0x0111, 2, 0)  # IDCANCEL
+		thread.join(20)
+		assert not thread.is_alive(), "The 'Color' dialog box is not closed."
+	assert results == [(12, 34, 56), None]
+
+
+@_windows_only
 def test_ctrl_tab_selects_the_next_tab(monkeypatch, tmp_path):
 	"""Tests that CTRL+TAB and CTRL+PAGE DOWN select the next tab, and CTRL+SHIFT+TAB the previous one."""
 	from pywinauto_recorder import settings_window
@@ -3466,12 +3948,12 @@ def test_ctrl_tab_selects_the_next_tab(monkeypatch, tmp_path):
 
 		ok_button = window.item(1)
 		assert key_down(ok_button, 0x09) and window.selected_tab == 1  # CTRL+TAB
-		assert key_down(window.hotkey("record"), 0x09) and window.selected_tab == 0  # also in a hotkey control
-		assert key_down(ok_button, 0x22) and window.selected_tab == 1  # CTRL+PAGE DOWN
+		assert key_down(window.hotkey("record"), 0x09) and window.selected_tab == 2  # also in a hotkey control
+		assert key_down(ok_button, 0x22) and window.selected_tab == 0  # CTRL+PAGE DOWN, after the last tab
 		assert not key_down(window.hotkey("record"), 0x22)  # CTRL+PAGE DOWN can be typed in a hotkey control
 		pressed.add(0x10)  # VK_SHIFT
-		assert key_down(ok_button, 0x09) and window.selected_tab == 0  # CTRL+SHIFT+TAB
-		assert window.page_is_visible(0) and not window.page_is_visible(1)
+		assert key_down(ok_button, 0x09) and window.selected_tab == 2  # CTRL+SHIFT+TAB, before the first tab
+		assert [window.page_is_visible(index) for index in range(3)] == [False, False, True]
 		pressed.clear()
 		assert not key_down(ok_button, 0x09)  # TAB alone moves the focus
 		alt_r = settings_window._MSG(hwnd=window.hotkey("record"), message=0x0106, wParam=ord("r"))  # WM_SYSCHAR

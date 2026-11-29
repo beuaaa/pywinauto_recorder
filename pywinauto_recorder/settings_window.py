@@ -1,13 +1,15 @@
 """
 This module contains the Settings window of Pywinauto Recorder, opened with "Settings..." in the menu of its tray icon.
 
-It is a native dialog box of Windows with 2 tabs: "General", with the options of the generated code and the output
-folder, and "Keyboard shortcuts". CTRL+TAB selects the next tab. Each tab displays its page: a child dialog box, like in
-the property sheets of Windows.
+It is a native dialog box of Windows with 3 tabs: "General", with the options of the generated code and the output
+folder, "Keyboard shortcuts", and "Colors", with the colors and the transparencies of the drawings of Pywinauto
+Recorder. CTRL+TAB selects the next tab. Each tab displays its page: a child dialog box, like in the property sheets of
+Windows.
 
 Its check boxes are drawn with the icon check.ico, in a box larger than the box of the standard check boxes, but they
 are standard check boxes for the keyboard, the accessibility tools and Pywinauto. Its keyboard shortcuts are typed in
-the hotkey controls of Windows. Its errors are displayed with the icon error.ico, in a task dialog of Windows.
+the hotkey controls of Windows, and its colors are chosen in the 'Color' dialog box of Windows. Its errors are displayed
+with the icon error.ico, in a task dialog of Windows.
 """
 
 import ctypes
@@ -23,12 +25,15 @@ from pathlib import Path
 import win32con
 import win32gui
 
+from .colors import (
+	COLORS, DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, FRAME_COLORS, INFORMATION_COLORS, TRANSPARENCIES, check_color,
+	check_transparency, format_color, mix)
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, find_problem, from_hotkey, parse_shortcut, to_hotkey
 from .settings import DEFAULT_OUTPUT_FOLDER, Settings, expand_folder
 
 __all__ = [
 	'TITLE', 'SettingsWindow', 'open_settings_window', 'close_settings_window', 'open_folder', 'choose_folder',
-	'choose_file', 'initialize_com', 'uninitialize_com', 'show_error']
+	'choose_file', 'choose_color', 'initialize_com', 'uninitialize_com', 'show_error']
 
 TITLE = 'Pywinauto Recorder settings'
 """The title of the Settings window."""
@@ -41,6 +46,9 @@ HELP_URL = 'https://pywinauto-recorder.readthedocs.io/en/latest/pywinauto_record
 
 HELP_URL_KEYBOARD_SHORTCUTS = HELP_URL.replace('#settings', '#keyboard-shortcuts')
 """The section of the documentation opened by the Help button when the tab "Keyboard shortcuts" is selected."""
+
+HELP_URL_COLORS = HELP_URL.replace('#settings', '#colors')
+"""The section of the documentation opened by the Help button when the tab "Colors" is selected."""
 
 IDC_FOLDER_ICON = 1001
 IDC_FOLDER_TITLE = 1002
@@ -60,11 +68,21 @@ IDC_SHORTCUTS_TITLE = 1042
 IDC_SHORTCUTS_TEXT = 1043
 IDC_SHORTCUTS_HINT = 1044
 IDC_SHORTCUTS_DEFAULT = 1045
+IDC_COLORS_ICON = 1071
+IDC_COLORS_TITLE = 1072
+IDC_COLORS_TEXT = 1073
+IDC_FRAMES_TITLE = 1074
+IDC_INFORMATION_TITLE = 1075
+IDC_FRAMES_PREVIEW = 1076
+IDC_INFORMATION_PREVIEW = 1077
+IDC_COLORS_DEFAULT = 1078
 
 GENERAL_PAGE = 0
 """The index of the tab "General": the options of the generated code and the output folder."""
 SHORTCUTS_PAGE = 1
 """The index of the tab "Keyboard shortcuts"."""
+COLORS_PAGE = 2
+"""The index of the tab "Colors": the colors and the transparencies of the drawings of Pywinauto Recorder."""
 
 _CodeOption = namedtuple('_CodeOption', ['name', 'label', 'code', 'implemented', 'check_box_id', 'code_id'])
 _CODE_OPTIONS = (
@@ -90,14 +108,31 @@ _ShortcutRow = namedtuple('_ShortcutRow', ['action', 'label_id', 'hotkey_id'])
 _SHORTCUT_ROWS = tuple(_ShortcutRow(action, 1050 + i, 1060 + i) for i, action in enumerate(ACTIONS))
 """The rows of the tab "Keyboard shortcuts": an action, its label, and the hotkey control of its keyboard shortcut."""
 
-_TITLE_IDS = (IDC_FOLDER_TITLE, IDC_CODE_TITLE, IDC_SHORTCUTS_TITLE)
-_TEXT_IDS = (IDC_FOLDER_TEXT, IDC_CODE_TEXT, IDC_SHORTCUTS_TEXT, IDC_SHORTCUTS_HINT)
+_ColorRow = namedtuple('_ColorRow', ['color', 'label_id', 'button_id'])
+_COLOR_ROWS = tuple(_ColorRow(color, 1080 + i, 1090 + i) for i, color in enumerate(COLORS))
+"""The rows of the colors in the tab "Colors": a color, its label, and its button, which displays the color."""
+_COLOR_BUTTON_IDS = {row.button_id: row for row in _COLOR_ROWS}
+
+_TransparencyRow = namedtuple('_TransparencyRow', ['transparency', 'label_id', 'trackbar_id', 'value_id'])
+_TRANSPARENCY_ROWS = tuple(
+	_TransparencyRow(transparency, 1100 + i, 1110 + i, 1120 + i) for i, transparency in enumerate(TRANSPARENCIES))
+"""The rows of the transparencies in the tab "Colors": a transparency, its label, its trackbar and its value in %."""
+_TRACKBAR_IDS = {row.trackbar_id: row for row in _TRANSPARENCY_ROWS}
+
+_COLOR_GROUPS = (
+	(IDC_FRAMES_TITLE, 'Frames of the elements', FRAME_COLORS, _TRANSPARENCY_ROWS[0], IDC_FRAMES_PREVIEW),
+	(IDC_INFORMATION_TITLE, 'Element information', INFORMATION_COLORS, _TRANSPARENCY_ROWS[1], IDC_INFORMATION_PREVIEW))
+"""The groups of the tab "Colors": their title, their colors, their transparency and their preview."""
+
+_TITLE_IDS = (IDC_FOLDER_TITLE, IDC_CODE_TITLE, IDC_SHORTCUTS_TITLE, IDC_COLORS_TITLE)
+_TEXT_IDS = (IDC_FOLDER_TEXT, IDC_CODE_TEXT, IDC_SHORTCUTS_TEXT, IDC_SHORTCUTS_HINT, IDC_COLORS_TEXT)
 
 _WINDOW_ICON = 'settings.ico'
 """The icon of the window, in its title bar and in the taskbar. The tabs have no icon."""
 _SECTION_ICONS = (
-	(IDC_CODE_ICON, 'components.ico'), (IDC_FOLDER_ICON, 'folder.ico'), (IDC_SHORTCUTS_ICON, 'keyboard-shortcut.ico'))
-"""The large icons of the sections: the generated code, the output folder and the keyboard shortcuts."""
+	(IDC_CODE_ICON, 'components.ico'), (IDC_FOLDER_ICON, 'folder.ico'), (IDC_SHORTCUTS_ICON, 'keyboard-shortcut.ico'),
+	(IDC_COLORS_ICON, 'monitor.ico'))
+"""The large icons of the sections: the generated code, the output folder, the keyboard shortcuts and the colors."""
 _BUTTON_ICONS = (
 	(IDC_BROWSE, 'folder.ico'), (IDC_OPEN, 'folder-with-contents.ico'), (IDC_DEFAULT, 'home.ico'),
 	(IDC_HELP, 'help.ico'))
@@ -120,19 +155,31 @@ _EDIT = 0x0081
 _STATIC = 0x0082
 _TAB_CONTROL = 'SysTabControl32'
 _HOTKEY_CONTROL = 'msctls_hotkey32'
+_TRACKBAR_CONTROL = 'msctls_trackbar32'
 
+_WM_DRAWITEM = 0x002B
 _WM_NOTIFY = 0x004E
 _WM_SETICON = 0x0080
 _WM_KEYDOWN = 0x0100
 _WM_SYSCHAR = 0x0106
+_WM_HSCROLL = 0x0114
 _WM_FOREGROUND = 0x8000 + 1  # WM_APP + 1: brings the window to the foreground once it is displayed
 _STM_SETICON = 0x0170
+_SS_OWNERDRAW = 0x000D
+_IMAGE_BITMAP = 0
 _BM_GETCHECK = 0x00F0
 _BM_SETCHECK = 0x00F1
 _BM_SETIMAGE = 0x00F7
 _BST_CHECKED = 1
 _HKM_SETHOTKEY = 0x0401
 _HKM_GETHOTKEY = 0x0402
+_TBM_GETPOS = 0x0400
+_TBM_SETPOS = 0x0405
+_TBM_SETRANGE = 0x0406
+_TBM_SETTICFREQ = 0x0414
+_TBM_SETPAGESIZE = 0x0415
+_TBM_SETLINESIZE = 0x0417
+_TBS_AUTOTICKS = 0x0001
 _TCM_GETITEMCOUNT = 0x1304
 _TCM_GETCURSEL = 0x130B
 _TCM_SETCURSEL = 0x130C
@@ -156,12 +203,14 @@ _COLOR_GRAYTEXT = 17
 _COLOR_BTNTEXT = 18
 _COLOR_HOTLIGHT = 26
 _DT_LEFT = 0x0000
+_DT_CENTER = 0x0001
 _DT_VCENTER = 0x0004
 _DT_SINGLELINE = 0x0020
 _DT_CALCRECT = 0x0400
 _DT_NOPREFIX = 0x0800
 _DT_END_ELLIPSIS = 0x8000
 _DI_NORMAL = 0x0003
+_SRCCOPY = 0x00CC0020
 _TRANSPARENT = 1
 _NULL_BRUSH = 5
 _LOGPIXELSY = 90
@@ -174,6 +223,7 @@ _FW_SEMIBOLD = 600
 _DS_CONTROL = 0x0400
 _WS_EX_CONTROLPARENT = 0x00010000
 _ETDT_ENABLETAB = 0x0006
+_ICC_BAR_CLASSES = 0x0004
 _ICC_TAB_CLASSES = 0x0008
 _ICC_HOTKEY_CLASS = 0x0040
 _WH_MSGFILTER = -1
@@ -189,6 +239,8 @@ _TDF_POSITION_RELATIVE_TO_WINDOW = 0x1000
 _TDCBF_OK_BUTTON = 0x0001
 _TD_ERROR_ICON = 0xFFFE  # MAKEINTRESOURCE(-2): the error icon of Windows
 _S_OK = 0
+_CC_RGBINIT = 0x0001
+_CC_FULLOPEN = 0x0002
 
 
 class _RECT(ctypes.Structure):
@@ -227,6 +279,20 @@ class _TCITEMW(ctypes.Structure):
 		('mask', wintypes.UINT), ('dwState', wintypes.DWORD), ('dwStateMask', wintypes.DWORD),
 		('pszText', wintypes.LPWSTR), ('cchTextMax', ctypes.c_int), ('iImage', ctypes.c_int),
 		('lParam', wintypes.LPARAM)]
+
+
+class _DRAWITEMSTRUCT(ctypes.Structure):
+	_fields_ = [
+		('CtlType', wintypes.UINT), ('CtlID', wintypes.UINT), ('itemID', wintypes.UINT), ('itemAction', wintypes.UINT),
+		('itemState', wintypes.UINT), ('hwndItem', wintypes.HWND), ('hDC', wintypes.HDC), ('rcItem', _RECT),
+		('itemData', ctypes.c_size_t)]
+
+
+class _CHOOSECOLORW(ctypes.Structure):
+	_fields_ = [
+		('lStructSize', wintypes.DWORD), ('hwndOwner', wintypes.HWND), ('hInstance', wintypes.HWND),
+		('rgbResult', wintypes.DWORD), ('lpCustColors', ctypes.c_void_p), ('Flags', wintypes.DWORD),
+		('lCustData', wintypes.LPARAM), ('lpfnHook', ctypes.c_void_p), ('lpTemplateName', wintypes.LPCWSTR)]
 
 
 class _INITCOMMONCONTROLSEX(ctypes.Structure):
@@ -305,6 +371,7 @@ def _functions():
 		                     ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT),
 		GetDC=declare(user32, 'GetDC', wintypes.HDC, wintypes.HWND),
 		ReleaseDC=declare(user32, 'ReleaseDC', ctypes.c_int, wintypes.HWND, wintypes.HDC),
+		InvalidateRect=declare(user32, 'InvalidateRect', wintypes.BOOL, wintypes.HWND, ctypes.c_void_p, wintypes.BOOL),
 		FillRect=declare(user32, 'FillRect', ctypes.c_int, wintypes.HDC, ctypes.POINTER(_RECT), wintypes.HBRUSH),
 		FrameRect=declare(user32, 'FrameRect', ctypes.c_int, wintypes.HDC, ctypes.POINTER(_RECT), wintypes.HBRUSH),
 		DrawFocusRect=declare(user32, 'DrawFocusRect', wintypes.BOOL, wintypes.HDC, ctypes.POINTER(_RECT)),
@@ -331,6 +398,12 @@ def _functions():
 		DeleteObject=declare(gdi32, 'DeleteObject', wintypes.BOOL, wintypes.HGDIOBJ),
 		GetStockObject=declare(gdi32, 'GetStockObject', wintypes.HGDIOBJ, ctypes.c_int),
 		CreateSolidBrush=declare(gdi32, 'CreateSolidBrush', wintypes.HBRUSH, wintypes.COLORREF),
+		CreateCompatibleDC=declare(gdi32, 'CreateCompatibleDC', wintypes.HDC, wintypes.HDC),
+		CreateCompatibleBitmap=declare(
+			gdi32, 'CreateCompatibleBitmap', wintypes.HBITMAP, wintypes.HDC, ctypes.c_int, ctypes.c_int),
+		DeleteDC=declare(gdi32, 'DeleteDC', wintypes.BOOL, wintypes.HDC),
+		BitBlt=declare(gdi32, 'BitBlt', wintypes.BOOL, wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+		               ctypes.c_int, wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD),
 		CreateFontIndirectW=declare(gdi32, 'CreateFontIndirectW', wintypes.HFONT, ctypes.POINTER(_LOGFONTW)),
 		GetObjectW=declare(gdi32, 'GetObjectW', ctypes.c_int, wintypes.HGDIOBJ, ctypes.c_int, ctypes.c_void_p),
 		GetTextExtentPoint32W=declare(gdi32, 'GetTextExtentPoint32W', wintypes.BOOL, wintypes.HDC, wintypes.LPCWSTR,
@@ -345,6 +418,8 @@ def _functions():
 	comctl32 = ctypes.WinDLL('comctl32', use_last_error=True)
 	functions['InitCommonControlsEx'] = declare(
 		comctl32, 'InitCommonControlsEx', wintypes.BOOL, ctypes.POINTER(_INITCOMMONCONTROLSEX))
+	comdlg32 = ctypes.WinDLL('comdlg32', use_last_error=True)
+	functions['ChooseColorW'] = declare(comdlg32, 'ChooseColorW', wintypes.BOOL, ctypes.POINTER(_CHOOSECOLORW))
 	if hasattr(comctl32, 'TaskDialogIndirect'):  # version 6 of the common controls, asked by the manifest of Python
 		functions['TaskDialogIndirect'] = declare(
 			comctl32, 'TaskDialogIndirect', ctypes.c_long, ctypes.POINTER(_TASKDIALOGCONFIG),
@@ -713,6 +788,139 @@ def _show_task_dialog(win, owner, instruction, details, icon_path, title):
 			win32gui.DestroyIcon(icon)
 
 
+def _default_custom_colors():
+	"""Returns the custom colors of the 'Color' dialog box at first: the default colors, then white."""
+	colors = []
+	for color in COLORS:
+		if _rgb(*color.default) not in colors:
+			colors.append(_rgb(*color.default))
+	return (wintypes.DWORD * 16)(*(colors + [_rgb(255, 255, 255)] * (16 - len(colors))))
+
+
+_custom_colors = _default_custom_colors()
+"""The custom colors of the 'Color' dialog box: they are kept until Pywinauto Recorder stops."""
+
+
+def choose_color(owner, color):
+	"""
+	Displays the 'Color' dialog box of Windows. Its custom colors are the default colors of Pywinauto Recorder at first.
+
+	:param owner: The handle of the window that owns the dialog box
+	:param color: The color selected at first: (red, green, blue)
+	:return: The chosen color, or None if the dialog box is cancelled
+	"""
+	choose = _CHOOSECOLORW()
+	choose.lStructSize = ctypes.sizeof(choose)
+	choose.hwndOwner = owner
+	choose.rgbResult = _rgb(*color)
+	choose.lpCustColors = ctypes.addressof(_custom_colors)
+	choose.Flags = _CC_RGBINIT | _CC_FULLOPEN
+	if not _windows_functions().ChooseColorW(ctypes.byref(choose)):
+		return None
+	value = choose.rgbResult
+	return value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF
+
+
+_PREVIEW_BORDER = (160, 160, 160)
+_PREVIEW_WINDOW = (255, 255, 255)
+_PREVIEW_TEXT = (0, 0, 0)
+_PREVIEW_TEXT_FLAGS = _DT_SINGLELINE | _DT_VCENTER | _DT_NOPREFIX | _DT_END_ELLIPSIS
+
+
+def _preview_background(width, height):
+	"""Returns the shapes of the background of a preview: a window with a border."""
+	return [('fill', (0, 0, width, height), _PREVIEW_BORDER), ('fill', (1, 1, width - 1, height - 1), _PREVIEW_WINDOW)]
+
+
+def _add_element(shapes, rect, face, border, text=None, centered=False, margin=4):
+	"""Adds the shapes of a sample element of a window to a preview: its border, its face and its text."""
+	left, top, right, bottom = rect
+	shapes.append(('fill', rect, border))
+	shapes.append(('fill', (left + 1, top + 1, right - 1, bottom - 1), face))
+	if text:
+		flags = _PREVIEW_TEXT_FLAGS | (_DT_CENTER if centered else _DT_LEFT)
+		shapes.append(('text', (left + margin, top, right - margin, bottom), _PREVIEW_TEXT, text, flags))
+
+
+def _add_frame(shapes, rect, color, under, transparency, thickness):
+	"""
+	Adds the shapes of a frame drawn by Pywinauto Recorder to a preview: 4 bars along the sides of an element, inside it,
+	in the color seen through their transparency.
+
+	:param under: The color of the element under the frame
+	"""
+	seen = mix(color, under, transparency)
+	left, top, right, bottom = rect
+	for bar in (
+			(left, top, right, top + thickness), (left, bottom - thickness, right, bottom),
+			(left, top, left + thickness, bottom), (right - thickness, top, right, bottom)):
+		shapes.append(('fill', bar, seen))
+
+
+def _frames_preview(width, height, colors, transparency, scale=1.0):
+	"""
+	Returns the shapes of the preview of the frames: sample elements of a window, with the frames drawn around them.
+
+	:param width: The width of the preview, in pixels
+	:param height: The height of the preview, in pixels
+	:param colors: The colors, by name (see colors.FRAME_COLORS): (red, green, blue)
+	:param transparency: The transparency of the frames, in %
+	:param scale: The scale of the display: 1.0 at 100 %, 1.5 at 150 %...
+	:return: The shapes, drawn in this order: ('fill', rect, color) or ('text', rect, color, text, flags of DrawText),
+		where rect is (left, top, right, bottom)
+	"""
+	def scaled(size):
+		return max(1, int(round(size * scale)))
+
+	shapes = _preview_background(width, height)
+	pad, thickness, margin = scaled(8), scaled(3), scaled(6)
+	button = (pad, pad, pad + scaled(64), pad + scaled(24))
+	_add_element(shapes, button, (225, 225, 225), (173, 173, 173), 'OK', centered=True)
+	top = button[3] + scaled(10)
+	label = (pad, top, pad + scaled(56), top + scaled(22))
+	value = (label[2] + scaled(4), top, width - pad, top + scaled(22))
+	_add_element(shapes, label, (240, 240, 240), (240, 240, 240), 'Name', margin=margin)
+	_add_element(shapes, value, _PREVIEW_WINDOW, (122, 122, 122), 'Value', margin=margin)
+	top = value[3] + scaled(10)
+	items = [(pad, top + i * scaled(24), width - pad, top + i * scaled(24) + scaled(20)) for i in range(2)]
+	for i, item in enumerate(items):
+		_add_element(shapes, item, _PREVIEW_WINDOW, (204, 204, 204), 'Item ' + str(i + 1), margin=margin)
+	frames = [
+		(button, 'unique_element', (225, 225, 225)), (label, 'reference_element', (240, 240, 240)),
+		(value, 'array_element', _PREVIEW_WINDOW)] + [(item, 'same_path_elements', _PREVIEW_WINDOW) for item in items]
+	for rect, name, under in frames:
+		_add_frame(shapes, rect, colors[name], under, transparency, thickness)
+	return shapes
+
+
+def _information_preview(width, height, colors, transparency, scale=1.0):
+	"""
+	Returns the shapes of the preview of the element information: an element, and the group that contains it, with
+	their outlines (see _frames_preview).
+
+	:param colors: The colors, by name (see colors.INFORMATION_COLORS): (red, green, blue)
+	:param transparency: The transparency of the element information, in %
+	"""
+	def scaled(size):
+		return max(1, int(round(size * scale)))
+
+	shapes = _preview_background(width, height)
+	pad, margin = scaled(8), scaled(6)
+	group_face = (243, 243, 243)
+	group = (pad, pad, width - pad, height - pad)
+	_add_element(shapes, group, group_face, group_face)
+	text_top = group[1] + scaled(3)
+	flags = _PREVIEW_TEXT_FLAGS | _DT_LEFT
+	shapes.append(('text', (group[0] + margin, text_top, group[2] - margin, text_top + scaled(16)), _PREVIEW_TEXT,
+	               'Group', flags))
+	element_top = group[1] + scaled(22)
+	element = (group[0] + scaled(10), element_top, group[2] - scaled(10), element_top + scaled(24))
+	_add_element(shapes, element, _PREVIEW_WINDOW, (122, 122, 122), 'Text', margin=margin)
+	_add_frame(shapes, group, colors['parent_outline'], group_face, transparency, scaled(1))
+	_add_frame(shapes, element, colors['element_outline'], _PREVIEW_WINDOW, transparency, scaled(4))
+	return shapes
+
+
 class SettingsWindow(object):
 	"""
 	The Settings window of Pywinauto Recorder: a modal dialog box, displayed by show() until it is closed.
@@ -755,6 +963,11 @@ class SettingsWindow(object):
 		self._box_size = _CHECK_BOX_SIZE
 		self._gap = _CHECK_BOX_GAP
 		self._high_contrast = False
+		self._group_font = None
+		self._colors = {}
+		"""The colors of the tab "Colors", by name: (red, green, blue). They change when a color is chosen."""
+		self._swatches = {}
+		"""The bitmaps of the colors displayed on the buttons of the tab "Colors", by button id."""
 
 	def show(self):
 		"""
@@ -764,7 +977,8 @@ class SettingsWindow(object):
 		"""
 		com_initialized = initialize_com()  # for the 'Select Folder' dialog box
 		win = _windows_functions()
-		controls = _INITCOMMONCONTROLSEX(ctypes.sizeof(_INITCOMMONCONTROLSEX), _ICC_TAB_CLASSES | _ICC_HOTKEY_CLASS)
+		controls = _INITCOMMONCONTROLSEX(
+			ctypes.sizeof(_INITCOMMONCONTROLSEX), _ICC_TAB_CLASSES | _ICC_HOTKEY_CLASS | _ICC_BAR_CLASSES)
 		win.InitCommonControlsEx(ctypes.byref(controls))
 		hook = self._install_message_filter()
 		try:
@@ -808,7 +1022,9 @@ class SettingsWindow(object):
 			win32con.WM_INITDIALOG: _safe(on_init_dialog),
 			win32con.WM_COMMAND: _safe(self._on_command),
 			_WM_NOTIFY: _safe(self._on_notify),
-			win32con.WM_CTLCOLORSTATIC: _safe(self._on_ctl_color_static)}
+			win32con.WM_CTLCOLORSTATIC: _safe(self._on_ctl_color_static),
+			_WM_DRAWITEM: _safe(self._on_draw_item),
+			_WM_HSCROLL: _safe(self._on_hscroll)}
 
 	def _template(self):
 		"""
@@ -902,6 +1118,44 @@ class SettingsWindow(object):
 		add(_BUTTON, 'Default', IDC_SHORTCUTS_DEFAULT, (34, y + 30, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
 		return template
 
+	@classmethod
+	def _colors_template(cls):
+		"""
+		Returns the dialog template of the page "Colors": 2 groups, the frames of the elements and the element
+		information, with a button by color, the trackbar of their transparency, and their preview on the right.
+		"""
+		child = win32con.WS_CHILD | win32con.WS_VISIBLE
+		tab_stop = child | win32con.WS_TABSTOP
+		text = child | win32con.SS_LEFTNOWORDWRAP | win32con.SS_NOPREFIX | win32con.SS_ENDELLIPSIS
+		template = cls._page_template()
+		rows = {row.color.name: row for row in _COLOR_ROWS}
+
+		def add(class_atom, text_, control_id, rect, control_style):
+			template.append([class_atom, text_, control_id, rect, control_style])
+
+		add(_STATIC, '', IDC_COLORS_ICON, (6, 8, 20, 20), child | win32con.SS_ICON)
+		add(_STATIC, 'Colors', IDC_COLORS_TITLE, (34, 8, 262, 13), text)
+		add(_STATIC, 'The frames and the outlines that Pywinauto Recorder draws on the screen.', IDC_COLORS_TEXT,
+		    (34, 22, 262, 10), text)
+		y = 38
+		for title_id, title, colors, transparency_row, preview_id in _COLOR_GROUPS:
+			top = y
+			add(_STATIC, title, title_id, (34, y, 150, 10), text)
+			y += 13
+			for color in colors:
+				row = rows[color.name]
+				add(_STATIC, color.label, row.label_id, (40, y + 3, 84, 10), text)
+				add(_BUTTON, format_color(color.default), row.button_id, (126, y, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
+				y += 16
+			# The label is just before the trackbar: it is its name for the accessibility tools
+			add(_STATIC, transparency_row.transparency.label, transparency_row.label_id, (40, y + 3, 44, 10), text)
+			add(_TRACKBAR_CONTROL, '', transparency_row.trackbar_id, (84, y, 78, 15), tab_stop | _TBS_AUTOTICKS)
+			add(_STATIC, '', transparency_row.value_id, (162, y + 3, 22, 10), text)
+			add(_STATIC, '', preview_id, (192, top, 104, y + 15 - top), child | _SS_OWNERDRAW)
+			y += 22
+		add(_BUTTON, 'Default', IDC_COLORS_DEFAULT, (34, y - 2, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
+		return template
+
 	def _item(self, control_id):
 		"""Returns a control of the window or of one of its pages, or None."""
 		win = _windows_functions()
@@ -932,6 +1186,7 @@ class SettingsWindow(object):
 		self._set_button_icons(hwnd, small_size)
 		dialog_font = win.SendMessageW(hwnd, win32con.WM_GETFONT, 0, 0)
 		self._title_font = self._font(dialog_font, height_ratio=1.4, weight=_FW_SEMIBOLD)
+		self._group_font = self._font(dialog_font, weight=_FW_SEMIBOLD)
 		self._code_font = self._font(dialog_font, face='Consolas')
 		self._create_tabs(win.GetDlgItem(hwnd, IDC_TABS))
 		# The focus is on the OK button: Enter closes the window, and the folder is not selected in the edit box
@@ -943,7 +1198,7 @@ class SettingsWindow(object):
 	def _create_tabs(self, tab):
 		"""Adds the tabs to the tab control, and creates their pages in its display area."""
 		win = _windows_functions()
-		for index, title in enumerate(('General', 'Keyboard shortcuts')):
+		for index, title in enumerate(('General', 'Keyboard shortcuts', 'Colors')):
 			item = _TCITEMW(mask=_TCIF_TEXT, pszText=title)
 			win.SendMessageW(tab, _TCM_INSERTITEMW, index, ctypes.addressof(item))
 		# The display area of the tab control is below its tabs: they are inserted before
@@ -951,7 +1206,8 @@ class SettingsWindow(object):
 		win.SendMessageW(tab, _TCM_ADJUSTRECT, False, ctypes.addressof(rect))
 		for template, on_init_dialog in (
 				(self._general_template(), self._on_init_general_page),
-				(self._shortcuts_template(), self._on_init_shortcuts_page)):
+				(self._shortcuts_template(), self._on_init_shortcuts_page),
+				(self._colors_template(), self._on_init_colors_page)):
 			message_map = self._page_message_map(on_init_dialog)
 			self._message_maps.append(message_map)
 			page = win32gui.CreateDialogIndirect(win32gui.GetModuleHandle(None), template, self.hwnd, message_map, 0)
@@ -1006,6 +1262,168 @@ class SettingsWindow(object):
 		self._init_page(page, [icon for icon in _SECTION_ICONS if icon[0] == IDC_SHORTCUTS_ICON])
 		self._set_shortcuts(getattr(self.settings, 'keyboard_shortcuts', DEFAULT_SHORTCUTS), page)
 		return False
+
+	def _on_init_colors_page(self, page, msg, wparam, lparam):
+		win = _windows_functions()
+		self._init_page(page, [icon for icon in _SECTION_ICONS if icon[0] == IDC_COLORS_ICON])
+		for title_id, _, _, _, _ in _COLOR_GROUPS:
+			win.SendMessageW(win.GetDlgItem(page, title_id), win32con.WM_SETFONT, self._group_font, 0)
+		for row in _TRANSPARENCY_ROWS:
+			trackbar = win.GetDlgItem(page, row.trackbar_id)
+			win.SendMessageW(trackbar, _TBM_SETRANGE, False, 100 << 16)  # from 0 to 100 %
+			win.SendMessageW(trackbar, _TBM_SETTICFREQ, 10, 0)
+			win.SendMessageW(trackbar, _TBM_SETPAGESIZE, 0, 10)
+			win.SendMessageW(trackbar, _TBM_SETLINESIZE, 0, 1)
+		self._set_colors(
+			getattr(self.settings, 'colors', DEFAULT_COLORS), getattr(self.settings, 'transparencies', DEFAULT_TRANSPARENCIES),
+			page)
+		return False
+
+	def _set_colors(self, colors, transparencies, page=None):
+		"""
+		Displays colors and transparencies in the tab "Colors". A color or a transparency that is not valid has its
+		default value.
+		"""
+		win = _windows_functions()
+
+		def item(control_id):
+			return win.GetDlgItem(page, control_id) if page else self._item(control_id)
+
+		for row in _COLOR_ROWS:
+			try:
+				color = check_color(colors.get(row.color.name, row.color.default))
+			except ValueError:
+				color = row.color.default
+			self._set_color(row, color, item(row.button_id))
+		for row in _TRANSPARENCY_ROWS:
+			try:
+				transparency = check_transparency(transparencies.get(row.transparency.name, row.transparency.default))
+			except ValueError:
+				transparency = row.transparency.default
+			win.SendMessageW(item(row.trackbar_id), _TBM_SETPOS, True, transparency)
+			win.SetWindowTextW(item(row.value_id), str(transparency) + ' %')
+		for preview_id in (IDC_FRAMES_PREVIEW, IDC_INFORMATION_PREVIEW):
+			win.InvalidateRect(item(preview_id), None, False)
+
+	def _set_color(self, row, color, button=None):
+		"""Displays a color on its button: its code, like #00FF00, and a rectangle of the color."""
+		win = _windows_functions()
+		button = button or self._item(row.button_id)
+		self._colors[row.color.name] = color
+		win.SetWindowTextW(button, format_color(color))
+		swatch = self._swatch(button, color)
+		win.SendMessageW(button, _BM_SETIMAGE, _IMAGE_BITMAP, swatch or 0)
+		previous = self._swatches.pop(row.button_id, None)
+		if previous:
+			win.DeleteObject(previous)
+		if swatch:
+			self._swatches[row.button_id] = swatch
+
+	@staticmethod
+	def _swatch(control, color):
+		"""Returns a bitmap of a color, with a gray border so that a white color is visible. It must be deleted."""
+		win = _windows_functions()
+		dpi = _window_dpi(control)
+		width, height = _scaled(24, dpi), _scaled(12, dpi)
+		hdc = win.GetDC(control)
+		try:
+			memory_dc = win.CreateCompatibleDC(hdc)
+			bitmap = win.CreateCompatibleBitmap(hdc, width, height)
+		finally:
+			win.ReleaseDC(control, hdc)
+		if not memory_dc or not bitmap:
+			if memory_dc:
+				win.DeleteDC(memory_dc)
+			return bitmap or None
+		old_bitmap = win.SelectObject(memory_dc, bitmap)
+		rect = _RECT(0, 0, width, height)
+		brush = win.CreateSolidBrush(_rgb(*color))
+		win.FillRect(memory_dc, ctypes.byref(rect), brush)
+		win.DeleteObject(brush)
+		win.FrameRect(memory_dc, ctypes.byref(rect), win.GetSysColorBrush(_COLOR_GRAYTEXT))
+		win.SelectObject(memory_dc, old_bitmap)
+		win.DeleteDC(memory_dc)
+		return bitmap
+
+	def _transparency(self, row):
+		"""Returns the transparency of a trackbar of the tab "Colors", in %."""
+		return int(_windows_functions().SendMessageW(self._item(row.trackbar_id), _TBM_GETPOS, 0, 0))
+
+	def _choose_color(self, row):
+		"""Displays the 'Color' dialog box of Windows to choose a color of the tab "Colors"."""
+		color = choose_color(self.hwnd, self._colors.get(row.color.name, row.color.default))
+		if color is not None:
+			self._set_color(row, color)
+			self._invalidate_previews()
+
+	def _invalidate_previews(self):
+		"""The previews of the tab "Colors" are drawn again, with the colors and the transparencies displayed."""
+		win = _windows_functions()
+		for preview_id in (IDC_FRAMES_PREVIEW, IDC_INFORMATION_PREVIEW):
+			preview = self._item(preview_id)
+			if preview:
+				win.InvalidateRect(preview, None, False)
+
+	def _on_hscroll(self, hwnd, msg, wparam, lparam):
+		"""Displays the transparency of a trackbar of the tab "Colors" when it moves, and its preview."""
+		win = _windows_functions()
+		row = _TRACKBAR_IDS.get(win.GetDlgCtrlID(lparam)) if lparam else None
+		if row is None:
+			return False
+		win.SetWindowTextW(self._item(row.value_id), str(self._transparency(row)) + ' %')
+		self._invalidate_previews()
+		return True
+
+	def _on_draw_item(self, hwnd, msg, wparam, lparam):
+		"""Draws the previews of the tab "Colors" (owner-drawn static controls)."""
+		draw = _DRAWITEMSTRUCT.from_address(lparam)
+		if draw.CtlID not in (IDC_FRAMES_PREVIEW, IDC_INFORMATION_PREVIEW):
+			return False
+		rect = _RECT(draw.rcItem.left, draw.rcItem.top, draw.rcItem.right, draw.rcItem.bottom)
+		width, height = rect.right - rect.left, rect.bottom - rect.top
+		scale = _window_dpi(draw.hwndItem) / 96.0
+		colors = dict(DEFAULT_COLORS, **self._colors)
+		if draw.CtlID == IDC_FRAMES_PREVIEW:
+			shapes = _frames_preview(width, height, colors, self._transparency(_TRANSPARENCY_ROWS[0]), scale)
+		else:
+			shapes = _information_preview(width, height, colors, self._transparency(_TRANSPARENCY_ROWS[1]), scale)
+		font = _windows_functions().SendMessageW(draw.hwndItem, win32con.WM_GETFONT, 0, 0)
+		self._draw_shapes(draw.hDC, rect, shapes, font)
+		return True
+
+	@staticmethod
+	def _draw_shapes(hdc, rect, shapes, font):
+		"""Draws the shapes of a preview in a bitmap, then copies it in a rectangle: the preview does not flicker."""
+		win = _windows_functions()
+		width, height = rect.right - rect.left, rect.bottom - rect.top
+		memory_dc = win.CreateCompatibleDC(hdc)
+		bitmap = win.CreateCompatibleBitmap(hdc, width, height)
+		if not memory_dc or not bitmap:
+			for gdi_object, delete in ((bitmap, win.DeleteObject), (memory_dc, win.DeleteDC)):
+				if gdi_object:
+					delete(gdi_object)
+			return
+		old_bitmap = win.SelectObject(memory_dc, bitmap)
+		old_font = win.SelectObject(memory_dc, font) if font else None
+		try:
+			win.SetBkMode(memory_dc, _TRANSPARENT)
+			for shape in shapes:
+				left, top, right, bottom = shape[1]
+				shape_rect = _RECT(left, top, right, bottom)
+				if shape[0] == 'fill':
+					brush = win.CreateSolidBrush(_rgb(*shape[2]))
+					win.FillRect(memory_dc, ctypes.byref(shape_rect), brush)
+					win.DeleteObject(brush)
+				else:
+					win.SetTextColor(memory_dc, _rgb(*shape[2]))
+					win.DrawTextW(memory_dc, shape[3], -1, ctypes.byref(shape_rect), shape[4])
+			win.BitBlt(hdc, rect.left, rect.top, width, height, memory_dc, 0, 0, _SRCCOPY)
+		finally:
+			if old_font:
+				win.SelectObject(memory_dc, old_font)
+			win.SelectObject(memory_dc, old_bitmap)
+			win.DeleteObject(bitmap)
+			win.DeleteDC(memory_dc)
 
 	def _set_shortcuts(self, keyboard_shortcuts, page=None):
 		"""Displays keyboard shortcuts in the hotkey controls. An unknown keyboard shortcut has its default value."""
@@ -1155,9 +1573,9 @@ class SettingsWindow(object):
 		win = _windows_functions()
 		for icon in self._icons:
 			win32gui.DestroyIcon(icon)
-		for gdi_object in self._fonts + list(self._brushes.values()):
+		for gdi_object in self._fonts + list(self._brushes.values()) + list(self._swatches.values()):
 			win.DeleteObject(gdi_object)
-		self._icons, self._fonts, self._brushes, self._check_icon = [], [], {}, None
+		self._icons, self._fonts, self._brushes, self._check_icon, self._swatches = [], [], {}, None, {}
 
 	@staticmethod
 	def _draw_page_background(control, hdc, rect=None):
@@ -1271,8 +1689,13 @@ class SettingsWindow(object):
 			_windows_functions().SetWindowTextW(self._item(IDC_FOLDER_EDIT), str(DEFAULT_OUTPUT_FOLDER))
 		elif control_id == IDC_SHORTCUTS_DEFAULT:
 			self._set_shortcuts(DEFAULT_SHORTCUTS)
+		elif control_id in _COLOR_BUTTON_IDS:
+			self._choose_color(_COLOR_BUTTON_IDS[control_id])
+		elif control_id == IDC_COLORS_DEFAULT:
+			self._set_colors(DEFAULT_COLORS, DEFAULT_TRANSPARENCIES)
 		elif control_id == IDC_HELP:
-			webbrowser.open(HELP_URL_KEYBOARD_SHORTCUTS if self._selected_page() == SHORTCUTS_PAGE else HELP_URL)
+			help_urls = {SHORTCUTS_PAGE: HELP_URL_KEYBOARD_SHORTCUTS, COLORS_PAGE: HELP_URL_COLORS}
+			webbrowser.open(help_urls.get(self._selected_page(), HELP_URL))
 		else:
 			return 0
 		return True
@@ -1297,7 +1720,10 @@ class SettingsWindow(object):
 			_windows_functions().SetWindowTextW(self._item(IDC_FOLDER_EDIT), folder)
 
 	def _ok(self):
-		"""Checks the keyboard shortcuts and the output folder, gives the new settings to on_ok, closes the window."""
+		"""
+		Checks the keyboard shortcuts and the output folder, gives the new settings to on_ok, with the colors and the
+		transparencies, and closes the window.
+		"""
 		win = _windows_functions()
 		shortcuts, problem = self._shortcuts_of_the_hotkeys()
 		if problem:
@@ -1317,7 +1743,11 @@ class SettingsWindow(object):
 			return
 		values = {option.name: self._is_checked(option.check_box_id) for option in _CODE_OPTIONS if option.implemented}
 		keyboard_shortcuts = {name: str(shortcut) if shortcut else '' for name, shortcut in shortcuts.items()}
-		new_settings = Settings(output_folder=text, keyboard_shortcuts=keyboard_shortcuts, **values)
+		colors = dict(DEFAULT_COLORS, **self._colors)
+		transparencies = {row.transparency.name: self._transparency(row) for row in _TRANSPARENCY_ROWS}
+		new_settings = Settings(
+			output_folder=text, keyboard_shortcuts=keyboard_shortcuts, colors=colors, transparencies=transparencies,
+			**values)
 		if self.on_ok is not None:
 			try:
 				self.on_ok(new_settings)

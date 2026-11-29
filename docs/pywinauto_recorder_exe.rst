@@ -29,7 +29,7 @@ Usage
 - The recorder is started in display information mode, a tray  icon is added in the right-side of the Windows Taskbar.
 - Press CTRL+SHIFT+f to copy the code that finds the element colored green or orange to the clipboard.
 - Press CTRL+ALT+r to switch to "Record" mode.
-- If the element below the mouse cursor can be uniquely identified, it will turn green or orange.
+- If the element below the mouse cursor can be uniquely identified, it will turn green or orange (see Colors_).
 - You can then click or perform another action on the user interface and it will be recorded in the generated Python script.
 - Repeat this process performing a few actions on the user interface and when you're done press CTRL+ALT+r to end recording.
 - The generated Python script is saved in the output folder, by default the "Pywinauto recorder" folder in your home
@@ -54,7 +54,8 @@ These keyboard shortcuts are the default ones: you can change them in the Settin
 Settings
 --------
 Click on "Settings..." in the tray menu to open the Settings window. Press OK to save and apply the settings.
-The window has 2 tabs, "General" and "Keyboard shortcuts": CTRL+TAB selects the next tab. The tab "General" has:
+The window has 3 tabs, "General", "Keyboard shortcuts" and "Colors": CTRL+TAB selects the next tab. The tab "General"
+has:
 
 - **Generated code**: how your actions are written in the recorded script. Under each option, the window displays the
   code that the option writes.
@@ -72,8 +73,8 @@ The window has 2 tabs, "General" and "Keyboard shortcuts": CTRL+TAB selects the 
   the default folder.
 
 The settings are saved in the file "config.ini" of the "Pywinauto recorder" folder in your home folder, in the sections
-``[output]``, ``[generated_code]`` and ``[keyboard_shortcuts]``. This file also has the window filtering, in the section
-``[window_filtering]``. The actions done in the Settings window are not recorded.
+``[output]``, ``[generated_code]``, ``[keyboard_shortcuts]`` and ``[colors]``. This file also has the window filtering,
+in the section ``[window_filtering]``. The actions done in the Settings window are not recorded.
 
 Keyboard shortcuts
 ^^^^^^^^^^^^^^^^^^
@@ -102,6 +103,33 @@ Copy the code that finds the element       CTRL+SHIFT+F
 
 In "config.ini", the keyboard shortcuts are written like ``record = CTRL+ALT+R``, and an empty value removes a keyboard
 shortcut.
+
+Colors
+^^^^^^
+The tab "Colors" changes the colors of the frames that Pywinauto Recorder draws around the elements, the colors of the
+outlines of the element information, and their transparencies.
+
+=========================  ===========  =================================================================================
+Color                      Default      Frame or outline of
+=========================  ===========  =================================================================================
+Unique element             green        the element under the mouse cursor, when its path is unique
+Element in an array        orange       the element under the mouse cursor, found with the ``[]`` operator
+Reference element          blue         the element on the left that finds the element in an array, in Smart mode
+Same path (not unique)     red          the other elements that have the path of the element under the mouse cursor
+Element outline            blue         the element under the mouse cursor, when the element information is displayed
+Common parent outline      magenta      its ancestor that it has in common with the previous element
+=========================  ===========  =================================================================================
+
+- Click on a color to choose another one in the "Color" dialog box of Windows. Its custom colors are the default colors
+  of Pywinauto Recorder at first. "Default" gives back the default colors and transparencies.
+- A transparency goes from 0 % (opaque) to 100 % (invisible). The transparency of the frames, 40 % by default, is also
+  the transparency of the icons of the modes, at the top left of the screen. The element information, its outlines and
+  its tooltip, is opaque by default.
+- The previews on the right show the frames and the outlines on sample elements, with their transparency.
+- White is drawn as #FFFFFE: pure white is the transparent color of the drawings.
+
+In "config.ini", the colors are written like ``unique_element = #00FF00`` (red, green and blue, from 00 to FF), and the
+transparencies like ``frames_transparency = 40``.
 
 
 Icons
