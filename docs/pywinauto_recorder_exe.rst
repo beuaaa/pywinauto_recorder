@@ -44,10 +44,6 @@ These keyboard shortcuts are the default ones: you can change them in the Settin
         <iframe src="https://www.youtube.com/embed/GQiT5w4dzgE" frameborder="0" allowfullscreen style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></iframe>
     </div>
 
-.. warning::  Pywinauto_recorder_exe does not work on all PCs. If it doesn't work use the Python version. Help me to find a solution by filling this form_.
-
-.. _form: https://docs.google.com/forms/d/e/1FAIpQLSdvxXJCYfoFUaTVHCDzGxkMbc_8qq68pTb_7hPbaPUDyYlOeQ/viewform
-
 
 Settings
 --------
