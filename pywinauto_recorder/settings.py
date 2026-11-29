@@ -1,10 +1,10 @@
 """
 This module contains the settings that the user changes in the Settings window of Pywinauto Recorder: the output folder
-of the recorded scripts, the options of the generated code, the keyboard shortcuts, and the colors and the transparencies
-of the drawings. They are saved in the configuration file 'config.ini'.
+of the recorded scripts, the options of the generated code, the keyboard shortcuts, the colors and the transparencies
+of the drawings, and the window filtering. They are saved in the configuration file 'config.ini'.
 
-The other lines of 'config.ini', like the window filtering read by core.read_config_file, are kept when the settings are
-saved.
+The other lines of 'config.ini' are kept when the settings are saved. The window filtering is also read by
+core.read_config_file, when pywinauto_recorder is imported: it is used to record and to replay.
 """
 
 import configparser
@@ -18,9 +18,11 @@ from .colors import (
 	DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, COLORS, FRAME_COLORS, INFORMATION_COLORS, TRANSPARENCIES, check_color,
 	check_transparency, format_color, parse_color, parse_transparency)
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, normalize_shortcut
+from .window_filtering import (
+	DEFAULT_MODE, check_mode, check_window_texts, format_window_texts, parse_mode, parse_window_texts)
 
 __all__ = ['DEFAULT_OUTPUT_FOLDER', 'CONFIG_FILE', 'DEFAULT_CONFIG_TEXT', 'Settings', 'expand_folder',
-           'is_default_folder', 'read_config_text', 'load_settings', 'save_settings']
+           'is_default_folder', 'read_config_text', 'load_settings', 'save_settings', 'read_window_filtering']
 
 DEFAULT_OUTPUT_FOLDER = Path.home() / 'Pywinauto recorder'
 """The default folder of the recorded scripts. The configuration file is always in this folder."""
@@ -46,6 +48,11 @@ _COLORS_COMMENTS = [
 	'# Colors of the frames around the elements and of the outlines of the element information, like #00FF00 (red,',
 	'# green and blue), and transparencies in % (0: opaque, 100: invisible)']
 _TRANSPARENCY_SUFFIX = '_transparency'
+_FILTER_SECTION = 'window_filtering'
+_FILTER_COMMENTS = [
+	'# Windows taken into account to record and to replay: all the windows except the windows of ignore_windows',
+	'# (mode = ignore_windows), or only the windows of admit_windows (mode = admit_windows). A window is in a list',
+	"# when its title contains one of its texts, like ['Notepad', 'Google Chrome']"]
 
 _SECTION_PATTERN = re.compile(r'^\s*\[(?P<name>[^\]]*)\]')
 _OPTION_PATTERN = re.compile(r'^(?P<indent>\s*)(?P<key>[^=:\s][^=:]*?)\s*[=:]')
@@ -81,6 +88,18 @@ class Settings:
 	The transparencies of the frames and of the element information, by name (see colors.TRANSPARENCIES), in %: from 0
 	(opaque) to 100 (invisible) (Recorder.transparencies).
 	"""
+
+	window_filtering_mode: str = DEFAULT_MODE
+	"""
+	The windows taken into account to record and to replay: 'ignore_windows' for all the windows except the windows of
+	ignore_windows, or 'admit_windows' for the windows of admit_windows only (see window_filtering).
+	"""
+
+	admit_windows: list = field(default_factory=list)
+	"""The texts of the titles of the windows taken into account in the mode 'admit_windows'."""
+
+	ignore_windows: list = field(default_factory=list)
+	"""The texts of the titles of the windows that are not taken into account in the mode 'ignore_windows'."""
 
 	@property
 	def output_folder_path(self):
@@ -176,7 +195,43 @@ def load_settings(config_file=CONFIG_FILE):
 				"Error in '" + str(config_file) + "', keyboard shortcut '" + action.name + "': " + str(error) +
 				" The default keyboard shortcut " + action.default + " is used.")
 	_load_colors(config, settings, config_file)
+	settings.window_filtering_mode, settings.admit_windows, settings.ignore_windows = read_window_filtering(
+		config, config_file)
 	return settings
+
+
+def read_window_filtering(config, config_file=CONFIG_FILE):
+	"""
+	Reads the window filtering in a configuration. A value that is missing, or that cannot be read, has its default
+	value: the error is printed.
+
+	:param config: The configuration read in the configuration file: a configparser.RawConfigParser
+	:param config_file: The configuration file, written in the error messages
+	:return: The mode, the texts of the titles of the windows taken into account in the mode 'admit_windows', and the
+		texts of the titles of the windows that are not taken into account in the mode 'ignore_windows'
+	"""
+	mode = DEFAULT_MODE
+	text = config.get(_FILTER_SECTION, 'mode', fallback=None)
+	if text is not None:
+		try:
+			mode = parse_mode(text)
+		except ValueError as error:
+			print(
+				"Error in '" + str(config_file) + "', window filtering: " + str(error) + " The default mode " +
+				DEFAULT_MODE + " is used.")
+	lists = []
+	for name in ('admit_windows', 'ignore_windows'):
+		texts = []
+		text = config.get(_FILTER_SECTION, name, fallback=None)
+		if text is not None:
+			try:
+				texts = parse_window_texts(text)
+			except ValueError as error:
+				print(
+					"Error in '" + str(config_file) + "', window filtering, '" + name + "': " + str(error) +
+					" The default list [] is used.")
+		lists.append(texts)
+	return mode, lists[0], lists[1]
 
 
 def _load_colors(config, settings, config_file):
@@ -211,7 +266,8 @@ def save_settings(settings, config_file=CONFIG_FILE):
 	:param settings: The settings
 	:param config_file: The configuration file
 	:raises OSError: if the file cannot be written
-	:raises ValueError: if a keyboard shortcut is unknown or not allowed, or if a color or a transparency is not valid
+	:raises ValueError: if a keyboard shortcut is unknown or not allowed, if a color or a transparency is not valid, or
+		if the window filtering is not valid
 	"""
 	config_file = Path(config_file)
 	try:
@@ -227,6 +283,10 @@ def save_settings(settings, config_file=CONFIG_FILE):
 		action.name: normalize_shortcut(settings.keyboard_shortcuts.get(action.name, action.default))
 		for action in ACTIONS}, _SHORTCUTS_COMMENTS)
 	text = _set_options(text, _COLORS_SECTION, _color_options(settings), _COLORS_COMMENTS)
+	text = _set_options(text, _FILTER_SECTION, {
+		'mode': check_mode(settings.window_filtering_mode),
+		'admit_windows': format_window_texts(check_window_texts(settings.admit_windows)),
+		'ignore_windows': format_window_texts(check_window_texts(settings.ignore_windows))}, _FILTER_COMMENTS)
 	try:
 		data = text.encode(encoding)
 	except UnicodeEncodeError:

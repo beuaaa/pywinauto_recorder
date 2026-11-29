@@ -54,8 +54,8 @@ These keyboard shortcuts are the default ones: you can change them in the Settin
 Settings
 --------
 Click on "Settings..." in the tray menu to open the Settings window. Press OK to save and apply the settings.
-The window has 3 tabs, "General", "Keyboard shortcuts" and "Colors": CTRL+TAB selects the next tab. The tab "General"
-has:
+The window has 4 tabs, "General", "Keyboard shortcuts", "Colors" and "Window filter": CTRL+TAB selects the next tab.
+The tab "General" has:
 
 - **Generated code**: how your actions are written in the recorded script. Under each option, the window displays the
   code that the option writes, in gray when the option is not checked.
@@ -73,8 +73,8 @@ has:
   the default folder.
 
 The settings are saved in the file "config.ini" of the "Pywinauto recorder" folder in your home folder, in the sections
-``[output]``, ``[generated_code]``, ``[keyboard_shortcuts]`` and ``[colors]``. This file also has the window filtering,
-in the section ``[window_filtering]``. The actions done in the Settings window are not recorded.
+``[output]``, ``[generated_code]``, ``[keyboard_shortcuts]``, ``[colors]`` and ``[window_filtering]``. The actions
+done in the Settings window are not recorded.
 
 Keyboard shortcuts
 ^^^^^^^^^^^^^^^^^^
@@ -130,6 +130,34 @@ Common parent outline      magenta      its ancestor that it has in common with 
 
 In "config.ini", the colors are written like ``unique_element = #00FF00`` (red, green and blue, from 00 to FF), and the
 transparencies like ``frames_transparency = 40``.
+
+Window filter
+^^^^^^^^^^^^^
+The tab "Window filter" defines the windows taken into account, or not, to record and to replay: Pywinauto Recorder
+searches the elements in the windows taken into account only.
+
+- "All the windows, except these ones", the default, takes into account all the windows except the windows of the
+  list. "Only these windows" takes into account the windows of the list only: its list cannot be empty. Each choice
+  has its own list, kept when the other one is chosen.
+- A window is in the list when its title contains one of the texts of the list, with the same uppercase and lowercase
+  letters: ``Notepad`` is in the title "Untitled - Notepad".
+- Type a text in the field "Window title contains", or choose the title of an open window in its list, then press ENTER
+  or click on "Add". "Remove", or the DELETE key, removes the text selected in the list. "Default" gives back all the
+  windows, with empty lists.
+- Pywinauto Recorder does not find the elements of the other windows: it draws no frame around them, and the replayed
+  scripts cannot use them. The window filtering is read when ``pywinauto_recorder`` is imported: it is also used by the
+  scripts replayed outside Pywinauto Recorder, on this computer.
+
+In "config.ini", the lists are written like the lists of Python::
+
+    [window_filtering]
+    mode = ignore_windows
+    admit_windows = ['Notepad']
+    ignore_windows = ['Google Chrome', 'Program Manager']
+
+``mode`` is ``ignore_windows`` (all the windows, except the windows of ``ignore_windows``) or ``admit_windows`` (the
+windows of ``admit_windows`` only). A wrong value is replaced by its default value, and the error is printed in the
+console.
 
 
 Icons
