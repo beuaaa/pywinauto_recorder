@@ -51,11 +51,11 @@ def step(name, function):
 		say(traceback.format_exc())
 
 
-def wait_window(class_name, title, timeout):
+def wait_window(class_name, title, timeout, visible=True):
 	deadline = time.time() + timeout
 	while time.time() < deadline:
 		hwnd = win32gui.FindWindow(class_name, title)
-		if hwnd and win32gui.IsWindowVisible(hwnd):
+		if hwnd and (win32gui.IsWindowVisible(hwnd) or not visible):
 			return hwnd
 		time.sleep(0.2)
 	return 0
@@ -191,7 +191,8 @@ clipboard_code = (
 	"with open(r'" + str(marker) + "', 'a', encoding='utf-8') as marker:\n"
 	"    marker.write('clipboard replay in ' + os.getcwd() + '\\n')\n")
 app_output = open(out / "replay_app_output.txt", "w", encoding="utf-8")
-app = subprocess.Popen([sys.executable, "-u", "pywinauto_recorder.py"], stdout=app_output, stderr=subprocess.STDOUT)
+app = subprocess.Popen(
+	[sys.executable, "-u", "-X", "faulthandler", "pywinauto_recorder.py"], stdout=app_output, stderr=subprocess.STDOUT)
 desktop = pywinauto.Desktop(backend="uia")
 
 
@@ -223,6 +224,8 @@ def open_menu(screenshot):
 def close_menu():
 	pywinauto.keyboard.send_keys("{ESC}")
 	time.sleep(0.8)
+	pywinauto.mouse.click(coords=(5, 400))  # the desktop: the area of the hidden icons is closed
+	time.sleep(0.8)
 
 
 def click_replay_a_file():
@@ -241,7 +244,7 @@ try:
 	time.sleep(7)  # version check and splash screen
 	width, height = ImageGrab.grab().size
 	pywinauto.mouse.move(coords=(width // 2, height // 2))  # the splash screen closes when the mouse moves over it
-	tray = wait_window("SysTrayIconPy", None, 30)
+	tray = wait_window("SysTrayIconPy", None, 30, visible=False)
 	say("tray window:", tray)
 	time.sleep(2)
 	pywinauto.mouse.move(coords=(width // 2, height - 200))

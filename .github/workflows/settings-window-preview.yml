@@ -28,6 +28,21 @@ jobs:
       run: flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
     - name: Tests
       run: python -m pytest -c tests/pytest.ini tests/tests.py -v
+    - name: Exit code of the test of the 'Open' dialog box
+      if: always()
+      run: |
+        python -m pytest -c tests/pytest.ini tests/tests.py -k choose_file -v
+        echo "exit code with faulthandler: $LASTEXITCODE"
+        python -m pytest -c tests/pytest.ini tests/tests.py -k choose_file -v -p no:faulthandler
+        echo "exit code without faulthandler: $LASTEXITCODE"
+        python -m pytest -c tests/pytest.ini tests/tests.py -k "settings_window_displays_the_settings" -v
+        echo "exit code of another test: $LASTEXITCODE"
+        exit 0
+    - name: Experiment on COM
+      if: always()
+      env:
+        PYTHONPATH: ${{ github.workspace }}
+      run: python ci_preview/com_experiment.py
     - name: Screenshots
       if: always()
       env:
