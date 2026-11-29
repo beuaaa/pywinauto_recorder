@@ -13,7 +13,10 @@ wrapper_old_info_tip = None
 common_path_info_tip = ''
 
 outline_colors = {name: DEFAULT_COLORS[name] for name in ('element_outline', 'parent_outline')}
-"""The colors of the outlines of the element and of its common parent, in the process of the tooltip (see set_display)."""
+"""
+The colors of the outlines of the element and of its common parent, in the process of the tooltip (see
+ElementInfoTooltip.set_display).
+"""
 
 
 def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id=None):

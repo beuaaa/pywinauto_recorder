@@ -242,8 +242,16 @@ try:
 	pywinauto.mouse.move(coords=(width // 2, height // 2))
 	time.sleep(1)
 	hover_and_shoot("c9_frames_with_the_default_colors")
-	win32gui.PostMessage(tray, win32con.WM_COMMAND, 1035, 0)  # "Quit"
+	pywinauto.keyboard.send_keys("{ESC}")
+	time.sleep(0.5)
+	pywinauto.mouse.click(coords=(5, 400))  # the desktop: the area of the hidden icons is closed
+	time.sleep(1)
+	items = open_menu()
+	quit_item, = [item for item in items if item.element_info.name == "Quit"]
+	quit_item.click_input()
+	start = time.time()
 	app.wait(30)
+	say("the application quits in", round(time.time() - start, 1), "seconds")
 except Exception:
 	say(traceback.format_exc())
 	shot("c_error")
