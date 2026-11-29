@@ -33,7 +33,8 @@ Usage
 - The generated Python script is saved in the output folder, by default the "Pywinauto recorder" folder in your home
   folder (see Settings_), and copied in the clipboard.
 - Click on "Quit" in the tray menu.
-- To replay a Python script, you can drag and drop it to "pywinauto_recorder.exe_"
+- To replay a Python script, you can drag and drop it to "pywinauto_recorder.exe_", or click on "Start replaying a
+  file" in the tray menu and choose the script. "Start replaying clipboard" replays the code of the clipboard.
 
 These keyboard shortcuts are the default ones: you can change them in the Settings window (see `Keyboard shortcuts`_).
 
@@ -53,10 +54,6 @@ Settings
 Click on "Settings..." in the tray menu to open the Settings window. Press OK to save and apply the settings.
 The window has 2 tabs, "General" and "Keyboard shortcuts": CTRL+TAB selects the next tab. The tab "General" has:
 
-- **Output folder**: each recording is saved in a new file "recorded <date>.py" of this folder. "Browse..." chooses
-  another folder, "Open" opens it in the Explorer, and "Default" gives back the default folder, "Pywinauto recorder" in
-  your home folder. If the output folder cannot be written, on a disconnected drive for example, the script is saved in
-  the default folder.
 - **Generated code**: how your actions are written in the recorded script. Under each option, the window displays the
   code that the option writes.
 
@@ -67,6 +64,10 @@ The window has 2 tabs, "General" and "Keyboard shortcuts": CTRL+TAB selects the 
     :func:`~pywinauto_recorder.player.menu_click`: ``menu_click("File->Save As...")``.
   - "Text typed in an edit box in one instruction" (:func:`~pywinauto_recorder.player.set_text`) and "Combo box
     selection in one instruction" (:func:`~pywinauto_recorder.player.set_combobox`) are not implemented yet.
+- **Output folder**: each recording is saved in a new file "recorded <date>.py" of this folder. "Browse..." chooses
+  another folder, "Open" opens it in the Explorer, and "Default" gives back the default folder, "Pywinauto recorder" in
+  your home folder. If the output folder cannot be written, on a disconnected drive for example, the script is saved in
+  the default folder.
 
 The settings are saved in the file "config.ini" of the "Pywinauto recorder" folder in your home folder, in the sections
 ``[output]``, ``[generated_code]`` and ``[keyboard_shortcuts]``. This file also has the window filtering, in the section
@@ -94,8 +95,8 @@ Copy the code that finds the element       CTRL+SHIFT+F
   layout.
 - A keyboard shortcut is pressed with its modifier keys only: CTRL+ALT+SHIFT+R is not CTRL+ALT+R, and ALT GR+R is not
   CTRL+ALT+R.
-- The keyboard shortcuts are written in the tray menu and on the splash screen. They do nothing while the Settings window
-  is in the foreground: you can type them in its fields.
+- The keyboard shortcuts are written in the tray menu and on the splash screen. They do nothing while the Settings
+  window is in the foreground: you can type them in its fields.
 
 In "config.ini", the keyboard shortcuts are written like ``record = CTRL+ALT+R``, and an empty value removes a keyboard
 shortcut.

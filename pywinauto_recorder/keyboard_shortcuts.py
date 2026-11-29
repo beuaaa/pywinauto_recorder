@@ -16,8 +16,8 @@ __all__ = [
 
 Action = namedtuple('Action', ['name', 'label', 'default'])
 Action.__doc__ = """
-An action of Pywinauto Recorder started by a keyboard shortcut: its name in config.ini, its label in the Settings window,
-and its default keyboard shortcut."""
+An action of Pywinauto Recorder started by a keyboard shortcut: its name in config.ini, its label in the Settings
+window, and its default keyboard shortcut."""
 
 ACTIONS = (
 	Action('record', 'Start / stop recording', 'CTRL+ALT+R'),
