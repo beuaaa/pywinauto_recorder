@@ -668,6 +668,8 @@ def apply_settings(recorder, settings):
 	recorder.relative_coordinate_mode = settings.relative_coordinates
 	recorder.process_menu_click_mode = settings.menu_click
 	recorder.keyboard_shortcuts = settings.keyboard_shortcuts
+	recorder.colors = settings.colors
+	recorder.transparencies = settings.transparencies
 
 
 def open_settings(recorder, icons_folder):

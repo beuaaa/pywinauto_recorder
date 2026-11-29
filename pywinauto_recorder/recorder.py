@@ -27,6 +27,7 @@ from .core import find_elements as not_ttl_cached_find_elements
 from .player import playback
 from .settings import DEFAULT_OUTPUT_FOLDER
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, parse_shortcut
+from .colors import DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, check_color, check_transparency, overlay_color
 from cachetools import func
 
 
@@ -828,6 +829,21 @@ def _overlay_add_progress_icon(main_overlay, i, x, y):
 	t0_progress_icon_timings = time.time()
 
 
+def _set_overlay_transparency(overlay, transparency):
+	"""
+	It sets the transparency of an overlay of overlay_arrows_and_more, also after the creation of its window.
+
+	:param overlay: The overlay
+	:param transparency: The transparency in %, from 0 (opaque) to 100 (invisible)
+	"""
+	alpha = int(255.0 * (1.0 - transparency / 100.0))  # like the transparency given to the constructor of the overlay
+	overlay.transparency = alpha  # for a window created later: before version 0.6.0, after the constructor
+	h_window = getattr(overlay, 'h_window', None)
+	if h_window:
+		# White is the transparent color of the overlay
+		win32gui.SetLayeredWindowAttributes(h_window, 0x00ffffff, alpha, win32con.LWA_COLORKEY | win32con.LWA_ALPHA)
+
+
 def _overlay_add_mode_icon(main_overlay, hicon, x, y):
 	main_overlay.add(
 		geometry=oaam.Shape.rectangle, x=x, y=y, width=52, height=52,
@@ -873,7 +889,9 @@ class Recorder(Thread):
 		self._loop_t0 = None
 		self.screen_width = GetSystemMetrics(0)
 		self.screen_height = GetSystemMetrics(1)
-		self.main_overlay = oaam.Overlay(transparency=0.4)
+		self._colors = dict(DEFAULT_COLORS)
+		self._transparencies = dict(DEFAULT_TRANSPARENCIES)
+		self.main_overlay = oaam.Overlay(transparency=DEFAULT_TRANSPARENCIES['frames'] / 100.0)
 		self.desktop = pywinauto.Desktop(backend='uia', allow_magic_lookup=False)
 		self.daemon = True
 		self.event_list = []
@@ -897,6 +915,10 @@ class Recorder(Thread):
 		self.element_info_tooltip = ElementInfoTooltip()
 		self.start()
 	
+	def _frame_color(self, name):
+		"""Returns the color of a frame drawn around the elements, by name (see colors.FRAME_COLORS)."""
+		return overlay_color(self._colors[name])
+
 	def __overlay_add_bold_rectangle(self, wrapper_rectangle, color=(0, 255, 0)):
 		thickness = 5
 		r = wrapper_rectangle
@@ -943,8 +965,10 @@ class Recorder(Thread):
 						previous_wrapper_path2 = wrapper_path2
 						
 						if find_elements(get_wrapper_path(wrapper2), self._window_handle):
-							self.__overlay_add_bold_rectangle(wrapper2_rectangle, color=(0, 0, 255))
-							self.__overlay_add_bold_rectangle(wrapper_rectangle, color=(255, 200, 0))
+							self.__overlay_add_bold_rectangle(
+								wrapper2_rectangle, color=self._frame_color('reference_element'))
+							self.__overlay_add_bold_rectangle(
+								wrapper_rectangle, color=self._frame_color('array_element'))
 							return '#[' + wrapper_path2 + ',' + str(r_x) + ']'
 					return None
 		return None
@@ -959,10 +983,10 @@ class Recorder(Thread):
 				except IndexError:
 					continue
 				if r == wrapper_rectangle:
-					self.__overlay_add_bold_rectangle(r, color=(255, 200, 0))
+					self.__overlay_add_bold_rectangle(r, color=self._frame_color('array_element'))
 					unique_array_2d = '#[' + str(r_y) + ',' + str(r_x) + ']'
 				else:
-					self.__overlay_add_bold_rectangle(r, color=(255, 0, 0))
+					self.__overlay_add_bold_rectangle(r, color=self._frame_color('same_path_elements'))
 		return unique_array_2d
 
 	def __mouse_on(self, mouse_event):
@@ -1169,10 +1193,11 @@ class Recorder(Thread):
 						continue
 					if len(elements)==1:
 						unique_wrapper_path = wrapper_path
-						self.__overlay_add_bold_rectangle(wrapper_rectangle, color=(0, 255, 0))
+						self.__overlay_add_bold_rectangle(wrapper_rectangle, color=self._frame_color('unique_element'))
 					else:
 						for e in elements:
-							self.__overlay_add_bold_rectangle(e.rectangle(), color=(255, 0, 0))
+							self.__overlay_add_bold_rectangle(
+								e.rectangle(), color=self._frame_color('same_path_elements'))
 
 				if strategy == Strategy.array_1D and elements:
 					x_new, y_new = win32api.GetCursorPos()
@@ -1276,6 +1301,55 @@ class Recorder(Thread):
 		keyboard_shortcuts = dict(DEFAULT_SHORTCUTS, **value)
 		self._shortcut_keys = _shortcut_keys(keyboard_shortcuts)
 		self._keyboard_shortcuts = keyboard_shortcuts
+
+	@property
+	def colors(self):
+		"""
+		The colors of the frames drawn around the elements, and of the outlines of the element information, by name (see
+		colors.COLORS): (red, green, blue). They are changed in the Settings window.
+
+		:return: A copy of the colors
+		"""
+		return dict(self._colors)
+
+	@colors.setter
+	def colors(self, value):
+		"""
+		It sets the colors: the frames drawn after it have the new colors, and the element information too.
+
+		:param value: The colors, by name. A missing color has its default value.
+		:raises ValueError: if a color is not (red, green, blue), from 0 to 255
+		"""
+		colors = {name: check_color(color) for name, color in dict(DEFAULT_COLORS, **value).items()}
+		self._colors = colors
+		self.element_info_tooltip.set_display(colors, self._transparencies['information'])
+
+	@property
+	def transparencies(self):
+		"""
+		The transparencies, by name (see colors.TRANSPARENCIES), in %: 'frames', the transparency of the frames and of
+		the icons of the modes, and 'information', the transparency of the element information. They are changed in the
+		Settings window.
+
+		:return: A copy of the transparencies
+		"""
+		return dict(self._transparencies)
+
+	@transparencies.setter
+	def transparencies(self, value):
+		"""
+		It sets the transparencies, at once.
+
+		:param value: The transparencies, by name, from 0 (opaque) to 100 (invisible). A missing transparency has its
+			default value.
+		:raises ValueError: if a transparency is not an integer from 0 to 100
+		"""
+		transparencies = {
+			name: check_transparency(transparency)
+			for name, transparency in dict(DEFAULT_TRANSPARENCIES, **value).items()}
+		self._transparencies = transparencies
+		_set_overlay_transparency(self.main_overlay, transparencies['frames'])
+		self.element_info_tooltip.set_display(self._colors, transparencies['information'])
 
 	@property
 	def process_menu_click_mode(self):
