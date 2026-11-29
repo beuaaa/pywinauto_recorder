@@ -1,7 +1,7 @@
 """
 This module contains the settings that the user changes in the Settings window of Pywinauto Recorder: the output folder
-of the recorded scripts, the options of the generated code, and the keyboard shortcuts. They are saved in the
-configuration file 'config.ini'.
+of the recorded scripts, the options of the generated code, the keyboard shortcuts, and the colors and the transparencies
+of the drawings. They are saved in the configuration file 'config.ini'.
 
 The other lines of 'config.ini', like the window filtering read by core.read_config_file, are kept when the settings are
 saved.
@@ -14,6 +14,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .colors import (
+	DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, COLORS, FRAME_COLORS, INFORMATION_COLORS, TRANSPARENCIES, check_color,
+	check_transparency, format_color, parse_color, parse_transparency)
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, normalize_shortcut
 
 __all__ = ['DEFAULT_OUTPUT_FOLDER', 'CONFIG_FILE', 'DEFAULT_CONFIG_TEXT', 'Settings', 'expand_folder',
@@ -38,6 +41,11 @@ _CODE_SECTION = 'generated_code'
 _CODE_COMMENTS = ['# Options of the code written in the recorded scripts (yes or no)']
 _SHORTCUTS_SECTION = 'keyboard_shortcuts'
 _SHORTCUTS_COMMENTS = ['# Keyboard shortcuts, like CTRL+ALT+R (empty: no keyboard shortcut)']
+_COLORS_SECTION = 'colors'
+_COLORS_COMMENTS = [
+	'# Colors of the frames around the elements and of the outlines of the element information, like #00FF00 (red,',
+	'# green and blue), and transparencies in % (0: opaque, 100: invisible)']
+_TRANSPARENCY_SUFFIX = '_transparency'
 
 _SECTION_PATTERN = re.compile(r'^\s*\[(?P<name>[^\]]*)\]')
 _OPTION_PATTERN = re.compile(r'^(?P<indent>\s*)(?P<key>[^=:\s][^=:]*?)\s*[=:]')
@@ -60,6 +68,18 @@ class Settings:
 	"""
 	The keyboard shortcuts of the actions, by action name (see keyboard_shortcuts.ACTIONS): texts like 'CTRL+ALT+R',
 	empty for no keyboard shortcut (Recorder.keyboard_shortcuts).
+	"""
+
+	colors: dict = field(default_factory=lambda: dict(DEFAULT_COLORS))
+	"""
+	The colors of the frames around the elements and of the outlines of the element information, by name (see
+	colors.COLORS): (red, green, blue) (Recorder.colors).
+	"""
+
+	transparencies: dict = field(default_factory=lambda: dict(DEFAULT_TRANSPARENCIES))
+	"""
+	The transparencies of the frames and of the element information, by name (see colors.TRANSPARENCIES), in %: from 0
+	(opaque) to 100 (invisible) (Recorder.transparencies).
 	"""
 
 	@property
@@ -155,7 +175,33 @@ def load_settings(config_file=CONFIG_FILE):
 			print(
 				"Error in '" + str(config_file) + "', keyboard shortcut '" + action.name + "': " + str(error) +
 				" The default keyboard shortcut " + action.default + " is used.")
+	_load_colors(config, settings, config_file)
 	return settings
+
+
+def _load_colors(config, settings, config_file):
+	"""Reads the colors and the transparencies. A value that cannot be read has its default value."""
+	for color in COLORS:
+		text = config.get(_COLORS_SECTION, color.name, fallback=None)
+		if text is None:
+			continue
+		try:
+			settings.colors[color.name] = parse_color(text)
+		except ValueError as error:
+			print(
+				"Error in '" + str(config_file) + "', color '" + color.name + "': " + str(error) +
+				" The default color " + format_color(color.default) + " is used.")
+	for transparency in TRANSPARENCIES:
+		name = transparency.name + _TRANSPARENCY_SUFFIX
+		text = config.get(_COLORS_SECTION, name, fallback=None)
+		if text is None:
+			continue
+		try:
+			settings.transparencies[transparency.name] = parse_transparency(text)
+		except ValueError as error:
+			print(
+				"Error in '" + str(config_file) + "', '" + name + "': " + str(error) + " The default transparency " +
+				str(transparency.default) + " % is used.")
 
 
 def save_settings(settings, config_file=CONFIG_FILE):
@@ -165,7 +211,7 @@ def save_settings(settings, config_file=CONFIG_FILE):
 	:param settings: The settings
 	:param config_file: The configuration file
 	:raises OSError: if the file cannot be written
-	:raises ValueError: if a keyboard shortcut is unknown or not allowed
+	:raises ValueError: if a keyboard shortcut is unknown or not allowed, or if a color or a transparency is not valid
 	"""
 	config_file = Path(config_file)
 	try:
@@ -180,6 +226,7 @@ def save_settings(settings, config_file=CONFIG_FILE):
 	text = _set_options(text, _SHORTCUTS_SECTION, {
 		action.name: normalize_shortcut(settings.keyboard_shortcuts.get(action.name, action.default))
 		for action in ACTIONS}, _SHORTCUTS_COMMENTS)
+	text = _set_options(text, _COLORS_SECTION, _color_options(settings), _COLORS_COMMENTS)
 	try:
 		data = text.encode(encoding)
 	except UnicodeEncodeError:
@@ -192,6 +239,23 @@ def save_settings(settings, config_file=CONFIG_FILE):
 
 def _yes_no(value):
 	return 'yes' if value else 'no'
+
+
+def _color_options(settings):
+	"""
+	Returns the options of the section of the colors, in the order of the Settings window: the colors of the frames and
+	their transparency, then the colors of the element information and its transparency.
+
+	:raises ValueError: if a color or a transparency is not valid
+	"""
+	colors = dict(DEFAULT_COLORS, **settings.colors)
+	transparencies = dict(DEFAULT_TRANSPARENCIES, **settings.transparencies)
+	options = {}
+	for colors_of_a_group, transparency in zip((FRAME_COLORS, INFORMATION_COLORS), TRANSPARENCIES):
+		for color in colors_of_a_group:
+			options[color.name] = format_color(check_color(colors[color.name]))
+		options[transparency.name + _TRANSPARENCY_SUFFIX] = str(check_transparency(transparencies[transparency.name]))
+	return options
 
 
 def _set_options(text, section, options, comments=()):

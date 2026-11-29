@@ -10,11 +10,18 @@ from pywinauto_recorder.core import path_separator, get_wrapper_path, get_entry
 from pywinauto import Desktop
 from win32api import GetSystemMetrics, GetCursorPos
 from time import sleep
-from multiprocessing import Process, Event
-from pywinauto_recorder.recorder import IconSet, _find_common_path, _overlay_add_mode_icon
+from multiprocessing import Process, Event, Array
+from pywinauto_recorder.recorder import IconSet, _find_common_path, _overlay_add_mode_icon, _set_overlay_transparency
+from pywinauto_recorder.colors import DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, overlay_color, to_int, from_int
 
 wrapper_old_info_tip = None
 common_path_info_tip = ''
+
+outline_colors = {name: DEFAULT_COLORS[name] for name in ('element_outline', 'parent_outline')}
+"""
+The colors of the outlines of the element and of its common parent, in the process of the tooltip (see
+ElementInfoTooltip.set_display).
+"""
 
 _TOOLTIP_WIDTH = 500
 """Width of the tooltip, in pixels."""
@@ -156,7 +163,7 @@ def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_
 
 	The tooltip shows, in 3 boxes, the beginning of the path of the element that is common with the previous element,
 	the end of its path, and information about the element. The outline of the element is drawn in blue, and the outline
-	of the ancestor whose path is the common path is drawn in magenta.
+	of the ancestor whose path is the common path is drawn in magenta, by default (see outline_colors).
 
 	:param desktop: The pywinauto Desktop
 	:param info_overlay: The overlay where the tooltip is drawn
@@ -188,8 +195,9 @@ def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_
 
 	info_overlay.clear_all()
 	if parent_wrapper:
-		_add_rectangle(info_overlay, parent_wrapper.rectangle(), thickness=1, color=(255, 0, 255))
-	_add_rectangle(info_overlay, wrapper.rectangle(), thickness=4, color=(0, 0, 255))
+		_add_rectangle(
+			info_overlay, parent_wrapper.rectangle(), thickness=1, color=overlay_color(outline_colors['parent_outline']))
+	_add_rectangle(info_overlay, wrapper.rectangle(), thickness=4, color=overlay_color(outline_colors['element_outline']))
 
 	end_path = get_wrapper_path(wrapper)[len(common_path_info_tip)::]
 	tooltip_height = _text_height(common_path_info_tip, 7.8, 25)
@@ -219,21 +227,57 @@ TOOLTIP_STOP_TIMEOUT = 5
 """Maximum duration, in seconds, of the wait for the end of the process of the tooltip when it is deleted."""
 
 
-def task(info_mode_event, info_mode_quit_event, recorder_process_id=None):
+def _display_values(colors, transparency):
+	"""
+	Returns the values of the display of the tooltip, in the array shared with its process (see set_display): the colors
+	of the outlines of the element and of its common parent, as integers 0xRRGGBB, and the transparency in %.
+	"""
+	return [to_int(colors['element_outline']), to_int(colors['parent_outline']), int(transparency)]
+
+
+def _apply_display(display, version, info_overlay):
+	"""
+	It applies the display of the tooltip changed in the Settings window: the colors of the outlines, and the
+	transparency. The tooltip is drawn again.
+
+	:param display: The array shared with the process of the tooltip: a version number, then the values given by
+		_display_values. None: the default display is kept.
+	:param version: The version number of the display already applied, None at first
+	:param info_overlay: The overlay of the tooltip
+	:return: The version number of the display applied
+	"""
+	global wrapper_old_info_tip
+	if display is None:
+		return version
+	with display.get_lock():
+		values = list(display)
+	if values[0] == version:
+		return version
+	outline_colors['element_outline'], outline_colors['parent_outline'] = from_int(values[1]), from_int(values[2])
+	_set_overlay_transparency(info_overlay, values[3])
+	wrapper_old_info_tip = None  # the tooltip of the element under the mouse cursor is drawn again
+	return values[0]
+
+
+def task(info_mode_event, info_mode_quit_event, recorder_process_id=None, display=None):
 	"""
 	The loop of the process of the tooltip: it displays the tooltip while info_mode_event is set.
 
 	:param info_mode_event: The event set to display the tooltip
 	:param info_mode_quit_event: The event set to end the loop
 	:param recorder_process_id: The process id of Pywinauto Recorder: its windows are not described
+	:param display: The array of the colors of the outlines and of the transparency, shared with the application (see
+		ElementInfoTooltip.set_display)
 	"""
 	global wrapper_old_info_tip
 	global common_path_info_tip
 	screen_width = GetSystemMetrics(0)
-	info_overlay = oaam.Overlay(transparency=0.0)
+	info_overlay = oaam.Overlay(transparency=DEFAULT_TRANSPARENCIES['information'] / 100.0)
 	desktop = Desktop(backend='uia', allow_magic_lookup=False)
+	display_version = None
 	while not info_mode_quit_event.is_set():
 		try:
+			display_version = _apply_display(display, display_version, info_overlay)
 			if info_mode_event.is_set():
 				_display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id)
 			else:
@@ -263,10 +307,26 @@ class ElementInfoTooltip:
 		self.info_mode_quit.clear()
 		self.info_mode = Event()
 		self.info_mode.clear()
+		# The colors of the outlines and the transparency, shared with the process: a version number, then the values
+		self.display = Array('i', [0] + _display_values(DEFAULT_COLORS, DEFAULT_TRANSPARENCIES['information']))
 		# daemon process: it is terminated when the application exits, even if the tooltip was not deleted
 		# It is given the process id of Pywinauto Recorder: the tooltip does not describe the windows of Pywinauto Recorder
-		self.process = Process(target=task, args=(self.info_mode, self.info_mode_quit, os.getpid()), daemon=True)
+		self.process = Process(
+			target=task, args=(self.info_mode, self.info_mode_quit, os.getpid(), self.display), daemon=True)
 		self.process.start()
+
+	def set_display(self, colors, transparency):
+		"""
+		It sets the colors of the outlines of the element and of its common parent, and the transparency of the tooltip:
+		the process of the tooltip applies them at once (Settings window).
+
+		:param colors: The colors, by name (see colors.INFORMATION_COLORS): (red, green, blue). The other colors are
+			not used.
+		:param transparency: The transparency in %, from 0 (opaque) to 100 (invisible)
+		"""
+		with self.display.get_lock():
+			self.display[1:] = _display_values(colors, transparency)
+			self.display[0] += 1
 
 	def show(self):
 		"""It displays the tooltip, with the information about the element under the mouse cursor."""

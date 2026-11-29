@@ -28,26 +28,17 @@ jobs:
       run: flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
     - name: Tests
       run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -v
-    - name: Exit codes of the test of the 'Open' dialog box
-      if: always()
-      run: |
-        foreach ($i in 1..3) {
-          python -m pytest -c tests/pytest.ini tests/tests_app.py -k "choose_file or uninitialize_com" -v
-          echo "exit code ${i}: $LASTEXITCODE"
-        }
-        exit 0
     - name: Screenshots
       if: always()
       env:
         PYTHONPATH: ${{ github.workspace }}
       run: |
-        python ci_preview/file_replay_screenshots.py screenshots
+        python ci_preview/colors_screenshots.py screenshots
     - name: Print the screenshots
       if: always()
       run: |
         python -c "import base64, glob; [print('PNG', f, i, base64.b64encode(open(f, 'rb').read()).decode()[i:i + 50000]) for f in sorted(glob.glob('screenshots/*.png')) for i in range(0, len(base64.b64encode(open(f, 'rb').read())), 50000)]"
-        type screenshots\replay_log.txt
-        python -c "import re; text = open('screenshots/replay_app_output.txt', encoding='utf-8', errors='replace').read(); print('APP EXCEPTIONS', re.findall(r'Windows fatal exception: [^\n]+', text))"
+        type screenshots\colors_log.txt
     - uses: actions/upload-artifact@v4
       if: always()
       with:

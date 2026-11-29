@@ -130,7 +130,8 @@ returned, and the indices are not checked.
 
 While Pywinauto recorder displays information or records, the element under the mouse cursor is colored green when its
 path is unique. Otherwise, the element designated with the ``[]`` operator is colored orange, the other elements that
-match the path are colored red, and the reference element is colored blue (see :doc:`pywinauto_recorder_exe`).
+match the path are colored red, and the reference element is colored blue (see :doc:`pywinauto_recorder_exe`, where
+these colors can be changed).
 
 The position in the element
 ---------------------------
