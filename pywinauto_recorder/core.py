@@ -326,7 +326,7 @@ def find_window_candidates(root_entry, handle=None):
 def filter_window_candidates(window_candidates):
 	"""
 	It filters out windows that are not in the list of admitted windows, or that are in the list of ignored windows
-
+	
 	:param window_candidates: a list of Window objects
 	:return: A list of window candidates that have been filtered.
 	"""

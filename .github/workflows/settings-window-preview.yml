@@ -1,4 +1,4 @@
-# Temporary workflow (not merged): tests of the Settings window and screenshots on a Windows runner
+# Temporary workflow (not merged): what Pywinauto Recorder sees in the tree of the 'Edit bookmark' dialog box of Chrome
 name: Settings window preview
 
 on:
@@ -22,23 +22,18 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install flake8 pytest
         pip install -r requirements.txt
-    - name: Lint with flake8
-      run: flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-    - name: Tests
-      run: python -m pytest -c tests/pytest.ini tests/tests.py -v
-    - name: Screenshots
+    - name: Chrome tree
       if: always()
       env:
         PYTHONPATH: ${{ github.workspace }}
       run: |
-        python ci_preview/filter_screenshots.py screenshots
+        python ci_preview/chrome_tree.py screenshots
     - name: Print the screenshots
       if: always()
       run: |
         python -c "import base64, glob; [print('PNG', f, i, base64.b64encode(open(f, 'rb').read()).decode()[i:i + 50000]) for f in sorted(glob.glob('screenshots/*.png')) for i in range(0, len(base64.b64encode(open(f, 'rb').read())), 50000)]"
-        type screenshots\filter_log.txt
+        type screenshots\chrome_log.txt
     - uses: actions/upload-artifact@v4
       if: always()
       with:
