@@ -13,6 +13,7 @@ the hotkey controls of Windows. Its errors are displayed with the icon error.ico
 import ctypes
 import os
 import threading
+import time
 import traceback
 import webbrowser
 from collections import namedtuple
@@ -27,7 +28,7 @@ from .settings import DEFAULT_OUTPUT_FOLDER, Settings, expand_folder
 
 __all__ = [
 	'TITLE', 'SettingsWindow', 'open_settings_window', 'close_settings_window', 'open_folder', 'choose_folder',
-	'choose_file', 'initialize_com', 'show_error']
+	'choose_file', 'initialize_com', 'uninitialize_com', 'show_error']
 
 TITLE = 'Pywinauto Recorder settings'
 """The title of the Settings window."""
@@ -475,7 +476,7 @@ _file_dialog = None
 
 
 def _file_dialog_interfaces():
-	"""Returns the COM interfaces of the dialog boxes 'Open' and 'Select Folder' of Windows: IFileOpenDialog, IShellItem."""
+	"""Returns the COM interfaces of the dialog boxes that choose a folder or a file: IFileOpenDialog and IShellItem."""
 	global _file_dialog
 	if _file_dialog is not None:
 		return _file_dialog
@@ -567,8 +568,8 @@ def initialize_com():
 	Initializes COM in the calling thread, in a single-threaded apartment: the dialog boxes of Windows that choose a
 	folder or a file need it.
 
-	:return: True if COM must be uninitialized with comtypes.CoUninitialize(), False if COM is already initialized in
-		another mode in this thread
+	:return: True if COM must be uninitialized (see uninitialize_com), False if COM is already initialized in another
+		mode in this thread
 	"""
 	try:
 		import comtypes
@@ -576,6 +577,32 @@ def initialize_com():
 		return True
 	except Exception:  # COM already initialized in another mode in this thread
 		return False
+
+
+SHELL_TASKS_DELAY = 0.5
+"""
+The duration, in seconds, during which the messages of a thread are processed after a dialog box that chooses a folder
+or a file, before COM is uninitialized (see uninitialize_com).
+"""
+
+
+def uninitialize_com(delay=SHELL_TASKS_DELAY):
+	"""
+	Uninitializes COM in the calling thread, after a dialog box that chooses a folder or a file (see initialize_com).
+
+	Before, it processes the messages of the thread during a delay. When the dialog box is closed just after it is
+	displayed, the tasks of the shell that display the folder still call this thread: uninitialized at once, COM ends
+	them with errors (RPC_E_DISCONNECTED). Measured on Windows Server 2025: errors in all the tries without delay, none
+	with 0.5 second.
+
+	:param delay: The duration, in seconds, during which the messages of the thread are processed
+	"""
+	deadline = time.monotonic() + delay
+	while time.monotonic() < deadline:
+		win32gui.PumpWaitingMessages()
+		time.sleep(0.01)
+	import comtypes
+	comtypes.CoUninitialize()
 
 
 def choose_folder(owner=None, initial_folder=None, title=None):

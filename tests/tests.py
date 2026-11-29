@@ -1717,9 +1717,8 @@ def file_replay(monkeypatch, launcher, tmp_path):
 	monkeypatch.setattr(launcher, "_file_replay", None)
 	monkeypatch.setattr(launcher, "choose_file", choose_file)
 	monkeypatch.setattr(launcher, "initialize_com", lambda: replay.com.append("initialize") or True)
+	monkeypatch.setattr(launcher, "uninitialize_com", lambda: replay.com.append("uninitialize"))
 	monkeypatch.setattr(launcher, "show_error", lambda owner, *args, **kwargs: replay.errors.append(args))
-	monkeypatch.setitem(
-		sys.modules, "comtypes", types.SimpleNamespace(CoUninitialize=lambda: replay.com.append("uninitialize")))
 	monkeypatch.chdir(tmp_path)
 	monkeypatch.setattr(sys, "path", list(sys.path))
 	return replay
@@ -3171,6 +3170,26 @@ def test_ctrl_tab_selects_the_next_tab(monkeypatch, tmp_path):
 		assert window.close(2) is None
 
 
+def test_uninitialize_com_processes_the_messages_before(monkeypatch):
+	"""
+	Tests that COM is uninitialized after the messages of the thread are processed during a delay: the tasks of the shell
+	that display the folder of a dialog box closed at once call this thread. Before, they ended with errors.
+	"""
+	from pywinauto_recorder import settings_window
+	calls = []
+	monkeypatch.setattr(settings_window, "win32gui", types.SimpleNamespace(
+		PumpWaitingMessages=lambda: calls.append("messages")))
+	monkeypatch.setitem(sys.modules, "comtypes", types.SimpleNamespace(CoUninitialize=lambda: calls.append("end")))
+	start = time.monotonic()
+	settings_window.uninitialize_com(delay=0.2)
+	assert time.monotonic() - start >= 0.2
+	assert calls[-1] == "end" and calls.count("messages") >= 2 and calls.count("end") == 1
+	calls.clear()
+	settings_window.uninitialize_com(delay=0)
+	assert calls == ["end"]
+	assert settings_window.SHELL_TASKS_DELAY == 0.5
+
+
 def _wait_for_window(class_name, title, timeout=20):
 	"""Returns the handle of a window displayed within the timeout: its class and its title."""
 	deadline = time.time() + timeout
@@ -3200,8 +3219,8 @@ def test_choose_file_returns_the_file_chosen_in_the_open_dialog_box(tmp_path):
 				initial_folder=tmp_path, title="Python file to replay", ok_label="Replay"))
 		finally:
 			if com_initialized:
-				import comtypes
-				comtypes.CoUninitialize()
+				# The dialog box is closed just after it is displayed: the tasks of the shell end before COM
+				settings_window.uninitialize_com()
 
 	win32gui = recorder.win32gui
 

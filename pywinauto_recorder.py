@@ -85,7 +85,7 @@ from pywinauto_recorder.recorder import Recorder, IconSet, _overlay_add_mode_ico
 from pywinauto_recorder.settings import DEFAULT_OUTPUT_FOLDER, load_settings, save_settings  # noqa: E402
 from pywinauto_recorder.keyboard_shortcuts import DEFAULT_SHORTCUTS  # noqa: E402
 from pywinauto_recorder.settings_window import (  # noqa: E402
-	open_settings_window, close_settings_window, open_folder, choose_file, initialize_com, show_error)
+	open_settings_window, close_settings_window, open_folder, choose_file, initialize_com, uninitialize_com, show_error)
 from win32api import GetSystemMetrics, GetCursorPos
 import time
 
@@ -631,7 +631,7 @@ def _choose_and_replay_file(recorder, icons_folder):
 def choose_file_to_replay(initial_folder, icons_folder=None):
 	"""
 	It displays the 'Open' dialog box of Windows to choose a Python file to replay. During the dialog box, COM is
-	initialized in the calling thread, in a single-threaded apartment.
+	initialized in the calling thread, in a single-threaded apartment (see initialize_com and uninitialize_com).
 
 	:param initial_folder: The folder displayed at first
 	:param icons_folder: The folder of the icons, for the error message
@@ -647,8 +647,7 @@ def choose_file_to_replay(initial_folder, icons_folder=None):
 		return None
 	finally:
 		if com_initialized:
-			import comtypes
-			comtypes.CoUninitialize()
+			uninitialize_com()
 
 
 def _show_replay_error(icons_folder, instruction, details):
