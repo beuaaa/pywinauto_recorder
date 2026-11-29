@@ -58,7 +58,7 @@ The window has 3 tabs, "General", "Keyboard shortcuts" and "Colors": CTRL+TAB se
 has:
 
 - **Generated code**: how your actions are written in the recorded script. Under each option, the window displays the
-  code that the option writes.
+  code that the option writes, in gray when the option is not checked.
 
   - "Position of the click in the element, in %" writes where you clicked in the element, otherwise the clicks are at the
     center of the elements: ``click("...||Button%(25.00,-50.00)")`` (see :doc:`element_paths`). The code copied with
