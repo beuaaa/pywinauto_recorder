@@ -1110,9 +1110,10 @@ def test_the_tabs_have_no_icon_and_the_sections_have_their_icon():
 
 def test_colors_page_template():
 	"""
-	Tests the template of the page "Colors": a button by color in the order of colors.COLORS, the label of each button
-	and of each trackbar just before it (its name for the accessibility tools), and the previews on the right of the
-	controls of their group, in the page.
+	Tests the template of the page "Colors": a button by color in the order of colors.COLORS, which displays its
+	color only (a bitmap, without the code of the color), the label of each button and of each trackbar just before
+	it, and the previews on the right of the controls of their group, in the page. The text of a button, not displayed,
+	is the label of its color: its name for the accessibility tools.
 	"""
 	from pywinauto_recorder import settings_window as sw
 	header, *controls = sw.SettingsWindow._colors_template()
@@ -1121,10 +1122,14 @@ def test_colors_page_template():
 	rects = {control[2]: control[3] for control in controls}
 	buttons = [row.button_id for row in sw._COLOR_ROWS]
 	assert [control[1] for control in controls if control[2] in buttons] == [
-		recorder_colors.format_color(color.default) for color in recorder_colors.COLORS]
+		color.label for color in recorder_colors.COLORS]
+	assert not any(control[1].startswith("#") for control in controls)
 	for row in sw._COLOR_ROWS:
 		assert ids.index(row.label_id) == ids.index(row.button_id) - 1
 		assert controls[ids.index(row.label_id)][1] == row.color.label
+		style = controls[ids.index(row.button_id)][4]
+		if isinstance(style, int):  # win32con is replaced on the other systems
+			assert style & 0x0080  # BS_BITMAP: the text of the button is not displayed
 	for row in sw._TRANSPARENCY_ROWS:
 		assert ids.index(row.label_id) == ids.index(row.trackbar_id) - 1
 		assert controls[ids.index(row.trackbar_id)][0] == "msctls_trackbar32"
@@ -1193,6 +1198,103 @@ def test_custom_colors_of_the_color_dialog():
 	custom_colors = list(sw._default_custom_colors())
 	assert custom_colors[:5] == [0x00FF00, 0x00C8FF, 0xFF0000, 0x0000FF, 0xFF00FF]  # COLORREF: 0x00BBGGRR
 	assert custom_colors[5:] == [0xFFFFFF] * 11
+
+
+def test_color_button_displays_a_rectangle_of_its_color(monkeypatch):
+	"""
+	Tests that a button of the tab "Colors" displays a rectangle of its color, with a gray border, as large as the
+	inside of the button without its margins, and not the code of the color: the text of the button, its name for the
+	accessibility tools, does not change. The previous rectangle is deleted.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	bitmaps, images, brushes, deleted = [], [], [], []
+
+	def get_client_rect(control, rect):
+		rect._obj.right, rect._obj.bottom = 152, 39  # 58 x 14 dialog units at 150 %
+		return True
+
+	def create_compatible_bitmap(hdc, width, height):
+		bitmaps.append((width, height))
+		return 100 + len(bitmaps)
+
+	functions = types.SimpleNamespace(
+		GetDpiForWindow=lambda hwnd: 144, GetClientRect=get_client_rect, GetDC=lambda hwnd: "hdc",
+		ReleaseDC=lambda hwnd, hdc: 1, CreateCompatibleDC=lambda hdc: "memory hdc",
+		CreateCompatibleBitmap=create_compatible_bitmap, SelectObject=lambda hdc, gdi_object: "old bitmap",
+		CreateSolidBrush=lambda color: ("brush", color), FillRect=lambda hdc, rect, brush: brushes.append(brush),
+		FrameRect=lambda hdc, rect, brush: brushes.append(brush), GetSysColorBrush=lambda index: ("system", index),
+		DeleteObject=deleted.append, DeleteDC=lambda hdc: True,
+		SendMessageW=lambda hwnd, message, wparam, lparam: images.append((hwnd, message, wparam, lparam)))
+	monkeypatch.setattr(sw, "_windows_functions", lambda: functions)
+	window = sw.SettingsWindow(Settings())
+	row = sw._COLOR_ROWS[0]
+	for color in ((1, 2, 3), (255, 255, 255)):
+		window._set_color(row, color, button=42)
+	assert bitmaps == [(152 - 2 * 9, 39 - 2 * 8)] * 2  # margins of 6 and 5 pixels at 100 %
+	border = ("system", sw._COLOR_GRAYTEXT)
+	assert brushes == [("brush", 0x030201), border, ("brush", 0xFFFFFF), border]
+	assert images == [(42, sw._BM_SETIMAGE, sw._IMAGE_BITMAP, 101), (42, sw._BM_SETIMAGE, sw._IMAGE_BITMAP, 102)]
+	assert deleted == [("brush", 0x030201), ("brush", 0xFFFFFF), 101]
+	assert (window._colors[row.color.name], window._swatches) == ((255, 255, 255), {row.button_id: 102})
+
+
+@pytest.mark.parametrize("high_contrast", [False, True])
+def test_code_sample_is_gray_when_its_option_is_not_checked(monkeypatch, high_contrast):
+	"""
+	Tests the colors of the code samples of the tab "General": the code of an option that is not checked is gray, like
+	the code of the options that are not implemented yet, also with a high contrast theme, with the colors of the theme.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	menu_click, = [option for option in sw._CODE_OPTIONS if option.name == "menu_click"]
+	system_colors = {sw._COLOR_GRAYTEXT: 0x6D6D6D, sw._COLOR_BTNTEXT: 0x000001, sw._COLOR_BTNFACE: 0xF0F0F0}
+	drawn = {}
+
+	def send_message(control, message, wparam, lparam):
+		checked = message == sw._BM_GETCHECK and control == ("page", menu_click.check_box_id)
+		return sw._BST_CHECKED if checked else 0
+
+	functions = types.SimpleNamespace(
+		GetDlgCtrlID=lambda control: control, GetDlgItem=lambda page, control_id: (page, control_id),
+		SendMessageW=send_message, GetSysColor=system_colors.__getitem__,
+		SetTextColor=lambda hdc, color: drawn.update(text=color),
+		SetBkColor=lambda hdc, color: drawn.update(background=color), CreateSolidBrush=lambda color: ("brush", color))
+	monkeypatch.setattr(sw, "_windows_functions", lambda: functions)
+	window = sw.SettingsWindow(Settings())
+	window._high_contrast = high_contrast
+	colors = []
+	for option in sw._CODE_OPTIONS:
+		drawn.clear()
+		brush = window._on_ctl_color_static("page", 0x0138, "hdc", option.code_id)  # WM_CTLCOLORSTATIC
+		assert brush == ("brush", drawn["background"])
+		colors.append((drawn["text"], drawn["background"]))
+	if high_contrast:
+		gray, normal = (0x6D6D6D, 0xF0F0F0), (0x000001, 0xF0F0F0)
+	else:
+		gray, normal = (0x6D6D6D, sw._rgb(236, 236, 236)), (sw._rgb(51, 51, 51), sw._rgb(230, 230, 230))
+	assert [option.name for option in sw._CODE_OPTIONS] == [
+		"relative_coordinates", "menu_click", "set_text", "set_combobox"]
+	assert colors == [gray, normal, gray, gray]
+
+
+def test_click_on_a_check_box_draws_its_code_sample_again(monkeypatch):
+	"""
+	Tests that a click on the check box of an option draws its code sample again: it is gray when the option is not
+	checked.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	invalidated = []
+	functions = types.SimpleNamespace(
+		GetDlgItem=lambda dialog, control_id: (dialog, control_id) if dialog == "general page" else 0,
+		InvalidateRect=lambda control, rect, erase: invalidated.append((control, rect, erase)))
+	monkeypatch.setattr(sw, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(sw.win32con, "BN_CLICKED", 0, raising=False)
+	window = sw.SettingsWindow(Settings())
+	window.hwnd, window.pages = "window", ["general page", "shortcuts page", "colors page"]
+	implemented = [option for option in sw._CODE_OPTIONS if option.implemented]
+	for option in implemented:
+		check_box = ("general page", option.check_box_id)
+		assert window._on_command("general page", 0x0111, option.check_box_id, check_box)  # WM_COMMAND, BN_CLICKED
+	assert invalidated == [(("general page", option.code_id), None, True) for option in implemented]
 
 
 def test_message_filter_of_the_settings_window_ignores_the_other_windows(monkeypatch):
@@ -3508,6 +3610,14 @@ def test_open_settings_saves_and_applies_the_new_settings(monkeypatch, tmp_path)
 _windows_only = pytest.mark.skipif(sys.platform != "win32", reason="the Settings window is a window of Windows")
 
 
+class _BITMAP(ctypes.Structure):
+	"""The structure BITMAP of Windows: the size of a bitmap."""
+	_fields_ = [
+		("bmType", ctypes.c_long), ("bmWidth", ctypes.c_long), ("bmHeight", ctypes.c_long),
+		("bmWidthBytes", ctypes.c_long), ("bmPlanes", ctypes.c_ushort), ("bmBitsPixel", ctypes.c_ushort),
+		("bmBits", ctypes.c_void_p)]
+
+
 class _DisplayedSettingsWindow:
 	"""A Settings window displayed in its own thread, like with "Settings..." in the tray menu."""
 
@@ -3542,6 +3652,29 @@ class _DisplayedSettingsWindow:
 
 	def check(self, name, checked):
 		recorder.win32gui.SendMessage(self.check_box(name), self.module._BM_SETCHECK, 1 if checked else 0, 0)
+
+	def toggle(self, name):
+		"""Clicks on the check box of an option: its page receives the notification of the click."""
+		self.check(name, not self.is_checked(name))
+		self.click(recorder.win32gui.GetDlgCtrlID(self.check_box(name)))
+
+	def code_colors(self, name):
+		"""
+		Returns the colors of the code sample of an option, given by its page to draw it (WM_CTLCOLORSTATIC): (text,
+		background), like 0x00BBGGRR.
+		"""
+		option, = [option for option in self.module._CODE_OPTIONS if option.name == name]
+		code = self.item(option.code_id)
+		win, gdi32 = self.module._windows_functions(), ctypes.WinDLL("gdi32")
+		for function in (gdi32.GetTextColor, gdi32.GetBkColor):
+			function.restype, function.argtypes = ctypes.c_uint32, (ctypes.c_void_p,)
+		hdc = win.CreateCompatibleDC(None)
+		try:
+			brush = recorder.win32gui.SendMessage(recorder.win32gui.GetParent(code), 0x0138, hdc, code)
+			assert brush, "The code sample of " + name + " has no background."
+			return gdi32.GetTextColor(hdc), gdi32.GetBkColor(hdc)
+		finally:
+			win.DeleteDC(hdc)
 
 	def click(self, button_id, wait=True):
 		"""Clicks on a button: the window, or the page of the button, receives the notification of the click."""
@@ -3586,9 +3719,36 @@ class _DisplayedSettingsWindow:
 		row, = [row for row in self.module._COLOR_ROWS if row.color.name == name]
 		return row
 
+	def swatch(self, name):
+		"""
+		Returns the rectangle displayed by the button of a color: the color of its center, (red, green, blue), and its
+		size in pixels.
+		"""
+		win = self.module._windows_functions()
+		button = self.item(self.color_row(name).button_id)
+		bitmap = recorder.win32gui.SendMessage(button, 0x00F6, self.module._IMAGE_BITMAP, 0)  # BM_GETIMAGE
+		assert bitmap, "The button of the color " + name + " displays no rectangle."
+		size = _BITMAP()
+		assert win.GetObjectW(bitmap, ctypes.sizeof(size), ctypes.byref(size))
+		get_pixel = ctypes.WinDLL("gdi32").GetPixel
+		get_pixel.restype, get_pixel.argtypes = ctypes.c_uint32, (ctypes.c_void_p, ctypes.c_int, ctypes.c_int)
+		hdc = win.CreateCompatibleDC(None)
+		try:
+			deadline = time.time() + 5
+			old_bitmap = win.SelectObject(hdc, bitmap)
+			while not old_bitmap:  # the bitmap is in another device context while the button is drawn
+				assert time.time() < deadline, "The rectangle of the color " + name + " cannot be read."
+				time.sleep(0.01)
+				old_bitmap = win.SelectObject(hdc, bitmap)
+			pixel = get_pixel(hdc, size.bmWidth // 2, size.bmHeight // 2)
+			win.SelectObject(hdc, old_bitmap)
+		finally:
+			win.DeleteDC(hdc)
+		return (pixel & 0xFF, (pixel >> 8) & 0xFF, (pixel >> 16) & 0xFF), (size.bmWidth, size.bmHeight)
+
 	def color(self, name):
-		"""Returns the code of a color displayed on its button, like '#00FF00'."""
-		return recorder.win32gui.GetWindowText(self.item(self.color_row(name).button_id))
+		"""Returns the color displayed by its button: (red, green, blue)."""
+		return self.swatch(name)[0]
 
 	def transparency_row(self, name):
 		row, = [row for row in self.module._TRANSPARENCY_ROWS if row.transparency.name == name]
@@ -3632,6 +3792,26 @@ def test_settings_window_displays_the_settings(tmp_path):
 		for name in ("set_text", "set_combobox"):
 			assert not recorder.win32gui.IsWindowEnabled(window.check_box(name))
 		assert recorder.win32gui.GetWindowText(window.window.hwnd) == window.module.TITLE
+	finally:
+		assert window.close(2) is None  # IDCANCEL
+
+
+@_windows_only
+def test_settings_window_grays_the_code_of_the_options_that_are_not_checked(tmp_path):
+	"""
+	Tests that the code sample of an option is gray when the option is not checked, like the code of the options that
+	are not implemented yet, and that it changes with a click on the check box of the option.
+	"""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path), relative_coordinates=False, menu_click=True))
+	try:
+		module = window.module
+		gray = (module._windows_functions().GetSysColor(module._COLOR_GRAYTEXT), module._rgb(236, 236, 236))
+		normal = (module._rgb(51, 51, 51), module._rgb(230, 230, 230))
+		names = [option.name for option in module._CODE_OPTIONS]
+		assert [window.code_colors(name) for name in names] == [gray, normal, gray, gray]
+		for name in ("relative_coordinates", "menu_click"):
+			window.toggle(name)
+		assert [window.code_colors(name) for name in names] == [normal, gray, gray, gray]
 	finally:
 		assert window.close(2) is None  # IDCANCEL
 
@@ -3826,7 +4006,8 @@ def test_settings_window_refuses_the_wrong_keyboard_shortcuts(monkeypatch, tmp_p
 def test_settings_window_displays_the_colors(tmp_path):
 	"""
 	Tests that the tab "Colors" displays the colors and the transparencies of the settings, and that its Default button
-	gives back the default ones.
+	gives back the default ones. Each button displays a rectangle of its color, as large as the inside of the button,
+	without the code of the color: its text, not displayed, is the label of its color.
 	"""
 	settings = Settings(str(tmp_path))
 	settings.colors.update(unique_element=(1, 2, 3), parent_outline=(255, 255, 255))
@@ -3834,14 +4015,19 @@ def test_settings_window_displays_the_colors(tmp_path):
 	window = _DisplayedSettingsWindow(settings)
 	window.select_tab(2)
 	assert [window.color(color.name) for color in recorder_colors.COLORS] == [
-		"#010203", "#FFC800", "#0000FF", "#FF0000", "#0000FF", "#FFFFFF"]
+		(1, 2, 3), (255, 200, 0), (0, 0, 255), (255, 0, 0), (0, 0, 255), (255, 255, 255)]
 	assert (window.transparency("frames"), window.transparency("information")) == ((25, "25 %"), (0, "0 %"))
 	module = window.module
-	for row in module._COLOR_ROWS:  # a rectangle of the color on each button
-		assert recorder.win32gui.SendMessage(window.item(row.button_id), 0x00F6, module._IMAGE_BITMAP, 0)  # BM_GETIMAGE
+	for row in module._COLOR_ROWS:
+		button = window.item(row.button_id)
+		left, top, right, bottom = recorder.win32gui.GetClientRect(button)
+		margin_x, margin_y = (module._scaled(margin, module._window_dpi(button)) for margin in module._SWATCH_MARGINS)
+		assert window.swatch(row.color.name)[1] == (right - left - 2 * margin_x, bottom - top - 2 * margin_y)
+		assert recorder.win32gui.GetWindowText(button) == row.color.label
+		assert recorder.win32gui.GetWindowLong(button, -16) & 0x0080  # GWL_STYLE, BS_BITMAP: the text is not displayed
 	window.click(module.IDC_COLORS_DEFAULT)
 	assert [window.color(color.name) for color in recorder_colors.COLORS] == [
-		recorder_colors.format_color(color.default) for color in recorder_colors.COLORS]
+		color.default for color in recorder_colors.COLORS]
 	assert (window.transparency("frames"), window.transparency("information")) == ((40, "40 %"), (0, "0 %"))
 	new_settings = window.close(1)  # IDOK
 	assert (new_settings.colors, new_settings.transparencies) == (
@@ -3868,7 +4054,7 @@ def test_settings_window_ok_gives_the_new_colors(monkeypatch, tmp_path):
 	for name in ("same_path_elements", "same_path_elements"):
 		window.click(window.color_row(name).button_id)
 	assert chosen == [(window.window.hwnd, (255, 0, 0)), (window.window.hwnd, (10, 20, 30))]
-	assert window.color("same_path_elements") == "#0A141E"
+	assert window.color("same_path_elements") == (10, 20, 30)
 	window.move_trackbar("information", 70)
 	assert window.transparency("information") == (70, "70 %")
 	new_settings = window.close(1)  # IDOK
