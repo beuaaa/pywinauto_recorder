@@ -27,7 +27,7 @@ import win32gui
 
 from .colors import (
 	COLORS, DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, FRAME_COLORS, INFORMATION_COLORS, TRANSPARENCIES, check_color,
-	check_transparency, format_color, mix)
+	check_transparency, mix)
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, find_problem, from_hotkey, parse_shortcut, to_hotkey
 from .settings import DEFAULT_OUTPUT_FOLDER, Settings, expand_folder
 
@@ -149,6 +149,11 @@ _CHECK_BOX_SIZE = 24
 """The size of the boxes of the check boxes, in pixels at 100 % (the box of a standard check box is 13 pixels)."""
 _CHECK_BOX_GAP = 8
 """The space between the box and the text of the check boxes, in pixels at 100 %."""
+_SWATCH_MARGINS = (6, 5)
+"""
+The space between the border of a button of the tab "Colors" and the rectangle of its color, horizontally and
+vertically, in pixels at 100 %.
+"""
 
 _BUTTON = 0x0080  # the classes of the controls of the dialog template
 _EDIT = 0x0081
@@ -947,7 +952,10 @@ class SettingsWindow(object):
 		self.hwnd = None
 		"""The handle of the window while it is displayed."""
 		self.pages = []
-		"""The handles of the pages of the tabs while the window is displayed: GENERAL_PAGE and SHORTCUTS_PAGE."""
+		"""
+		The handles of the pages of the tabs while the window is displayed: GENERAL_PAGE, SHORTCUTS_PAGE and
+		COLORS_PAGE.
+		"""
 		self.result = None
 		"""The new settings, after the OK button is pressed."""
 		self.thread = None
@@ -1127,6 +1135,8 @@ class SettingsWindow(object):
 		child = win32con.WS_CHILD | win32con.WS_VISIBLE
 		tab_stop = child | win32con.WS_TABSTOP
 		text = child | win32con.SS_LEFTNOWORDWRAP | win32con.SS_NOPREFIX | win32con.SS_ENDELLIPSIS
+		# A button displays its color only: its text is not displayed, it is its name for the accessibility tools
+		color_button = tab_stop | win32con.BS_PUSHBUTTON | win32con.BS_BITMAP
 		template = cls._page_template()
 		rows = {row.color.name: row for row in _COLOR_ROWS}
 
@@ -1145,7 +1155,7 @@ class SettingsWindow(object):
 			for color in colors:
 				row = rows[color.name]
 				add(_STATIC, color.label, row.label_id, (40, y + 3, 84, 10), text)
-				add(_BUTTON, format_color(color.default), row.button_id, (126, y, 58, 14), tab_stop | win32con.BS_PUSHBUTTON)
+				add(_BUTTON, color.label, row.button_id, (126, y, 58, 14), color_button)
 				y += 16
 			# The label is just before the trackbar: it is its name for the accessibility tools
 			add(_STATIC, transparency_row.transparency.label, transparency_row.label_id, (40, y + 3, 44, 10), text)
@@ -1306,11 +1316,10 @@ class SettingsWindow(object):
 			win.InvalidateRect(item(preview_id), None, False)
 
 	def _set_color(self, row, color, button=None):
-		"""Displays a color on its button: its code, like #00FF00, and a rectangle of the color."""
+		"""Displays a color on its button: a rectangle of the color."""
 		win = _windows_functions()
 		button = button or self._item(row.button_id)
 		self._colors[row.color.name] = color
-		win.SetWindowTextW(button, format_color(color))
 		swatch = self._swatch(button, color)
 		win.SendMessageW(button, _BM_SETIMAGE, _IMAGE_BITMAP, swatch or 0)
 		previous = self._swatches.pop(row.button_id, None)
@@ -1321,10 +1330,17 @@ class SettingsWindow(object):
 
 	@staticmethod
 	def _swatch(control, color):
-		"""Returns a bitmap of a color, with a gray border so that a white color is visible. It must be deleted."""
+		"""
+		Returns a bitmap of a color as large as the inside of its button, with a gray border so that a white color is
+		visible. It must be deleted.
+		"""
 		win = _windows_functions()
 		dpi = _window_dpi(control)
-		width, height = _scaled(24, dpi), _scaled(12, dpi)
+		client = _RECT()
+		win.GetClientRect(control, ctypes.byref(client))
+		margin_x, margin_y = (_scaled(margin, dpi) for margin in _SWATCH_MARGINS)
+		width = max(4, client.right - client.left - 2 * margin_x)
+		height = max(4, client.bottom - client.top - 2 * margin_y)
 		hdc = win.GetDC(control)
 		try:
 			memory_dc = win.CreateCompatibleDC(hdc)
@@ -1332,9 +1348,10 @@ class SettingsWindow(object):
 		finally:
 			win.ReleaseDC(control, hdc)
 		if not memory_dc or not bitmap:
-			if memory_dc:
-				win.DeleteDC(memory_dc)
-			return bitmap or None
+			for gdi_object, delete in ((bitmap, win.DeleteObject), (memory_dc, win.DeleteDC)):
+				if gdi_object:
+					delete(gdi_object)
+			return None
 		old_bitmap = win.SelectObject(memory_dc, bitmap)
 		rect = _RECT(0, 0, width, height)
 		brush = win.CreateSolidBrush(_rgb(*color))
@@ -1590,27 +1607,43 @@ class SettingsWindow(object):
 		win.FillRect(hdc, ctypes.byref(rect), win.GetSysColorBrush(_COLOR_BTNFACE))
 
 	def _on_ctl_color_static(self, hwnd, msg, hdc, control):
-		"""Colors the titles, the descriptions and the code samples, except with a high contrast theme."""
-		if self._high_contrast:
-			return 0
+		"""
+		Colors the titles, the descriptions and the code samples. With a high contrast theme, only the code samples are
+		colored, with the colors of the theme.
+		"""
 		win = _windows_functions()
 		control_id = win.GetDlgCtrlID(control)
+		if control_id in _CODE_IDS:
+			text_color, background = self._code_sample_colors(hwnd, _CODE_IDS[control_id])
+			win.SetTextColor(hdc, text_color)
+			win.SetBkColor(hdc, background)
+			return self._brush(background)
+		if self._high_contrast:
+			return 0
 		if control_id in _TITLE_IDS:
 			win.SetTextColor(hdc, win.GetSysColor(_COLOR_HOTLIGHT))
 		elif control_id in _TEXT_IDS:
 			win.SetTextColor(hdc, _rgb(96, 96, 96))
-		elif control_id in _CODE_IDS:
-			implemented = _CODE_IDS[control_id].implemented
-			background = _rgb(230, 230, 230) if implemented else _rgb(236, 236, 236)
-			win.SetTextColor(hdc, _rgb(51, 51, 51) if implemented else win.GetSysColor(_COLOR_GRAYTEXT))
-			win.SetBkColor(hdc, background)
-			return self._brush(background)
 		else:
 			return 0
 		# The text is drawn on the background of the page
 		self._draw_page_background(control, hdc)
 		win.SetBkMode(hdc, _TRANSPARENT)
 		return win.GetStockObject(_NULL_BRUSH)
+
+	def _code_sample_colors(self, page, option):
+		"""
+		Returns the colors of the code sample of an option, (text, background): the code is gray when the option is not
+		checked, like the code of the options that are not implemented yet.
+		"""
+		win = _windows_functions()
+		check_box = win.GetDlgItem(page, option.check_box_id)
+		checked = option.implemented and win.SendMessageW(check_box, _BM_GETCHECK, 0, 0) == _BST_CHECKED
+		if self._high_contrast:
+			return win.GetSysColor(_COLOR_BTNTEXT if checked else _COLOR_GRAYTEXT), win.GetSysColor(_COLOR_BTNFACE)
+		if checked:
+			return _rgb(51, 51, 51), _rgb(230, 230, 230)
+		return win.GetSysColor(_COLOR_GRAYTEXT), _rgb(236, 236, 236)
 
 	def _on_notify(self, hwnd, msg, wparam, lparam):
 		"""Displays the page of the selected tab, and draws the check boxes: a large box with the icon check.ico."""
@@ -1685,6 +1718,10 @@ class SettingsWindow(object):
 				open_folder(folder)
 			except OSError as error:
 				self._error('The folder cannot be opened', str(folder) + '\n\n' + str(error))
+		elif control_id in _CHECK_BOX_IDS:  # the code sample of the option is drawn again, gray if it is not checked
+			code = self._item(_CHECK_BOX_IDS[control_id].code_id)
+			if code:
+				_windows_functions().InvalidateRect(code, None, True)
 		elif control_id == IDC_DEFAULT:
 			_windows_functions().SetWindowTextW(self._item(IDC_FOLDER_EDIT), str(DEFAULT_OUTPUT_FOLDER))
 		elif control_id == IDC_SHORTCUTS_DEFAULT:
