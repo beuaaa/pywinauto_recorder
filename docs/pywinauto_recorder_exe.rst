@@ -55,10 +55,6 @@ Settings
 Click on "Settings..." in the tray menu to open the Settings window. Press OK to save and apply the settings.
 The window has 2 tabs, "General" and "Keyboard shortcuts": CTRL+TAB selects the next tab. The tab "General" has:
 
-- **Output folder**: each recording is saved in a new file "recorded <date>.py" of this folder. "Browse..." chooses
-  another folder, "Open" opens it in the Explorer, and "Default" gives back the default folder, "Pywinauto recorder" in
-  your home folder. If the output folder cannot be written, on a disconnected drive for example, the script is saved in
-  the default folder.
 - **Generated code**: how your actions are written in the recorded script. Under each option, the window displays the
   code that the option writes.
 
@@ -69,6 +65,10 @@ The window has 2 tabs, "General" and "Keyboard shortcuts": CTRL+TAB selects the 
     :func:`~pywinauto_recorder.player.menu_click`: ``menu_click("File->Save As...")``.
   - "Text typed in an edit box in one instruction" (:func:`~pywinauto_recorder.player.set_text`) and "Combo box
     selection in one instruction" (:func:`~pywinauto_recorder.player.set_combobox`) are not implemented yet.
+- **Output folder**: each recording is saved in a new file "recorded <date>.py" of this folder. "Browse..." chooses
+  another folder, "Open" opens it in the Explorer, and "Default" gives back the default folder, "Pywinauto recorder" in
+  your home folder. If the output folder cannot be written, on a disconnected drive for example, the script is saved in
+  the default folder.
 
 The settings are saved in the file "config.ini" of the "Pywinauto recorder" folder in your home folder, in the sections
 ``[output]``, ``[generated_code]`` and ``[keyboard_shortcuts]``. This file also has the window filtering, in the section
