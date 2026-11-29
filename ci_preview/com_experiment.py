@@ -27,7 +27,7 @@ def pump_messages(until, timeout):
 	return until()
 
 
-def run_variant(variant, action):
+def run_variant(variant, action, delay):
 	import pywinauto  # noqa: F401 (the main thread is in the MTA, like in Pywinauto Recorder)
 	import comtypes
 	import win32gui
@@ -50,7 +50,7 @@ def run_variant(variant, action):
 		while not dialog and time.time() < deadline:
 			dialog = win32gui.FindWindow("#32770", TITLE)
 			time.sleep(0.1)
-		time.sleep(1.5)  # the dialog box displays the folder: the background tasks of the shell are started
+		time.sleep(delay)  # the dialog box displays the folder: the background tasks of the shell are started
 		if action == "ok":
 			file_name, = descendants(dialog, "ComboBoxEx32", 0x047C)
 			edit = descendants(file_name, "Edit")[0]
@@ -74,6 +74,9 @@ def run_variant(variant, action):
 		log.append(("chosen", chosen, round(time.time() - start, 2)))
 		if variant == "thread_ref":
 			log.append(("count after the dialog", count.value))
+			counts = [count.value]
+			pump_messages(lambda: counts.append(count.value) or False, 0.5)
+			log.append(("max count in 0.5 s", max(counts)))
 			shlwapi.SHSetThreadRef(None)
 			del thread_ref  # Release
 			log.append(("count after release", count.value))
@@ -95,25 +98,27 @@ def run_variant(variant, action):
 
 
 def main():
-	for variant in ("now", "pump", "thread_ref", "no_uninitialize"):
-		for action in ("ok", "cancel"):
-			for attempt in range(2):
+	cases = [(variant, action, "0", "-X faulthandler") for variant in ("now", "pump", "thread_ref") for action in ("ok", "cancel")]
+	cases += [("now", "ok", "0", ""), ("now", "ok", "0.5", "-X faulthandler"), ("now", "cancel", "0.5", "-X faulthandler")]
+	for variant, action, delay, options in cases:
+			for attempt in range(3):
 				start = time.time()
 				try:
 					process = subprocess.run(
-						[sys.executable, "-X", "faulthandler", __file__, variant, action], capture_output=True, text=True,
-						timeout=120)
+						[sys.executable] + options.split() + [__file__, variant, action, delay], capture_output=True,
+						text=True, timeout=120)
 					output, code = process.stdout + process.stderr, process.returncode
 				except subprocess.TimeoutExpired as error:
 					output, code = str(error.stdout) + str(error.stderr), "timeout"
 				codes = re.findall(r"Windows fatal exception: ([^\n]+)", output)
 				log_line = [line for line in output.splitlines() if line.startswith("LOG")]
-				print("RESULT", variant, action, attempt, "exit code:", code, "duration:", round(time.time() - start, 1),
+				print("RESULT", variant, action, "delay", delay, options or "no faulthandler", attempt, "exit code:", code,
+				      "duration:", round(time.time() - start, 1),
 				      "exceptions:", sorted(set(codes)), len(codes), log_line, flush=True)
 
 
 if __name__ == "__main__":
-	if len(sys.argv) == 3:
-		run_variant(sys.argv[1], sys.argv[2])
+	if len(sys.argv) == 4:
+		run_variant(sys.argv[1], sys.argv[2], float(sys.argv[3]))
 	else:
 		main()
