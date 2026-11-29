@@ -118,17 +118,21 @@ def open_editor():
 	time.sleep(1.5)
 	choose = None
 	for top in desktop.windows():
-		if top.process_id() != browser_pid:
+		try:
+			elements = top.descendants()
+		except Exception:
 			continue
-		items = top.descendants(control_type="MenuItem") + top.descendants(control_type="ListItem")
-		say("window of Chrome:", repr(top.window_text()), top.element_info.class_name, "| items:",
-		    [i.window_text() for i in items][:30])
-		choose = choose or next((i for i in items if i.window_text().startswith("Choose another folder")), None)
+		named = [e for e in elements if e.window_text().startswith("Choose another folder")]
+		if named:
+			say("found in", repr(top.window_text()), top.element_info.class_name, ":",
+			    [(e.window_text(), e.element_info.control_type, str(e.rectangle())) for e in named])
+			choose = choose or named[0]
 	shot("c0_folders")
 	if choose is not None:
 		choose.click_input()
 	else:
-		pywinauto.keyboard.send_keys("{END}{ENTER}")
+		say("'Choose another folder...' is not found: DOWN and ENTER")
+		pywinauto.keyboard.send_keys("{DOWN}{ENTER}")
 	editor = wait_for(lambda: next((w for w in desktop.windows() if w.window_text() == "Edit bookmark"), None), 20)
 	say("editor:", editor)
 	time.sleep(2)
