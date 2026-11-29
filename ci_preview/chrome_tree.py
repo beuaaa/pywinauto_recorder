@@ -133,8 +133,20 @@ def open_editor():
 	else:
 		say("'Choose another folder...' is not found: DOWN and ENTER")
 		pywinauto.keyboard.send_keys("{DOWN}{ENTER}")
-	editor = wait_for(lambda: next((w for w in desktop.windows() if w.window_text() == "Edit bookmark"), None), 20)
-	say("editor:", editor)
+	time.sleep(3)
+	shot("c0_after_choose")
+
+	def window_with_a_tree():
+		for top in desktop.windows():
+			if top.process_id() == browser_pid and top.descendants(control_type="Tree"):
+				return top
+		return None
+
+	editor = wait_for(window_with_a_tree, 20)
+	for top in desktop.windows():
+		if top.process_id() == browser_pid:
+			say("window of Chrome:", repr(top.window_text()), top.element_info.class_name, top.rectangle())
+	say("editor:", editor, editor.element_info.class_name if editor else None)
 	time.sleep(2)
 	shot("c1_editor", editor.handle)
 
