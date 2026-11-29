@@ -110,16 +110,25 @@ def open_editor():
 	pywinauto.keyboard.send_keys("^d")
 	time.sleep(3)
 	browser_pid = window.process_id()
-	more = None
+	shot("c0_bookmark_added")
+	# The folder of the bookmark: its list ends with "Choose another folder...", which opens the 'Edit bookmark' dialog box
+	combo_box = next(c for c in window.descendants(control_type="ComboBox"))
+	say("combo box:", repr(combo_box.window_text()), combo_box.rectangle())
+	combo_box.click_input()
+	time.sleep(1.5)
+	choose = None
 	for top in desktop.windows():
 		if top.process_id() != browser_pid:
 			continue
-		buttons = [b for b in top.descendants(control_type="Button")]
-		say("window of Chrome:", repr(top.window_text()), top.element_info.class_name, "| buttons:",
-		    [b.window_text() for b in buttons][:30])
-		more = more or next((b for b in buttons if b.window_text().startswith("More")), None)
-	shot("c0_bookmark_added")
-	more.click_input()
+		items = top.descendants(control_type="MenuItem") + top.descendants(control_type="ListItem")
+		say("window of Chrome:", repr(top.window_text()), top.element_info.class_name, "| items:",
+		    [i.window_text() for i in items][:30])
+		choose = choose or next((i for i in items if i.window_text().startswith("Choose another folder")), None)
+	shot("c0_folders")
+	if choose is not None:
+		choose.click_input()
+	else:
+		pywinauto.keyboard.send_keys("{END}{ENTER}")
 	editor = wait_for(lambda: next((w for w in desktop.windows() if w.window_text() == "Edit bookmark"), None), 20)
 	say("editor:", editor)
 	time.sleep(2)
