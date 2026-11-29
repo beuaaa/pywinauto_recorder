@@ -180,7 +180,7 @@ def deepest_at(hit, x, y):
 		if not element.CachedIsOffscreen and rect.left <= x < rect.right and rect.top <= y < rect.bottom and depth:
 			found.append((depth, element.CachedName, element.CachedControlType, (rect.left, rect.top, rect.right, rect.bottom)))
 		children = element.GetCachedChildren()
-		if children is not None:
+		if children:  # a NULL pointer for an element without children
 			for i in range(children.Length):
 				visit(children.GetElement(i), depth + 1)
 
@@ -190,7 +190,7 @@ def deepest_at(hit, x, y):
 	def size(element):
 		count[0] += 1
 		children = element.GetCachedChildren()
-		if children is not None:
+		if children:  # a NULL pointer for an element without children
 			for i in range(children.Length):
 				size(children.GetElement(i))
 
