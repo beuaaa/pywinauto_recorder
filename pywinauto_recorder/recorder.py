@@ -24,9 +24,9 @@ import codecs
 from pathlib import Path
 from .core import path_separator, type_separator, Strategy, is_int, \
 	get_wrapper_path, get_entry_list, get_entry, get_sorted_rectangles, \
-	read_config_file, SPECIAL_CHARACTERS, ABSOLUTE_PATH_SUFFIX, COMError
+	read_config_file, set_window_filtering, SPECIAL_CHARACTERS, ABSOLUTE_PATH_SUFFIX, COMError
 from .core import find_elements as not_ttl_cached_find_elements
-from .player import playback
+from .player import playback, find_cache_clear
 from .settings import DEFAULT_OUTPUT_FOLDER
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, parse_shortcut
 from .colors import DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, check_color, check_transparency, overlay_color
@@ -1331,23 +1331,26 @@ class _ElementSearch:
 		self.elements = []
 		self.previous_wrapper_path = None
 		self.previous_window_handle = None
+		self.previous_window_filtering_version = None
 		self.unique_wrapper_path = None
 		self.i_strategy = 0
 		self.searched_again_rectangle = None
 
-	def next_strategy(self, wrapper_path, smart_mode, window_handle=None):
+	def next_strategy(self, wrapper_path, smart_mode, window_handle=None, window_filtering_version=0):
 		"""
 		Returns the strategy of the search of a unique path of the element of path wrapper_path.
 
 		The elements of path wrapper_path are searched again, in the window of window_handle, when the element under the
-		mouse cursor changes.
+		mouse cursor changes, and when the window filtering changes.
 
 		:param wrapper_path: The path of the element under the mouse cursor
 		:param smart_mode: True if the Smart mode is active
 		:param window_handle: The handle of the window under the mouse cursor (see core.find_elements)
+		:param window_filtering_version: The version of the window filtering (see Recorder.set_window_filtering)
 		:return: The strategy
 		"""
-		if (wrapper_path, window_handle) == (self.previous_wrapper_path, self.previous_window_handle):
+		if (wrapper_path, window_handle, window_filtering_version) == (
+				self.previous_wrapper_path, self.previous_window_handle, self.previous_window_filtering_version):
 			if (self.unique_wrapper_path is None) or (self.STRATEGIES[self.i_strategy] == Strategy.array_2d):
 				self.i_strategy = min(self.i_strategy + 1, len(self.STRATEGIES) - 1)
 				if (not smart_mode) and (self.STRATEGIES[self.i_strategy] == Strategy.array_1d):
@@ -1356,6 +1359,7 @@ class _ElementSearch:
 			self.i_strategy = 0
 			self.previous_wrapper_path = wrapper_path
 			self.previous_window_handle = window_handle
+			self.previous_window_filtering_version = window_filtering_version
 			self.elements = find_elements(wrapper_path, window_handle)
 			self.searched_again_rectangle = None
 		self.unique_wrapper_path = None
@@ -1435,6 +1439,8 @@ class Recorder(Thread):
 		self.screen_height = GetSystemMetrics(1)
 		self._colors = dict(DEFAULT_COLORS)
 		self._transparencies = dict(DEFAULT_TRANSPARENCIES)
+		self._window_filtering_version = 0
+		"""It changes with the window filtering: the elements under the mouse cursor are searched again."""
 		self.main_overlay = oaam.Overlay(transparency=DEFAULT_TRANSPARENCIES['frames'] / 100.0)
 		self.desktop = pywinauto.Desktop(backend='uia', allow_magic_lookup=False)
 		self.daemon = True
@@ -1741,7 +1747,8 @@ class Recorder(Thread):
 		if not wrapper_path:
 			time.sleep(0.01)
 			return
-		strategy = search.next_strategy(wrapper_path, self.smart_mode, self._window_handle)
+		strategy = search.next_strategy(
+			wrapper_path, self.smart_mode, self._window_handle, self._window_filtering_version)
 		wrapper_rectangle = wrapper.rectangle()
 		strategy, unique_wrapper_path, in_elements = self.__search_unique_path(
 			search.elements, strategy, wrapper_path, wrapper_rectangle)
@@ -1924,6 +1931,24 @@ class Recorder(Thread):
 		self._transparencies = transparencies
 		_set_overlay_transparency(self.main_overlay, transparencies['frames'])
 		self.element_info_tooltip.set_display(self._colors, transparencies['information'])
+
+	def set_window_filtering(self, mode, admit_windows, ignore_windows):
+		"""
+		It sets the windows taken into account to record and to replay (see window_filtering): the elements are searched
+		again, in the windows taken into account.
+
+		:param mode: 'ignore_windows' for all the windows except the windows of ignore_windows, or 'admit_windows' for
+			the windows of admit_windows only
+		:param admit_windows: The texts of the titles of the windows taken into account in the mode 'admit_windows'
+		:param ignore_windows: The texts of the titles of the windows that are not taken into account in the mode
+			'ignore_windows'
+		:raises ValueError: if the mode or a list of texts is not valid
+		"""
+		set_window_filtering(mode, admit_windows, ignore_windows)
+		# The elements found with the previous window filtering are forgotten
+		find_elements.cache_clear()
+		find_cache_clear()
+		self._window_filtering_version += 1
 
 	@property
 	def process_menu_click_mode(self):
