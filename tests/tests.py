@@ -1679,6 +1679,165 @@ def test_replay_clipboard_does_not_wait_for_enter(monkeypatch, launcher):
 	assert replays == [("code of the clipboard", False)]
 
 
+class _FakeRecorderForReplays:
+	"""Replaces the Recorder for "Start replaying a file": the replay changes the current folder and the import path,
+	like player.playback."""
+
+	def __init__(self, mode="Info", output_folder=None):
+		self.mode = mode
+		self.output_folder = output_folder
+		self.calls = []
+
+	def stop_recording(self):
+		self.calls.append("stop_recording")
+		self.mode = "Stop"
+
+	def playback(self, str_code='', filename='', wait_for_enter=True):
+		self.calls.append(("playback", str_code, filename, wait_for_enter, threading.current_thread().name))
+		if filename:
+			os.chdir(os.path.dirname(filename))
+			sys.path.append(os.path.dirname(filename))
+		return True
+
+
+@pytest.fixture
+def file_replay(monkeypatch, launcher, tmp_path):
+	"""
+	Replaces the 'Open' dialog box of "Start replaying a file", the initialization of COM and the error messages: they
+	are written in the returned namespace. The dialog box returns the file 'chosen', None by default.
+	"""
+	replay = types.SimpleNamespace(chosen=None, dialogs=[], com=[], errors=[])
+
+	def choose_file(**options):
+		replay.dialogs.append(dict(options, thread=threading.current_thread().name))
+		if isinstance(replay.chosen, Exception):
+			raise replay.chosen
+		return replay.chosen() if callable(replay.chosen) else replay.chosen
+
+	monkeypatch.setattr(launcher, "_file_replay", None)
+	monkeypatch.setattr(launcher, "choose_file", choose_file)
+	monkeypatch.setattr(launcher, "initialize_com", lambda: replay.com.append("initialize") or True)
+	monkeypatch.setattr(launcher, "uninitialize_com", lambda: replay.com.append("uninitialize"))
+	monkeypatch.setattr(launcher, "show_error", lambda owner, *args, **kwargs: replay.errors.append(args))
+	monkeypatch.chdir(tmp_path)
+	monkeypatch.setattr(sys, "path", list(sys.path))
+	return replay
+
+
+def _wait_end_of(thread):
+	assert thread is not None, "The replay is not started."
+	thread.join(20)
+	assert not thread.is_alive(), "The replay is not finished."
+
+
+def test_replay_file_replays_the_chosen_file(launcher, file_replay, tmp_path):
+	"""
+	Tests "Start replaying a file" of the tray menu: it chooses a Python file in the 'Open' dialog box of Windows, in the
+	output folder at first, then replays it in a thread, without waiting for the Enter key after an error. COM is
+	initialized in this thread for the dialog box. The recording in progress is written before the replay: it is not
+	lost. The current folder and the import path changed by the replay are given back after it.
+	"""
+	script = tmp_path / "scripts" / "recorded.py"
+	script.parent.mkdir()
+	script.write_text("print('replayed')", encoding="utf-8")
+	file_replay.chosen = str(script)
+	fake_recorder = _FakeRecorderForReplays(mode="Record", output_folder=tmp_path / "output")
+	current_folder, import_path = os.getcwd(), list(sys.path)
+	_wait_end_of(launcher.replay_file(fake_recorder))
+	thread_name = "Pywinauto Recorder file replay"
+	assert file_replay.dialogs == [
+		dict(initial_folder=tmp_path / "output", title="Python file to replay", ok_label="Replay", thread=thread_name)]
+	assert file_replay.com == ["initialize", "uninitialize"]
+	assert fake_recorder.calls == ["stop_recording", ("playback", "", str(script), False, thread_name)]
+	assert (os.getcwd(), sys.path) == (current_folder, import_path)
+	assert file_replay.errors == []
+
+
+def test_replay_file_displays_the_default_output_folder_at_first(launcher, file_replay):
+	"""Tests that the 'Open' dialog box of "Start replaying a file" displays the default output folder at first."""
+	_wait_end_of(launcher.replay_file(_FakeRecorderForReplays(output_folder=None)))
+	assert file_replay.dialogs[0]["initial_folder"] == DEFAULT_OUTPUT_FOLDER
+
+
+def test_replay_file_cancelled(launcher, file_replay):
+	"""Tests that nothing is replayed when the 'Open' dialog box is cancelled: the recording in progress goes on."""
+	fake_recorder = _FakeRecorderForReplays(mode="Record")
+	_wait_end_of(launcher.replay_file(fake_recorder))
+	assert (fake_recorder.calls, fake_recorder.mode) == ([], "Record")
+	assert file_replay.com == ["initialize", "uninitialize"]
+
+
+def test_replay_file_when_the_dialog_box_cannot_be_displayed(launcher, file_replay, capsys):
+	"""Tests that an error message is displayed when the 'Open' dialog box cannot be displayed: nothing is replayed."""
+	file_replay.chosen = OSError("No dialog box.")
+	fake_recorder = _FakeRecorderForReplays()
+	_wait_end_of(launcher.replay_file(fake_recorder))
+	assert file_replay.errors == [("The file to replay cannot be chosen", "No dialog box.")]
+	assert fake_recorder.calls == []
+	assert file_replay.com == ["initialize", "uninitialize"]
+	assert "The file to replay cannot be chosen: No dialog box." in capsys.readouterr().err
+
+
+def test_replay_file_when_the_file_cannot_be_read(launcher, file_replay, tmp_path):
+	"""Tests that an error message is displayed when the chosen file cannot be read, and that the folder is restored."""
+	script = tmp_path / "not utf-8.py"
+	file_replay.chosen = str(script)
+	fake_recorder = _FakeRecorderForReplays()
+
+	def playback(str_code='', filename='', wait_for_enter=True):
+		os.chdir(os.path.dirname(filename) + os.sep + "..")
+		raise UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid continuation byte")
+
+	fake_recorder.playback = playback
+	current_folder = os.getcwd()
+	_wait_end_of(launcher.replay_file(fake_recorder))
+	(instruction, details), = file_replay.errors
+	assert instruction == "The file cannot be replayed"
+	assert details.startswith(str(script) + "\n\n") and "invalid continuation byte" in details
+	assert os.getcwd() == current_folder
+
+
+def test_one_replay_at_a_time(launcher, file_replay):
+	"""
+	Tests that the tray menu starts one replay at a time: while the file to replay is chosen, and while a replay is in
+	progress, "Start replaying a file" and "Start replaying clipboard" do nothing. The tray menu grays them.
+	"""
+	dialog_displayed, dialog_closed = threading.Event(), threading.Event()
+
+	def chosen():
+		dialog_displayed.set()
+		assert dialog_closed.wait(20)
+		return None
+
+	file_replay.chosen = chosen
+	fake_recorder = _FakeRecorderForReplays()
+	thread = launcher.replay_file(fake_recorder)
+	try:
+		assert dialog_displayed.wait(20)
+		assert launcher.is_replaying(fake_recorder)
+		assert launcher.replay_file(fake_recorder) is None
+		launcher.replay_clipboard(fake_recorder)
+		assert fake_recorder.calls == []
+	finally:
+		dialog_closed.set()
+		_wait_end_of(thread)
+	assert not launcher.is_replaying(fake_recorder)
+	fake_recorder.mode = "Play"  # a replay of the clipboard
+	assert launcher.is_replaying(fake_recorder)
+	assert launcher.replay_file(fake_recorder) is None
+	assert len(file_replay.dialogs) == 1
+
+
+def test_the_tray_menu_has_start_replaying_a_file_above_settings():
+	"""Tests that the tray menu has "Start replaying a file", with the icon play.ico, just above "Settings..."."""
+	launcher_path = pathlib.Path(__file__).resolve().parents[1] / "pywinauto_recorder.py"
+	entries = re.findall(r"\['([^']+)', (\w+), (\w+)\]", launcher_path.read_text(encoding="utf-8"))
+	labels = [label for label, icon, action in entries]
+	assert labels.index("Start replaying a file") == labels.index("Settings...") - 1
+	assert ("Start replaying a file", "icon_play", "action_replay_file") in entries
+	assert 'icon_play = str(path_icons / Path("play.ico"))' in launcher_path.read_text(encoding="utf-8")
+
+
 ################################################################################################
 #                         Tests of the keyboard events written by the recorder                 #
 ################################################################################################
@@ -2531,14 +2690,39 @@ def test_settings_window_templates():
 	assert settings_window.IDC_FOLDER_EDIT in [control[2] for control in controls]
 
 
-def test_the_keyboard_icon_is_optional(tmp_path, capsys):
-	"""Tests that keyboard.ico, the icon of the tab "Keyboard shortcuts", is not required: it is displayed when it is
-	added to the folder of the icons."""
+def test_the_general_page_has_the_generated_code_at_the_top_and_the_output_folder_at_the_bottom():
+	"""
+	Tests the template of the page "General": the section "Generated code" is above the section "Output folder", the TAB
+	key reaches the check boxes before the edit box of the folder, and the controls are in the page.
+	"""
 	from pywinauto_recorder import settings_window
-	assert "keyboard.ico" not in settings_window._ICON_NAMES
-	assert {"settings.ico", "check.ico", "error.ico", "help.ico"} <= set(settings_window._ICON_NAMES)
-	assert settings_window._load_icon_file(tmp_path / "keyboard.ico", 16, required=False) is None
-	assert capsys.readouterr().err == ""  # no error is printed
+	window = settings_window.SettingsWindow(Settings())
+	header, *controls = window._general_template()
+	page_height = header[1][3]
+	ids = [control[2] for control in controls]
+	tops = {control[2]: control[3][1] for control in controls}
+	assert tops[settings_window.IDC_CODE_TITLE] < tops[settings_window.IDC_SEPARATOR] < tops[
+		settings_window.IDC_FOLDER_TITLE]
+	assert tops[settings_window.IDC_CODE_ICON] < tops[settings_window.IDC_FOLDER_ICON]
+	check_boxes = [ids.index(option.check_box_id) for option in settings_window._CODE_OPTIONS]
+	assert max(check_boxes) < ids.index(settings_window.IDC_FOLDER_EDIT) < ids.index(settings_window.IDC_BROWSE)
+	# The title of the folder is just before the edit box: it is its name for the accessibility tools
+	assert ids.index(settings_window.IDC_FOLDER_TITLE) == ids.index(settings_window.IDC_FOLDER_EDIT) - 1
+	assert all(control[3][1] + control[3][3] <= page_height for control in controls)
+
+
+def test_the_tabs_have_no_icon_and_the_sections_have_their_icon():
+	"""
+	Tests the icons of the Settings window: the tabs have no icon, and the section "Keyboard shortcuts" has the icon
+	keyboard-shortcut.ico. These icons must be in the folder of the icons.
+	"""
+	from pywinauto_recorder import settings_window
+	assert not hasattr(settings_window, "_TAB_ICONS")
+	assert dict(settings_window._SECTION_ICONS) == {
+		settings_window.IDC_CODE_ICON: "components.ico", settings_window.IDC_FOLDER_ICON: "folder.ico",
+		settings_window.IDC_SHORTCUTS_ICON: "keyboard-shortcut.ico"}
+	assert {"keyboard-shortcut.ico", "settings.ico", "check.ico", "error.ico", "help.ico"} <= set(
+		settings_window._ICON_NAMES)
 
 
 def test_message_filter_of_the_settings_window_ignores_the_other_windows(monkeypatch):
@@ -2882,6 +3066,9 @@ def test_settings_window_has_the_tabs_general_and_keyboard_shortcuts(tmp_path):
 			recorder.win32gui.SendMessage(window.tabs, 0x133C, index, ctypes.addressof(item))  # TCM_GETITEMW
 			titles.append(buffer.value)
 		assert titles == ["General", "Keyboard shortcuts"]
+		assert recorder.win32gui.SendMessage(window.tabs, 0x1302, 0, 0) == 0  # TCM_GETIMAGELIST: no icon in the tabs
+		for icon_id in (module.IDC_CODE_ICON, module.IDC_FOLDER_ICON, module.IDC_SHORTCUTS_ICON):
+			assert recorder.win32gui.SendMessage(window.item(icon_id), 0x0171, 0, 0), icon_id  # STM_GETICON
 		item_rect = module._RECT()
 		recorder.win32gui.SendMessage(window.tabs, 0x130A, 0, ctypes.addressof(item_rect))  # TCM_GETITEMRECT
 		tabs_left, tabs_top = recorder.win32gui.ClientToScreen(window.tabs, (0, 0))
@@ -2981,6 +3168,85 @@ def test_ctrl_tab_selects_the_next_tab(monkeypatch, tmp_path):
 		assert not window.window._filter_message(settings_window._MSG(hwnd=ok_button, message=0x0106, wParam=ord("h")))
 	finally:
 		assert window.close(2) is None
+
+
+def test_uninitialize_com_processes_the_messages_before(monkeypatch):
+	"""
+	Tests that COM is uninitialized after the messages of the thread are processed during a delay: the tasks of the shell
+	that display the folder of a dialog box closed at once call this thread. Before, they ended with errors.
+	"""
+	from pywinauto_recorder import settings_window
+	calls = []
+	monkeypatch.setattr(settings_window, "win32gui", types.SimpleNamespace(
+		PumpWaitingMessages=lambda: calls.append("messages")))
+	monkeypatch.setitem(sys.modules, "comtypes", types.SimpleNamespace(CoUninitialize=lambda: calls.append("end")))
+	start = time.monotonic()
+	settings_window.uninitialize_com(delay=0.2)
+	assert time.monotonic() - start >= 0.2
+	assert calls[-1] == "end" and calls.count("messages") >= 2 and calls.count("end") == 1
+	calls.clear()
+	settings_window.uninitialize_com(delay=0)
+	assert calls == ["end"]
+	assert settings_window.SHELL_TASKS_DELAY == 0.5
+
+
+def _wait_for_window(class_name, title, timeout=20):
+	"""Returns the handle of a window displayed within the timeout: its class and its title."""
+	deadline = time.time() + timeout
+	while time.time() < deadline:
+		hwnd = recorder.win32gui.FindWindow(class_name, title)
+		if hwnd and recorder.win32gui.IsWindowVisible(hwnd):
+			return hwnd
+		time.sleep(0.1)
+	raise AssertionError("The window '" + title + "' is not displayed.")
+
+
+@_windows_only
+def test_choose_file_returns_the_file_chosen_in_the_open_dialog_box(tmp_path):
+	"""
+	Tests the 'Open' dialog box of "Start replaying a file": it has the title and the OK button given, and returns the
+	chosen file, or None when it is cancelled. COM is initialized in its thread, in a single-threaded apartment.
+	"""
+	from pywinauto_recorder import settings_window
+	script = tmp_path / "recorded.py"
+	script.write_text("print('replayed')", encoding="utf-8")
+	results = []
+
+	def choose():
+		com_initialized = settings_window.initialize_com()
+		try:
+			results.append(settings_window.choose_file(
+				initial_folder=tmp_path, title="Python file to replay", ok_label="Replay"))
+		finally:
+			if com_initialized:
+				# The dialog box is closed just after it is displayed: the tasks of the shell end before COM
+				settings_window.uninitialize_com()
+
+	win32gui = recorder.win32gui
+
+	def descendants(hwnd, class_name, control_id=None):
+		found = []
+		win32gui.EnumChildWindows(hwnd, lambda child, extra: found.append(child) or True, None)
+		return [child for child in found if win32gui.GetClassName(child) == class_name and (
+			control_id is None or win32gui.GetDlgCtrlID(child) == control_id)]
+
+	for chosen_file in (str(script), None):
+		thread = threading.Thread(target=choose, daemon=True)
+		thread.start()
+		dialog = _wait_for_window("#32770", "Python file to replay")
+		ok_button, = descendants(dialog, "Button", 1)  # IDOK
+		assert win32gui.GetWindowText(ok_button).replace("&", "") == "Replay"
+		if chosen_file:
+			file_name, = descendants(dialog, "ComboBoxEx32", 0x047C)  # the combo box "File name:"
+			edit = descendants(file_name, "Edit")[0]
+			win32gui.SendMessage(edit, 0x00B1, 0, -1)  # EM_SETSEL: all the text
+			win32gui.SendMessage(edit, 0x00C2, 1, chosen_file)  # EM_REPLACESEL: like typed with the keyboard
+			win32gui.PostMessage(dialog, 0x0111, 1, ok_button)  # WM_COMMAND: the OK button is clicked
+		else:
+			win32gui.PostMessage(dialog, 0x0111, 2, 0)  # WM_COMMAND: IDCANCEL
+		thread.join(20)
+		assert not thread.is_alive(), "The 'Open' dialog box is not closed."
+	assert results == [str(script), None]
 
 
 @_windows_only
