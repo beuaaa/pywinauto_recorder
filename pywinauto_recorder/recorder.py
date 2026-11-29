@@ -21,10 +21,10 @@ import pyperclip
 import codecs
 from .core import path_separator, type_separator, Strategy, is_int, \
                     get_wrapper_path, get_entry_list, get_entry, get_sorted_region, \
-                    read_config_file
+                    read_config_file, set_window_filtering
 from .core import find_elements as not_ttl_cached_find_elements
 #from .core import find_elements
-from .player import playback
+from .player import playback, find_cache_clear
 from .settings import DEFAULT_OUTPUT_FOLDER
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, parse_shortcut
 from .colors import DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, check_color, check_transparency, overlay_color
@@ -891,6 +891,8 @@ class Recorder(Thread):
 		self.screen_height = GetSystemMetrics(1)
 		self._colors = dict(DEFAULT_COLORS)
 		self._transparencies = dict(DEFAULT_TRANSPARENCIES)
+		self._window_filtering_version = 0
+		"""It changes with the window filtering: the elements under the mouse cursor are searched again."""
 		self.main_overlay = oaam.Overlay(transparency=DEFAULT_TRANSPARENCIES['frames'] / 100.0)
 		self.desktop = pywinauto.Desktop(backend='uia', allow_magic_lookup=False)
 		self.daemon = True
@@ -1121,6 +1123,7 @@ class Recorder(Thread):
 		i = 0
 		previous_wrapper_path = None
 		previous_window_handle = None
+		previous_window_filtering_version = None
 		unique_wrapper_path = None
 		strategies = [Strategy.unique_path, Strategy.array_2D, Strategy.array_1D]
 		i_strategy = 0
@@ -1160,8 +1163,9 @@ class Recorder(Thread):
 					time.sleep(0.01)
 					continue
 				# The elements are searched again when the mouse cursor goes to another element, or to another window
-				# that has the same title
-				if (wrapper_path, self._window_handle) == (previous_wrapper_path, previous_window_handle):
+				# that has the same title, and when the window filtering changes
+				if (wrapper_path, self._window_handle, self._window_filtering_version) == (
+						previous_wrapper_path, previous_window_handle, previous_window_filtering_version):
 					if (unique_wrapper_path is None) or (strategies[i_strategy] == Strategy.array_2D):
 						i_strategy = i_strategy + 1
 						if (not self.smart_mode) and (strategies[i_strategy] == Strategy.array_1D):
@@ -1173,6 +1177,7 @@ class Recorder(Thread):
 					i_strategy = 0
 					previous_wrapper_path = wrapper_path
 					previous_window_handle = self._window_handle
+					previous_window_filtering_version = self._window_filtering_version
 					elements = find_elements(wrapper_path, self._window_handle)
 				#if wrapper_path == previous_wrapper_path and unique_wrapper_path:
 				#	strategy = Strategy.unique_path_again
@@ -1350,6 +1355,24 @@ class Recorder(Thread):
 		self._transparencies = transparencies
 		_set_overlay_transparency(self.main_overlay, transparencies['frames'])
 		self.element_info_tooltip.set_display(self._colors, transparencies['information'])
+
+	def set_window_filtering(self, mode, admit_windows, ignore_windows):
+		"""
+		It sets the windows taken into account to record and to replay (see window_filtering): the elements are searched
+		again, in the windows taken into account.
+
+		:param mode: 'ignore_windows' for all the windows except the windows of ignore_windows, or 'admit_windows' for
+			the windows of admit_windows only
+		:param admit_windows: The texts of the titles of the windows taken into account in the mode 'admit_windows'
+		:param ignore_windows: The texts of the titles of the windows that are not taken into account in the mode
+			'ignore_windows'
+		:raises ValueError: if the mode or a list of texts is not valid
+		"""
+		set_window_filtering(mode, admit_windows, ignore_windows)
+		# The elements found with the previous window filtering are forgotten
+		find_elements.cache_clear()
+		find_cache_clear()
+		self._window_filtering_version += 1
 
 	@property
 	def process_menu_click_mode(self):

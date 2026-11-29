@@ -2,19 +2,21 @@
 
 import re
 import traceback
+import types
 from enum import Enum
 import configparser
-import ast
 from pywinauto import Desktop as PywinautoDesktop
 from pywinauto.controls.uiawrapper import UIAWrapper
 from pywinauto import findwindows
 # from thefuzz import fuzz
 from .ocr_wrapper import find_all_ocr, OCRWrapper
+from .window_filtering import DEFAULT_MODE, check_mode, check_window_texts, format_window_texts, is_taken_into_account
 
 
 __all__ = ['path_separator', 'type_separator', 'Strategy', 'is_int', 'is_absolute_path',
            'get_wrapper_path', 'get_entry_list', 'get_entry', 'match_entry_list', 'get_sorted_region',
-           'find_elements', 'read_config_file', 'get_native_window_handle', 'set_native_window_handle']
+           'find_elements', 'read_config_file', 'set_window_filtering', 'get_native_window_handle',
+           'set_native_window_handle']
 
 desktop = PywinautoDesktop(backend='uia', allow_magic_lookup=False)
 native_window_handle = None
@@ -32,10 +34,11 @@ def set_native_window_handle(handle):
 
 
 class CoreSettings:
-	class window_filtering:
-		mode = 'ignore_windows'
-		admit_windows = []
-		ignore_windows = []
+	"""The settings of the search of the elements: the window filtering (see window_filtering)."""
+
+	def __init__(self, mode=DEFAULT_MODE, admit_windows=(), ignore_windows=()):
+		self.window_filtering = types.SimpleNamespace(
+			mode=mode, admit_windows=list(admit_windows), ignore_windows=list(ignore_windows))
 
 
 path_separator = "->"
@@ -323,19 +326,15 @@ def find_window_candidates(root_entry, handle=None):
 def filter_window_candidates(window_candidates):
 	"""
 	It filters out windows that are not in the list of admitted windows, or that are in the list of ignored windows
-	
+
 	:param window_candidates: a list of Window objects
 	:return: A list of window candidates that have been filtered.
 	"""
-	if core_settings.window_filtering.mode == 'admit_windows':
-		window_candidates = list(filter(
-			lambda w: any(substr in w.element_info.name for substr in core_settings.window_filtering.admit_windows),
-			window_candidates))
-	else:
-		window_candidates = list(filter(
-			lambda w: not any(substr in w.element_info.name for substr in core_settings.window_filtering.ignore_windows),
-			window_candidates))
-	return window_candidates
+	window_filtering = core_settings.window_filtering  # the same settings for all the windows
+	return [
+		window for window in window_candidates if is_taken_into_account(
+			window.element_info.name, window_filtering.mode, window_filtering.admit_windows,
+			window_filtering.ignore_windows)]
 
 
 def find_ocr_elements(ocr_text, window, entry_list):
@@ -479,41 +478,56 @@ def find_elements(full_element_path=None, window_handle=None):
 # The following code should be called in recorder.py because it's useful only when recording
 def read_config_file():
 	"""
-	It reads the configuration file and stores the settings in the global variable `core_settings`
+	It reads the window filtering in the configuration file and stores it in the global variable `core_settings`. A
+	value that is missing, or that cannot be read, has its default value: the error is printed. The configuration file
+	is created if it does not exist.
 	"""
-	global core_settings
 	# The Settings window of Pywinauto Recorder writes its settings in this file too (see settings.py)
-	from .settings import CONFIG_FILE as config_file, DEFAULT_CONFIG_TEXT as config_file_content, read_config_text
+	from .settings import (
+		CONFIG_FILE as config_file, DEFAULT_CONFIG_TEXT as config_file_content, read_config_text, read_window_filtering)
 	if config_file.is_file():
 		print("Reading configuration file: " + str(config_file))
 		config = configparser.RawConfigParser()
-		# The file can be written in UTF-8 or in the encoding of Windows
-		config.read_string(read_config_text(config_file)[0])
-		if not config.has_section('window_filtering'):
-			config.read_string(config_file_content)
-
-		class Dict2Obj:
-			def __init__(self, in_dict: dict):
-				assert isinstance(in_dict, dict)
-				for key, val in in_dict.items():
-					if isinstance(val, (list, tuple)):
-						setattr(self, key, [Dict2Obj(x) if isinstance(x, dict) else x for x in val])
-					else:
-						setattr(self, key, Dict2Obj(val) if isinstance(val, dict) else val)
-		
-		core_settings = Dict2Obj({s: dict(config.items(s)) for s in config.sections()})
-		print("Window filtering mode: " + core_settings.window_filtering.mode)
-		if core_settings.window_filtering.mode == "admit_windows":
-			print("Admitted windows: " + core_settings.window_filtering.admit_windows)
-			core_settings.window_filtering.admit_windows = ast.literal_eval(core_settings.window_filtering.admit_windows)
+		try:
+			# The file can be written in UTF-8 or in the encoding of Windows
+			config.read_string(read_config_text(config_file)[0])
+		except (OSError, configparser.Error) as error:
+			print("Error in '" + str(config_file) + "': the default window filtering is used. " + str(error))
+			config = configparser.RawConfigParser()
+		mode, admit_windows, ignore_windows = read_window_filtering(config, config_file)
+		set_window_filtering(mode, admit_windows, ignore_windows)
+		print("Window filtering mode: " + mode)
+		if mode == "admit_windows":
+			print("Admitted windows: " + format_window_texts(admit_windows))
 		else:
-			print("Ignored windows: " + core_settings.window_filtering.ignore_windows)
-			core_settings.window_filtering.ignore_windows = ast.literal_eval(core_settings.window_filtering.ignore_windows)
+			print("Ignored windows: " + format_window_texts(ignore_windows))
 	else:
+		set_window_filtering(DEFAULT_MODE, [], [])
 		print("Warning: '" + str(config_file) + "' not found! This file is created with a default configuration!")
-		config_file.parent.mkdir(parents=True, exist_ok=True)
-		with open(config_file, 'w') as out_file:
-			out_file.write(config_file_content)
+		try:
+			config_file.parent.mkdir(parents=True, exist_ok=True)
+			with open(config_file, 'w') as out_file:
+				out_file.write(config_file_content)
+		except OSError as error:
+			print("Error: '" + str(config_file) + "' cannot be created. " + str(error))
+
+
+def set_window_filtering(mode, admit_windows, ignore_windows):
+	"""
+	Changes the windows where the elements are searched, to record and to replay (see window_filtering). The windows
+	are taken into account at the next searches.
+
+	:param mode: 'ignore_windows' for all the windows except the windows of ignore_windows, or 'admit_windows' for the
+		windows of admit_windows only
+	:param admit_windows: The texts of the titles of the windows taken into account in the mode 'admit_windows'
+	:param ignore_windows: The texts of the titles of the windows that are not taken into account in the mode
+		'ignore_windows'
+	:raises ValueError: if the mode or a list of texts is not valid
+	"""
+	global core_settings
+	# A new object: a search in another thread reads the old settings or the new ones, never a mix of them
+	core_settings = CoreSettings(
+		check_mode(mode), check_window_texts(admit_windows), check_window_texts(ignore_windows))
 
 
 core_settings = CoreSettings()
