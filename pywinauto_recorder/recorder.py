@@ -6,8 +6,11 @@ import sys
 import os
 import traceback
 import time
+from pathlib import Path
 import win32api
 import win32con
+import win32gui
+import win32process
 from threading import Thread
 import pywinauto
 import overlay_arrows_and_more as oaam
@@ -18,10 +21,13 @@ import pyperclip
 import codecs
 from .core import path_separator, type_separator, Strategy, is_int, \
                     get_wrapper_path, get_entry_list, get_entry, get_sorted_region, \
-                    read_config_file
+                    read_config_file, set_window_filtering
 from .core import find_elements as not_ttl_cached_find_elements
 #from .core import find_elements
-from .player import playback
+from .player import playback, find_cache_clear
+from .settings import DEFAULT_OUTPUT_FOLDER
+from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, parse_shortcut
+from .colors import DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, check_color, check_transparency, overlay_color
 from cachetools import func
 
 
@@ -81,12 +87,58 @@ def _compute_dx_dy(x, y, rectangle):
 	return (dx, dy)
 
 
-def _write_in_file(events, relative_coordinate_mode=False):
-	from pathlib import Path
-	home_dir = Path.home() / 'Pywinauto recorder'
-	home_dir.mkdir(parents=True, exist_ok=True)
-	record_file_name = home_dir / Path('recorded ' + time.asctime().replace(':', '_') + '.py')
-	print('Recording in file: ' + str(record_file_name.absolute()))
+def _is_window_of_this_process(window_handle):
+	"""
+	Returns True if a window belongs to Pywinauto Recorder, like its Settings window or the menu of its tray icon: the
+	actions in these windows are not recorded.
+
+	:param window_handle: The handle of a window, or of one of its controls
+	:return: True if the window belongs to this process
+	"""
+	if not window_handle:
+		return False
+	try:
+		return win32process.GetWindowThreadProcessId(window_handle)[1] == os.getpid()
+	except Exception:  # pywintypes.error, for a window that does not exist any more for example
+		return False
+
+
+def _write_script(script, output_folder=None):
+	"""
+	It writes a recorded script in a new file "recorded <date>.py".
+
+	:param script: The Python code of the script
+	:param output_folder: The folder of the file, or None for DEFAULT_OUTPUT_FOLDER. If this folder cannot be created or
+		written, on a disconnected drive for example, the file is written in DEFAULT_OUTPUT_FOLDER.
+	:return: The path of the file
+	"""
+	file_name = 'recorded ' + time.asctime().replace(':', '_') + '.py'
+	folders = [Path(output_folder), DEFAULT_OUTPUT_FOLDER] if output_folder else [DEFAULT_OUTPUT_FOLDER]
+	for folder in folders:
+		record_file_name = folder / file_name
+		try:
+			folder.mkdir(parents=True, exist_ok=True)
+			with codecs.open(str(record_file_name), "w", encoding=sys.getdefaultencoding()) as f:
+				f.write(script)
+		except OSError as error:
+			if folder is folders[-1]:
+				raise
+			print("Cannot write in the output folder '" + str(folder) + "' (" + str(error) + "): the script is "
+			      "written in '" + str(DEFAULT_OUTPUT_FOLDER) + "'.")
+			continue
+		print('Recording in file: ' + str(record_file_name.absolute()))
+		return record_file_name
+
+
+def _write_in_file(events, relative_coordinate_mode=False, output_folder=None):
+	"""
+	It writes the Python script of the recorded events in a new file, and copies it to the clipboard.
+
+	:param events: The recorded events, processed by _process_events
+	:param relative_coordinate_mode: True to write the position of the clicks in the elements, in %
+	:param output_folder: The folder of the file, or None for the default folder (see _write_script)
+	:return: The path of the file
+	"""
 	script = "# encoding: {}\n\n".format(sys.getdefaultencoding())
 	script += "from pywinauto_recorder.player import *\n\n"
 	common_path = ''
@@ -162,30 +214,29 @@ def _write_in_file(events, relative_coordinate_mode=False):
 			elif isinstance(e_i, MenuEvent):
 				script += 'menu_click(u"' + _escape_special_char(e_i.menu_path) + '")\n'
 		i += 1
-	with codecs.open(record_file_name, "w", encoding=sys.getdefaultencoding()) as f:
-		f.write(script)
+	record_file_name = _write_script(script, output_folder)
 	pyperclip.copy(script)
 	return record_file_name
 
 
-def _clean_events(events, remove_first_up=False):
+def _clean_events(events, released_modifiers=()):
 	""""
 	removes duplicate or useless events
-	removes all the last down events due or not to (CTRL+ALT+r) when ending record mode
-	:param remove_first_up: when True, removes the 2 first up events due to (CTRL+ALT+r) when starting record mode
+	removes all the last down events due or not to the keyboard shortcut (CTRL+ALT+R) that ends the record mode
 	:param events: the copy of recorded event list
+	:param released_modifiers: the modifier keys of the keyboard shortcut that started the record mode, like
+		{'ctrl', 'alt'} for CTRL+ALT+R: their first releases are removed
 	"""
-	if remove_first_up:
-		i = 0
-		i_up = 0
-		while i < len(events):
-			if isinstance(events[i], keyboard.KeyboardEvent) and events[i].event_type == 'up':
-				i_up = i_up + 1
-				events.pop(i)
-				if i_up == 2:
-					break
-			else:
-				i = i + 1
+	released_modifiers = set(released_modifiers)
+	i = 0
+	while released_modifiers and i < len(events):
+		event = events[i]
+		modifier = _modifier(event) if isinstance(event, keyboard.KeyboardEvent) and event.event_type == 'up' else None
+		if modifier in released_modifiers:
+			released_modifiers.discard(modifier)
+			events.pop(i)
+		else:
+			i = i + 1
 	i = 0
 	previous_event_type = None
 	while i < len(events):
@@ -207,8 +258,17 @@ def _clean_events(events, remove_first_up=False):
 		i = i - 1
 
 
-def _process_events(events, process_menu_click=True):
-	send_keys_writer = _SendKeysWriter()
+def _process_events(events, process_menu_click=True, shortcut_keys=None):
+	"""
+	It processes the recorded events: the keyboard events are written in strings of send_keys, and the mouse events in
+	clicks, drag and drops and turns of the mouse wheel.
+
+	:param events: the copy of recorded event list
+	:param process_menu_click: True to write the selection of a menu item in one menu_click instruction
+	:param shortcut_keys: the keys of the keyboard shortcuts of Pywinauto Recorder, which are not written (see
+		_shortcut_keys)
+	"""
+	send_keys_writer = _SendKeysWriter(shortcut_keys)
 	i = 0
 	while i < len(events):
 		if isinstance(events[i], keyboard.KeyboardEvent):
@@ -541,23 +601,80 @@ def _typed_key(event):
 	return ('{' + code + '}', False) if code else (None, False)
 
 
-HOTKEY_RECORD = "CTRL+ALT+R"
-"""Keyboard shortcut that starts or stops the recording (handled by Recorder.__key_on)."""
-HOTKEY_SMART_MODE = "CTRL+ALT+S"
-"""Keyboard shortcut that starts or stops the Smart mode (handled by Recorder.__key_on)."""
-HOTKEY_ELEMENT_INFO = "CTRL+SHIFT+D"
-"""Keyboard shortcut that starts or stops displaying element information (handled by Recorder.__key_on)."""
-HOTKEY_COPY_CODE = "CTRL+SHIFT+F"
-"""Keyboard shortcut that copies the Python code finding the element to the clipboard (handled by Recorder.__key_on)."""
+HOTKEY_RECORD = DEFAULT_SHORTCUTS['record']
+"""Default keyboard shortcut that starts or stops the recording (see Recorder.keyboard_shortcuts)."""
+HOTKEY_SMART_MODE = DEFAULT_SHORTCUTS['smart_mode']
+"""Default keyboard shortcut that starts or stops the Smart mode (see Recorder.keyboard_shortcuts)."""
+HOTKEY_ELEMENT_INFO = DEFAULT_SHORTCUTS['element_info']
+"""Default keyboard shortcut that starts or stops displaying element information (see Recorder.keyboard_shortcuts)."""
+HOTKEY_COPY_CODE = DEFAULT_SHORTCUTS['copy_code']
+"""
+Default keyboard shortcut that copies the Python code finding the element to the clipboard (see
+Recorder.keyboard_shortcuts).
+"""
 
 
-def _is_recorder_hotkey(character, modifiers):
-	"""Returns True if a character typed with modifier keys is a keyboard shortcut of the recorder, like CTRL+ALT+R."""
-	for hotkey in (HOTKEY_RECORD, HOTKEY_SMART_MODE, HOTKEY_ELEMENT_INFO, HOTKEY_COPY_CODE):
-		keys = hotkey.lower().split('+')
-		if character.lower() == keys[-1] and set(keys[:-1]) <= modifiers:
-			return True
-	return False
+_ShortcutKey = namedtuple('_ShortcutKey', ['scan_code', 'virtual_key', 'is_keypad', 'modifiers'])
+"""
+The key of a keyboard shortcut, as the 'keyboard' library gives it: its scan code in the keyboard layout of the
+recorder, its virtual-key code, True for a key of the numeric keypad, and the modifier keys, like {'ctrl', 'alt'}.
+"""
+
+_MODIFIER_VIRTUAL_KEYS = {
+	0x10: 'shift', 0xA0: 'shift', 0xA1: 'shift', 0x11: 'ctrl', 0xA2: 'ctrl', 0xA3: 'ctrl', 0x12: 'alt', 0xA4: 'alt',
+	0xA5: 'alt', 0x5B: 'windows', 0x5C: 'windows'}
+"""
+The modifier keys, by virtual-key code: the 'keyboard' library gives the opposite of the virtual-key code as the scan
+code of a key sent by an application without its scan code.
+"""
+
+
+def _shortcut_keys(keyboard_shortcuts):
+	"""
+	Returns the keys of the keyboard shortcuts.
+
+	:param keyboard_shortcuts: The texts of the keyboard shortcuts, like 'CTRL+ALT+R', by action name (see
+		keyboard_shortcuts.ACTIONS). A text that is empty or unknown is not a keyboard shortcut.
+	:return: The keys of the keyboard shortcuts (_ShortcutKey) by action name, in the order of
+		keyboard_shortcuts.ACTIONS
+	"""
+	keys = {}
+	for action in ACTIONS:
+		try:
+			shortcut = parse_shortcut(keyboard_shortcuts.get(action.name, ''))
+		except ValueError:
+			shortcut = None
+		if shortcut is not None:
+			keys[action.name] = _ShortcutKey(
+				win32api.MapVirtualKey(shortcut.virtual_key, 0), shortcut.virtual_key, shortcut.is_keypad,
+				frozenset(modifier.lower() for modifier in shortcut.modifiers))  # MapVirtualKey: MAPVK_VK_TO_VSC
+	return keys
+
+
+def _shortcut_action(event, shortcut_keys, modifiers):
+	"""
+	Returns the action of the keyboard shortcut of a keyboard event, or None.
+
+	The modifier keys must be the ones of the keyboard shortcut: CTRL+ALT+SHIFT+R is not CTRL+ALT+R, and ALT GR+R is
+	not CTRL+ALT+R.
+
+	:param event: A keyboard event
+	:param shortcut_keys: The keys of the keyboard shortcuts (see _shortcut_keys)
+	:param modifiers: The modifier keys that are pressed, like {'ctrl', 'alt'}
+	:return: The name of the action, or None
+	"""
+	for name, key in shortcut_keys.items():
+		if event.scan_code in (key.scan_code, -key.virtual_key) and bool(event.is_keypad) == key.is_keypad and \
+				set(modifiers) == key.modifiers:
+			return name
+	return None
+
+
+def _pressed_modifiers():
+	"""Returns the modifier keys that are pressed, like {'ctrl', 'alt'} (see _MODIFIER_SCAN_CODES)."""
+	pressed = keyboard._pressed_events
+	return {modifier for scan_code, modifier in _MODIFIER_SCAN_CODES.items() if scan_code in pressed} | {
+		modifier for virtual_key, modifier in _MODIFIER_VIRTUAL_KEYS.items() if -virtual_key in pressed}
 
 
 class _SendKeysWriter:
@@ -576,7 +693,9 @@ class _SendKeysWriter:
 	no character were written with names that send_keys does not know, like {f4}.
 	"""
 
-	def __init__(self):
+	def __init__(self, shortcut_keys=None):
+		self.shortcut_keys = shortcut_keys or {}
+		"""The keys of the keyboard shortcuts of Pywinauto Recorder, which are not written (see _shortcut_keys)."""
 		self.held = set()
 		"""The modifier keys that are pressed: 'ctrl', 'alt', 'shift', 'windows' or 'alt gr'."""
 		self.combined = set()
@@ -651,7 +770,7 @@ class _SendKeysWriter:
 		"""Processes the press of a key that is not a modifier key."""
 		self.combined.update(self.held)
 		key, is_character = _typed_key(event)
-		if key is None or (is_character and _is_recorder_hotkey(key, self.held)):
+		if key is None or _shortcut_action(event, self.shortcut_keys, self.held):
 			return
 		modifiers = [modifier for modifier in ('ctrl', 'alt', 'windows') if modifier in self.held]
 		if 'shift' in self.held and (modifiers or not is_character or key == ' '):
@@ -710,6 +829,21 @@ def _overlay_add_progress_icon(main_overlay, i, x, y):
 	t0_progress_icon_timings = time.time()
 
 
+def _set_overlay_transparency(overlay, transparency):
+	"""
+	It sets the transparency of an overlay of overlay_arrows_and_more, also after the creation of its window.
+
+	:param overlay: The overlay
+	:param transparency: The transparency in %, from 0 (opaque) to 100 (invisible)
+	"""
+	alpha = int(255.0 * (1.0 - transparency / 100.0))  # like the transparency given to the constructor of the overlay
+	overlay.transparency = alpha  # for a window created later: before version 0.6.0, after the constructor
+	h_window = getattr(overlay, 'h_window', None)
+	if h_window:
+		# White is the transparent color of the overlay
+		win32gui.SetLayeredWindowAttributes(h_window, 0x00ffffff, alpha, win32con.LWA_COLORKEY | win32con.LWA_ALPHA)
+
+
 def _overlay_add_mode_icon(main_overlay, hicon, x, y):
 	main_overlay.add(
 		geometry=oaam.Shape.rectangle, x=x, y=y, width=52, height=52,
@@ -755,7 +889,11 @@ class Recorder(Thread):
 		self._loop_t0 = None
 		self.screen_width = GetSystemMetrics(0)
 		self.screen_height = GetSystemMetrics(1)
-		self.main_overlay = oaam.Overlay(transparency=0.4)
+		self._colors = dict(DEFAULT_COLORS)
+		self._transparencies = dict(DEFAULT_TRANSPARENCIES)
+		self._window_filtering_version = 0
+		"""It changes with the window filtering: the elements under the mouse cursor are searched again."""
+		self.main_overlay = oaam.Overlay(transparency=DEFAULT_TRANSPARENCIES['frames'] / 100.0)
 		self.desktop = pywinauto.Desktop(backend='uia', allow_magic_lookup=False)
 		self.daemon = True
 		self.event_list = []
@@ -764,14 +902,25 @@ class Recorder(Thread):
 		self._process_menu_click_mode = False
 		self._smart_mode = False
 		self._relative_coordinate_mode = False
+		self.output_folder = None
+		"""The folder of the recorded scripts, or None for settings.DEFAULT_OUTPUT_FOLDER (see the Settings window)."""
 		self.wrapper_old_info_tip = None
 		self.common_path_info_tip = ""
 		self.last_element_event = None
 		self.started_recording_with_keyboard = False
+		self._recording_shortcut_modifiers = frozenset()
+		"""The modifier keys of the keyboard shortcut that started the recording, like {'ctrl', 'alt'}."""
+		self._keyboard_shortcuts = {}
+		self._shortcut_keys = {}
+		self.keyboard_shortcuts = DEFAULT_SHORTCUTS
 		self._window_handle = None
 		self.element_info_tooltip = ElementInfoTooltip()
 		self.start()
 	
+	def _frame_color(self, name):
+		"""Returns the color of a frame drawn around the elements, by name (see colors.FRAME_COLORS)."""
+		return overlay_color(self._colors[name])
+
 	def __overlay_add_bold_rectangle(self, wrapper_rectangle, color=(0, 255, 0)):
 		thickness = 5
 		r = wrapper_rectangle
@@ -818,8 +967,10 @@ class Recorder(Thread):
 						previous_wrapper_path2 = wrapper_path2
 						
 						if find_elements(get_wrapper_path(wrapper2), self._window_handle):
-							self.__overlay_add_bold_rectangle(wrapper2_rectangle, color=(0, 0, 255))
-							self.__overlay_add_bold_rectangle(wrapper_rectangle, color=(255, 200, 0))
+							self.__overlay_add_bold_rectangle(
+								wrapper2_rectangle, color=self._frame_color('reference_element'))
+							self.__overlay_add_bold_rectangle(
+								wrapper_rectangle, color=self._frame_color('array_element'))
 							return '#[' + wrapper_path2 + ',' + str(r_x) + ']'
 					return None
 		return None
@@ -834,22 +985,26 @@ class Recorder(Thread):
 				except IndexError:
 					continue
 				if r == wrapper_rectangle:
-					self.__overlay_add_bold_rectangle(r, color=(255, 200, 0))
+					self.__overlay_add_bold_rectangle(r, color=self._frame_color('array_element'))
 					unique_array_2d = '#[' + str(r_y) + ',' + str(r_x) + ']'
 				else:
-					self.__overlay_add_bold_rectangle(r, color=(255, 0, 0))
+					self.__overlay_add_bold_rectangle(r, color=self._frame_color('same_path_elements'))
 		return unique_array_2d
 
 	def __mouse_on(self, mouse_event):
 		if self.mode == "Record":
-			if isinstance(mouse_event, mouse.MoveEvent) and (len(self.event_list) > 0):
-				if isinstance(self.event_list[-1], mouse.MoveEvent):
+			if isinstance(mouse_event, mouse.MoveEvent):
+				if self.event_list and isinstance(self.event_list[-1], mouse.MoveEvent):
 					self.event_list = self.event_list[:-1]
+			elif _is_window_of_this_process(win32gui.WindowFromPoint(win32api.GetCursorPos())):
+				return  # the clicks in a window of Pywinauto Recorder, like its Settings window, are not recorded
 			self.event_list.append(mouse_event)
 			
 	def __start_stop_recording_by_key(self):
 		if self.mode != "Record":
 			self.started_recording_with_keyboard = True
+			record_key = self._shortcut_keys.get('record')
+			self._recording_shortcut_modifiers = record_key.modifiers if record_key else frozenset()
 			self.start_recording()
 		else:
 			self.stop_recording()
@@ -882,24 +1037,22 @@ class Recorder(Thread):
 				self.event_list.append(FindEvent(path=l_e_e.path, dx=dx, dy=dy, time=time.time()))
 				
 	def __key_on(self, e):
-		key_to_scan_codes = keyboard.key_to_scan_codes
-		if (
-				(e.name, e.event_type) == ('r', 'up') and
-				set([key_to_scan_codes("alt")[0], key_to_scan_codes("ctrl")[0]]).issubset(keyboard._pressed_events)):
+		foreground_window = win32gui.GetForegroundWindow()
+		if _is_window_of_this_process(foreground_window) and win32gui.IsWindowVisible(foreground_window):
+			# The keyboard shortcuts typed in the Settings window are not the ones of Pywinauto Recorder, and the keys
+			# typed in a window of Pywinauto Recorder are not recorded. The hidden window of the tray icon stays in the
+			# foreground after its menu: the keyboard shortcuts are not ignored then.
+			return
+		action = _shortcut_action(e, self._shortcut_keys, _pressed_modifiers()) if e.event_type == 'up' else None
+		if action == 'record':
 			self.__start_stop_recording_by_key()
-		elif (
-				(e.name, e.event_type) == ('s', 'up') and
-				set([key_to_scan_codes("alt")[0], key_to_scan_codes("ctrl")[0]]).issubset(keyboard._pressed_events)):
+		elif action == 'smart_mode':
 			self.smart_mode = not self.smart_mode
-		elif (
-				(e.name, e.event_type) == ('F', 'up') and
-				set([key_to_scan_codes("shift")[0], key_to_scan_codes("ctrl")[0]]).issubset(keyboard._pressed_events)):
+		elif action == 'copy_code':
 			self.__display_found_element_by_key()
-		elif (
-				(e.name, e.event_type) == ('D', 'up') and
-				set([key_to_scan_codes("shift")[0], key_to_scan_codes("ctrl")[0]]).issubset(keyboard._pressed_events)):
+		elif action == 'element_info':
 			self.__start_stop_displaying_info_by_key()
-		elif self.mode == "Record":
+		elif self.mode == "Record" and not _is_window_of_this_process(foreground_window):
 			self.event_list.append(e)
 
 
@@ -970,6 +1123,7 @@ class Recorder(Thread):
 		i = 0
 		previous_wrapper_path = None
 		previous_window_handle = None
+		previous_window_filtering_version = None
 		unique_wrapper_path = None
 		strategies = [Strategy.unique_path, Strategy.array_2D, Strategy.array_1D]
 		i_strategy = 0
@@ -996,6 +1150,12 @@ class Recorder(Thread):
 				# The elements are searched in the window under the mouse cursor. Before, this window was set with
 				# set_native_window_handle, which also restricted the searches of a replay to this window.
 				self._window_handle = window.handle
+				if _is_window_of_this_process(self._window_handle):
+					# A window of Pywinauto Recorder, like its Settings window: its elements are neither colored nor
+					# recorded
+					self.main_overlay.refresh()
+					time.sleep(0.1)
+					continue
 				""" """
 				
 				wrapper_path = get_wrapper_path(wrapper)
@@ -1003,8 +1163,9 @@ class Recorder(Thread):
 					time.sleep(0.01)
 					continue
 				# The elements are searched again when the mouse cursor goes to another element, or to another window
-				# that has the same title
-				if (wrapper_path, self._window_handle) == (previous_wrapper_path, previous_window_handle):
+				# that has the same title, and when the window filtering changes
+				if (wrapper_path, self._window_handle, self._window_filtering_version) == (
+						previous_wrapper_path, previous_window_handle, previous_window_filtering_version):
 					if (unique_wrapper_path is None) or (strategies[i_strategy] == Strategy.array_2D):
 						i_strategy = i_strategy + 1
 						if (not self.smart_mode) and (strategies[i_strategy] == Strategy.array_1D):
@@ -1016,6 +1177,7 @@ class Recorder(Thread):
 					i_strategy = 0
 					previous_wrapper_path = wrapper_path
 					previous_window_handle = self._window_handle
+					previous_window_filtering_version = self._window_filtering_version
 					elements = find_elements(wrapper_path, self._window_handle)
 				#if wrapper_path == previous_wrapper_path and unique_wrapper_path:
 				#	strategy = Strategy.unique_path_again
@@ -1036,10 +1198,11 @@ class Recorder(Thread):
 						continue
 					if len(elements)==1:
 						unique_wrapper_path = wrapper_path
-						self.__overlay_add_bold_rectangle(wrapper_rectangle, color=(0, 255, 0))
+						self.__overlay_add_bold_rectangle(wrapper_rectangle, color=self._frame_color('unique_element'))
 					else:
 						for e in elements:
-							self.__overlay_add_bold_rectangle(e.rectangle(), color=(255, 0, 0))
+							self.__overlay_add_bold_rectangle(
+								e.rectangle(), color=self._frame_color('same_path_elements'))
 
 				if strategy == Strategy.array_1D and elements:
 					x_new, y_new = win32api.GetCursorPos()
@@ -1122,6 +1285,94 @@ class Recorder(Thread):
 		keyboard.unhook_all()
 		self.main_overlay.quit()
 		print("Run end")
+
+	@property
+	def keyboard_shortcuts(self):
+		"""
+		The keyboard shortcuts of the actions, by action name (see keyboard_shortcuts.ACTIONS): texts like 'CTRL+ALT+R',
+		empty for no keyboard shortcut. They are changed in the Settings window.
+
+		:return: A copy of the keyboard shortcuts
+		"""
+		return dict(self._keyboard_shortcuts)
+
+	@keyboard_shortcuts.setter
+	def keyboard_shortcuts(self, value):
+		"""
+		It sets the keyboard shortcuts.
+
+		:param value: The keyboard shortcuts, by action name. A missing action has its default keyboard shortcut.
+		"""
+		keyboard_shortcuts = dict(DEFAULT_SHORTCUTS, **value)
+		self._shortcut_keys = _shortcut_keys(keyboard_shortcuts)
+		self._keyboard_shortcuts = keyboard_shortcuts
+
+	@property
+	def colors(self):
+		"""
+		The colors of the frames drawn around the elements, and of the outlines of the element information, by name (see
+		colors.COLORS): (red, green, blue). They are changed in the Settings window.
+
+		:return: A copy of the colors
+		"""
+		return dict(self._colors)
+
+	@colors.setter
+	def colors(self, value):
+		"""
+		It sets the colors: the frames drawn after it have the new colors, and the element information too.
+
+		:param value: The colors, by name. A missing color has its default value.
+		:raises ValueError: if a color is not (red, green, blue), from 0 to 255
+		"""
+		colors = {name: check_color(color) for name, color in dict(DEFAULT_COLORS, **value).items()}
+		self._colors = colors
+		self.element_info_tooltip.set_display(colors, self._transparencies['information'])
+
+	@property
+	def transparencies(self):
+		"""
+		The transparencies, by name (see colors.TRANSPARENCIES), in %: 'frames', the transparency of the frames and of
+		the icons of the modes, and 'information', the transparency of the element information. They are changed in the
+		Settings window.
+
+		:return: A copy of the transparencies
+		"""
+		return dict(self._transparencies)
+
+	@transparencies.setter
+	def transparencies(self, value):
+		"""
+		It sets the transparencies, at once.
+
+		:param value: The transparencies, by name, from 0 (opaque) to 100 (invisible). A missing transparency has its
+			default value.
+		:raises ValueError: if a transparency is not an integer from 0 to 100
+		"""
+		transparencies = {
+			name: check_transparency(transparency)
+			for name, transparency in dict(DEFAULT_TRANSPARENCIES, **value).items()}
+		self._transparencies = transparencies
+		_set_overlay_transparency(self.main_overlay, transparencies['frames'])
+		self.element_info_tooltip.set_display(self._colors, transparencies['information'])
+
+	def set_window_filtering(self, mode, admit_windows, ignore_windows):
+		"""
+		It sets the windows taken into account to record and to replay (see window_filtering): the elements are searched
+		again, in the windows taken into account.
+
+		:param mode: 'ignore_windows' for all the windows except the windows of ignore_windows, or 'admit_windows' for
+			the windows of admit_windows only
+		:param admit_windows: The texts of the titles of the windows taken into account in the mode 'admit_windows'
+		:param ignore_windows: The texts of the titles of the windows that are not taken into account in the mode
+			'ignore_windows'
+		:raises ValueError: if the mode or a list of texts is not valid
+		"""
+		set_window_filtering(mode, admit_windows, ignore_windows)
+		# The elements found with the previous window filtering are forgotten
+		find_elements.cache_clear()
+		find_cache_clear()
+		self._window_filtering_version += 1
 
 	@property
 	def process_menu_click_mode(self):
@@ -1220,13 +1471,14 @@ class Recorder(Thread):
 			self.mode = "Stop"
 			time.sleep(0.6)  # wait the recorder to be fully ready
 			if self.started_recording_with_keyboard:
-				_clean_events(events, remove_first_up=True)
+				_clean_events(events, released_modifiers=self._recording_shortcut_modifiers)
 			else:
 				_clean_events(events)
 			self.started_recording_with_keyboard = False
-			_process_events(events, process_menu_click=self.process_menu_click_mode)
+			_process_events(events, process_menu_click=self.process_menu_click_mode, shortcut_keys=self._shortcut_keys)
 			_clean_events(events)
-			return _write_in_file(events, relative_coordinate_mode=self.relative_coordinate_mode)
+			return _write_in_file(
+				events, relative_coordinate_mode=self.relative_coordinate_mode, output_folder=self.output_folder)
 		self.main_overlay.clear_all()
 		_overlay_add_mode_icon(self.main_overlay, IconSet.hicon_stop, 10, 10)
 		self.main_overlay.refresh()

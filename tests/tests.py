@@ -1,10 +1,13 @@
 import builtins
+import ctypes
 import io
+import os
 import pathlib
 import re
 import socket
 import ssl
 import sys
+import threading
 import time
 import types
 import urllib.error
@@ -12,7 +15,13 @@ import warnings
 import pytest
 from pywinauto_recorder.core import get_entry_list, get_entry, match_entry_list, get_sorted_region
 from pywinauto_recorder import core, player, recorder
+from pywinauto_recorder import keyboard_shortcuts
+from pywinauto_recorder import colors as recorder_colors
+from pywinauto_recorder import settings as recorder_settings
+from pywinauto_recorder import window_filtering
 from pywinauto_recorder.player import UIPath, PlayerSettings, FailedSearch, click
+from pywinauto_recorder.settings import DEFAULT_OUTPUT_FOLDER, Settings, load_settings, save_settings
+from pywinauto_recorder.keyboard_shortcuts import DEFAULT_SHORTCUTS, parse_shortcut
 
 
 ################################################################################################
@@ -1672,6 +1681,165 @@ def test_replay_clipboard_does_not_wait_for_enter(monkeypatch, launcher):
 	assert replays == [("code of the clipboard", False)]
 
 
+class _FakeRecorderForReplays:
+	"""Replaces the Recorder for "Start replaying a file": the replay changes the current folder and the import path,
+	like player.playback."""
+
+	def __init__(self, mode="Info", output_folder=None):
+		self.mode = mode
+		self.output_folder = output_folder
+		self.calls = []
+
+	def stop_recording(self):
+		self.calls.append("stop_recording")
+		self.mode = "Stop"
+
+	def playback(self, str_code='', filename='', wait_for_enter=True):
+		self.calls.append(("playback", str_code, filename, wait_for_enter, threading.current_thread().name))
+		if filename:
+			os.chdir(os.path.dirname(filename))
+			sys.path.append(os.path.dirname(filename))
+		return True
+
+
+@pytest.fixture
+def file_replay(monkeypatch, launcher, tmp_path):
+	"""
+	Replaces the 'Open' dialog box of "Start replaying a file", the initialization of COM and the error messages: they
+	are written in the returned namespace. The dialog box returns the file 'chosen', None by default.
+	"""
+	replay = types.SimpleNamespace(chosen=None, dialogs=[], com=[], errors=[])
+
+	def choose_file(**options):
+		replay.dialogs.append(dict(options, thread=threading.current_thread().name))
+		if isinstance(replay.chosen, Exception):
+			raise replay.chosen
+		return replay.chosen() if callable(replay.chosen) else replay.chosen
+
+	monkeypatch.setattr(launcher, "_file_replay", None)
+	monkeypatch.setattr(launcher, "choose_file", choose_file)
+	monkeypatch.setattr(launcher, "initialize_com", lambda: replay.com.append("initialize") or True)
+	monkeypatch.setattr(launcher, "uninitialize_com", lambda: replay.com.append("uninitialize"))
+	monkeypatch.setattr(launcher, "show_error", lambda owner, *args, **kwargs: replay.errors.append(args))
+	monkeypatch.chdir(tmp_path)
+	monkeypatch.setattr(sys, "path", list(sys.path))
+	return replay
+
+
+def _wait_end_of(thread):
+	assert thread is not None, "The replay is not started."
+	thread.join(20)
+	assert not thread.is_alive(), "The replay is not finished."
+
+
+def test_replay_file_replays_the_chosen_file(launcher, file_replay, tmp_path):
+	"""
+	Tests "Start replaying a file" of the tray menu: it chooses a Python file in the 'Open' dialog box of Windows, in the
+	output folder at first, then replays it in a thread, without waiting for the Enter key after an error. COM is
+	initialized in this thread for the dialog box. The recording in progress is written before the replay: it is not
+	lost. The current folder and the import path changed by the replay are given back after it.
+	"""
+	script = tmp_path / "scripts" / "recorded.py"
+	script.parent.mkdir()
+	script.write_text("print('replayed')", encoding="utf-8")
+	file_replay.chosen = str(script)
+	fake_recorder = _FakeRecorderForReplays(mode="Record", output_folder=tmp_path / "output")
+	current_folder, import_path = os.getcwd(), list(sys.path)
+	_wait_end_of(launcher.replay_file(fake_recorder))
+	thread_name = "Pywinauto Recorder file replay"
+	assert file_replay.dialogs == [
+		dict(initial_folder=tmp_path / "output", title="Python file to replay", ok_label="Replay", thread=thread_name)]
+	assert file_replay.com == ["initialize", "uninitialize"]
+	assert fake_recorder.calls == ["stop_recording", ("playback", "", str(script), False, thread_name)]
+	assert (os.getcwd(), sys.path) == (current_folder, import_path)
+	assert file_replay.errors == []
+
+
+def test_replay_file_displays_the_default_output_folder_at_first(launcher, file_replay):
+	"""Tests that the 'Open' dialog box of "Start replaying a file" displays the default output folder at first."""
+	_wait_end_of(launcher.replay_file(_FakeRecorderForReplays(output_folder=None)))
+	assert file_replay.dialogs[0]["initial_folder"] == DEFAULT_OUTPUT_FOLDER
+
+
+def test_replay_file_cancelled(launcher, file_replay):
+	"""Tests that nothing is replayed when the 'Open' dialog box is cancelled: the recording in progress goes on."""
+	fake_recorder = _FakeRecorderForReplays(mode="Record")
+	_wait_end_of(launcher.replay_file(fake_recorder))
+	assert (fake_recorder.calls, fake_recorder.mode) == ([], "Record")
+	assert file_replay.com == ["initialize", "uninitialize"]
+
+
+def test_replay_file_when_the_dialog_box_cannot_be_displayed(launcher, file_replay, capsys):
+	"""Tests that an error message is displayed when the 'Open' dialog box cannot be displayed: nothing is replayed."""
+	file_replay.chosen = OSError("No dialog box.")
+	fake_recorder = _FakeRecorderForReplays()
+	_wait_end_of(launcher.replay_file(fake_recorder))
+	assert file_replay.errors == [("The file to replay cannot be chosen", "No dialog box.")]
+	assert fake_recorder.calls == []
+	assert file_replay.com == ["initialize", "uninitialize"]
+	assert "The file to replay cannot be chosen: No dialog box." in capsys.readouterr().err
+
+
+def test_replay_file_when_the_file_cannot_be_read(launcher, file_replay, tmp_path):
+	"""Tests that an error message is displayed when the chosen file cannot be read, and that the folder is restored."""
+	script = tmp_path / "not utf-8.py"
+	file_replay.chosen = str(script)
+	fake_recorder = _FakeRecorderForReplays()
+
+	def playback(str_code='', filename='', wait_for_enter=True):
+		os.chdir(os.path.dirname(filename) + os.sep + "..")
+		raise UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid continuation byte")
+
+	fake_recorder.playback = playback
+	current_folder = os.getcwd()
+	_wait_end_of(launcher.replay_file(fake_recorder))
+	(instruction, details), = file_replay.errors
+	assert instruction == "The file cannot be replayed"
+	assert details.startswith(str(script) + "\n\n") and "invalid continuation byte" in details
+	assert os.getcwd() == current_folder
+
+
+def test_one_replay_at_a_time(launcher, file_replay):
+	"""
+	Tests that the tray menu starts one replay at a time: while the file to replay is chosen, and while a replay is in
+	progress, "Start replaying a file" and "Start replaying clipboard" do nothing. The tray menu grays them.
+	"""
+	dialog_displayed, dialog_closed = threading.Event(), threading.Event()
+
+	def chosen():
+		dialog_displayed.set()
+		assert dialog_closed.wait(20)
+		return None
+
+	file_replay.chosen = chosen
+	fake_recorder = _FakeRecorderForReplays()
+	thread = launcher.replay_file(fake_recorder)
+	try:
+		assert dialog_displayed.wait(20)
+		assert launcher.is_replaying(fake_recorder)
+		assert launcher.replay_file(fake_recorder) is None
+		launcher.replay_clipboard(fake_recorder)
+		assert fake_recorder.calls == []
+	finally:
+		dialog_closed.set()
+		_wait_end_of(thread)
+	assert not launcher.is_replaying(fake_recorder)
+	fake_recorder.mode = "Play"  # a replay of the clipboard
+	assert launcher.is_replaying(fake_recorder)
+	assert launcher.replay_file(fake_recorder) is None
+	assert len(file_replay.dialogs) == 1
+
+
+def test_the_tray_menu_has_start_replaying_a_file_above_settings():
+	"""Tests that the tray menu has "Start replaying a file", with the icon play.ico, just above "Settings..."."""
+	launcher_path = pathlib.Path(__file__).resolve().parents[1] / "pywinauto_recorder.py"
+	entries = re.findall(r"\['([^']+)', (\w+), (\w+)\]", launcher_path.read_text(encoding="utf-8"))
+	labels = [label for label, icon, action in entries]
+	assert labels.index("Start replaying a file") == labels.index("Settings...") - 1
+	assert ("Start replaying a file", "icon_play", "action_replay_file") in entries
+	assert 'icon_play = str(path_icons / Path("play.ico"))' in launcher_path.read_text(encoding="utf-8")
+
+
 ################################################################################################
 #                         Tests of the keyboard events written by the recorder                 #
 ################################################################################################
@@ -1741,6 +1909,16 @@ def _held(modifier, events, name=None):
 		_key("up", name or modifier, _MODIFIER_SCAN_CODES[modifier])]
 
 
+_SHORTCUT_KEYS = {
+	"record": recorder._ShortcutKey(19, 0x52, False, frozenset({"ctrl", "alt"})),
+	"smart_mode": recorder._ShortcutKey(31, 0x53, False, frozenset({"ctrl", "alt"})),
+	"element_info": recorder._ShortcutKey(32, 0x44, False, frozenset({"ctrl", "shift"})),
+	"copy_code": recorder._ShortcutKey(33, 0x46, False, frozenset({"ctrl", "shift"}))}
+"""The keys of the default keyboard shortcuts, with the scan codes of R, S, D and F (see recorder._shortcut_keys)."""
+
+_SCAN_CODES = {0x52: 19, 0x53: 31, 0x44: 32, 0x46: 33, 0x41: 30, 0x78: 67, 0x24: 71, 0x67: 71}
+"""The scan codes of some virtual-key codes: R, S, D, F, A, F9, HOME and NUM 7 (see win32api.MapVirtualKey)."""
+
 _KEYBOARD_CASES = [
 	pytest.param(_typed("2"), ['"2"'], id="key alone (issue #60)"),
 	pytest.param(_typed("hello"), ['"hello"'], id="text without ENTER"),
@@ -1796,7 +1974,7 @@ def test_process_events_keyboard(events, expected):
 	type no character were written with names that send_keys does not know, like {f4} (issue #60).
 	"""
 	events = list(events)
-	recorder._process_events(events)
+	recorder._process_events(events, shortcut_keys=_SHORTCUT_KEYS)
 	assert events == [recorder.SendKeysEvent(line) for line in expected]
 
 
@@ -1913,3 +2091,2364 @@ def test_recorder_loop_does_not_restrict_the_searches_of_the_player(monkeypatch)
 	recorder.Recorder.run(fake_recorder)
 	assert core.get_native_window_handle() is None
 	assert fake_recorder._window_handle == 5
+
+
+def test_recorder_does_not_search_in_the_windows_of_pywinauto_recorder(monkeypatch):
+	"""
+	Tests that the loop of the recorder neither colors nor records the elements of a window of Pywinauto Recorder, like
+	its Settings window.
+	"""
+	comtypes_client = types.SimpleNamespace(_code_cache=types.SimpleNamespace(_find_gen_dir=lambda: "gen"))
+	monkeypatch.setitem(sys.modules, "comtypes", types.SimpleNamespace(client=comtypes_client))
+	monkeypatch.setitem(sys.modules, "comtypes.client", comtypes_client)
+	for name in ("hook", "start_recording", "unhook_all"):
+		monkeypatch.setattr(recorder.keyboard, name, lambda *args: None)
+	monkeypatch.setattr(recorder.keyboard, "stop_recording", lambda: ["event"])  # the keyboard hook works
+	for name in ("hook", "unhook_all"):
+		monkeypatch.setattr(recorder.mouse, name, lambda *args: None)
+	monkeypatch.setattr(recorder.win32api, "keybd_event", lambda *args: None)
+	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (1, 2))
+	monkeypatch.setattr(recorder, "_is_window_of_this_process", lambda window_handle: window_handle == 7)
+	searched_paths = []
+	monkeypatch.setattr(recorder, "get_wrapper_path", lambda wrapper: searched_paths.append(wrapper) or "")
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	refreshes = []
+	fake_recorder = types.SimpleNamespace(
+		mode="Initializing", event_list=[], _Recorder__key_on=None, _Recorder__mouse_on=None,
+		main_overlay=types.SimpleNamespace(
+			clear_all=lambda: None, refresh=lambda: refreshes.append("refresh"), quit=lambda: None))
+
+	def from_point(x, y):
+		fake_recorder.mode = "Quit"  # this loop is the last one
+		return types.SimpleNamespace(handle=7, parent=lambda: None)
+
+	fake_recorder.desktop = types.SimpleNamespace(from_point=from_point)
+	recorder.Recorder.run(fake_recorder)
+	assert searched_paths == []
+	assert refreshes == ["refresh"]  # the rectangles of the previous element are erased
+
+
+class _FakeTooltipForColors:
+	"""Replaces the element information tooltip: it writes the displays given to set_display."""
+
+	def __init__(self):
+		self.displays = []
+
+	def set_display(self, colors, transparency):
+		self.displays.append((dict(colors), transparency))
+
+
+def test_recorder_colors_and_transparencies(monkeypatch):
+	"""
+	Tests the colors and the transparencies of the recorder: the frames drawn after a change have the new colors, the
+	transparency of the frames is applied to the window of the overlay at once, and the element information is given
+	its colors and its transparency.
+	"""
+	layered = []
+	monkeypatch.setattr(recorder.win32gui, "SetLayeredWindowAttributes", lambda *args: layered.append(args))
+	fake_recorder = types.SimpleNamespace(
+		_colors=dict(recorder_colors.DEFAULT_COLORS), _transparencies=dict(recorder_colors.DEFAULT_TRANSPARENCIES),
+		element_info_tooltip=_FakeTooltipForColors(), main_overlay=types.SimpleNamespace(h_window=12, transparency=153))
+	recorder.Recorder.colors.fset(fake_recorder, {"unique_element": [1, 2, 3], "parent_outline": (255, 255, 255)})
+	colors = recorder.Recorder.colors.fget(fake_recorder)
+	assert colors == dict(recorder_colors.DEFAULT_COLORS, unique_element=(1, 2, 3), parent_outline=(255, 255, 255))
+	assert recorder.Recorder._frame_color(fake_recorder, "unique_element") == (1, 2, 3)
+	recorder.Recorder.transparencies.fset(fake_recorder, {"frames": 25, "information": 60})
+	assert recorder.Recorder.transparencies.fget(fake_recorder) == {"frames": 25, "information": 60}
+	assert fake_recorder.main_overlay.transparency == 191  # 255 * 75 %
+	assert layered == [(12, 0xFFFFFF, 191, recorder.win32con.LWA_COLORKEY | recorder.win32con.LWA_ALPHA)]
+	assert fake_recorder.element_info_tooltip.displays == [(colors, 0), (colors, 60)]
+	with pytest.raises(ValueError):
+		recorder.Recorder.transparencies.fset(fake_recorder, {"frames": 101})
+	with pytest.raises(ValueError):
+		recorder.Recorder.colors.fset(fake_recorder, {"unique_element": (0, 0, 300)})
+	assert recorder.Recorder.colors.fget(fake_recorder) == colors
+
+
+def test_overlay_transparency_before_the_creation_of_its_window(monkeypatch):
+	"""
+	Tests that the transparency of an overlay is used when its window is created after the constructor, like with
+	overlay_arrows_and_more 0.5.
+	"""
+	monkeypatch.setattr(recorder.win32gui, "SetLayeredWindowAttributes", lambda *args: pytest.fail("no window yet"))
+	overlay = types.SimpleNamespace(h_window=None, transparency=255)
+	recorder._set_overlay_transparency(overlay, 0)
+	assert overlay.transparency == 255
+	recorder._set_overlay_transparency(overlay, 100)
+	assert overlay.transparency == 0
+
+
+def test_recorder_draws_the_frames_with_their_colors(monkeypatch):
+	"""Tests that the frames of an element in an array and of the other elements of the same path have their colors."""
+	brush_colors = []
+	fake_recorder = types.SimpleNamespace(
+		_colors=dict(recorder_colors.DEFAULT_COLORS, array_element=(1, 1, 1), same_path_elements=(255, 255, 255)),
+		main_overlay=types.SimpleNamespace(add=lambda **kwargs: brush_colors.append(kwargs["brush_color"])))
+	fake_recorder._frame_color = lambda name: recorder.Recorder._frame_color(fake_recorder, name)
+	fake_recorder._Recorder__overlay_add_bold_rectangle = lambda rectangle, color: recorder.Recorder.\
+		_Recorder__overlay_add_bold_rectangle(fake_recorder, rectangle, color)
+	rectangles = [_Rectangle((0, 0, 10, 10)), _Rectangle((20, 0, 30, 10))]
+	elements = [types.SimpleNamespace(rectangle=lambda rectangle=rectangle: rectangle) for rectangle in rectangles]
+	monkeypatch.setattr(recorder, "get_sorted_region", lambda elements_: (1, 2, [elements]))
+	unique_array_2d = recorder.Recorder._Recorder__find_unique_element_array_2d(fake_recorder, rectangles[1], elements)
+	assert unique_array_2d == "#[0,1]"
+	# 4 sides by frame: the other element in red, here white, drawn as #FFFFFE, then the element in an array
+	assert brush_colors == [(255, 255, 254)] * 4 + [(1, 1, 1)] * 4
+
+
+@pytest.mark.parametrize("window_handle, process_id, expected", [
+	(5, "this process", True),
+	(5, 99999999, False),
+	(0, "this process", False),
+	(None, "this process", False),
+	(6, "error", False),
+])
+def test_is_window_of_this_process(monkeypatch, window_handle, process_id, expected):
+	"""Tests that the recorder recognizes the windows of Pywinauto Recorder, like its Settings window."""
+	def get_window_thread_process_id(handle):
+		if process_id == "error":
+			raise Exception("Invalid window handle.")
+		return 1, os.getpid() if process_id == "this process" else process_id
+
+	monkeypatch.setattr(recorder.win32process, "GetWindowThreadProcessId", get_window_thread_process_id)
+	assert recorder._is_window_of_this_process(window_handle) is expected
+
+
+@pytest.fixture
+def fake_hooks(monkeypatch):
+	"""
+	The mouse cursor is over the window 7, which belongs to Pywinauto Recorder, and the window 8 is in the foreground.
+	The window 6 is the hidden window of the tray icon of Pywinauto Recorder.
+	"""
+	windows = types.SimpleNamespace(under_the_cursor=7, foreground=8)
+	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (1, 2))
+	monkeypatch.setattr(recorder.win32gui, "WindowFromPoint", lambda point: windows.under_the_cursor)
+	monkeypatch.setattr(recorder.win32gui, "GetForegroundWindow", lambda: windows.foreground)
+	monkeypatch.setattr(recorder.win32gui, "IsWindowVisible", lambda window_handle: window_handle != 6)
+	monkeypatch.setattr(recorder, "_is_window_of_this_process", lambda window_handle: window_handle in (6, 7))
+	return windows
+
+
+def test_the_clicks_in_the_windows_of_pywinauto_recorder_are_not_recorded(fake_hooks):
+	"""Tests that the clicks and the turns of the mouse wheel in the Settings window are not recorded."""
+	fake_recorder = types.SimpleNamespace(mode="Record", event_list=[])
+	mouse_on = recorder.Recorder._Recorder__mouse_on
+	mouse_on(fake_recorder, _button("down"))
+	mouse_on(fake_recorder, recorder.mouse.WheelEvent(1, 1.0))
+	mouse_on(fake_recorder, _move(1, 2))
+	mouse_on(fake_recorder, _move(3, 4))  # the moves are recorded: only the last one is kept
+	assert fake_recorder.event_list == [_move(3, 4)]
+	fake_hooks.under_the_cursor = 9  # a window of another application
+	mouse_on(fake_recorder, _button("down"))
+	assert fake_recorder.event_list == [_move(3, 4), _button("down")]
+
+
+def test_the_keys_typed_in_the_windows_of_pywinauto_recorder_are_not_recorded(fake_hooks):
+	"""Tests that the keys typed in the Settings window, when it is in the foreground, are not recorded."""
+	fake_recorder = types.SimpleNamespace(mode="Record", event_list=[], _shortcut_keys=_SHORTCUT_KEYS)
+	key_on = recorder.Recorder._Recorder__key_on
+	key_on(fake_recorder, _key("down", "a"))
+	fake_hooks.foreground = 7  # the Settings window
+	key_on(fake_recorder, _key("down", "b"))
+	assert [event.name for event in fake_recorder.event_list] == ["a"]
+
+
+class _FakeRecorderForShortcuts(types.SimpleNamespace):
+	"""A recorder that writes the actions started by its keyboard shortcuts."""
+
+	def __init__(self, shortcuts, mode="Stop"):
+		actions = []
+		super().__init__(
+			mode=mode, event_list=[], actions=actions, _shortcut_keys=recorder._shortcut_keys(shortcuts),
+			_Recorder__start_stop_recording_by_key=lambda: actions.append("record"),
+			_Recorder__display_found_element_by_key=lambda: actions.append("copy_code"),
+			_Recorder__start_stop_displaying_info_by_key=lambda: actions.append("element_info"))
+		self._smart_mode = False
+
+	@property
+	def smart_mode(self):
+		return self._smart_mode
+
+	@smart_mode.setter
+	def smart_mode(self, value):
+		self.actions.append("smart_mode")
+		self._smart_mode = value
+
+
+@pytest.fixture
+def pressed_keys(monkeypatch):
+	"""The keys pressed, by scan code, like keyboard._pressed_events, and the scan codes of the keys of _SCAN_CODES."""
+	pressed = {}
+	monkeypatch.setattr(recorder.keyboard, "_pressed_events", pressed)
+	monkeypatch.setattr(recorder.win32api, "MapVirtualKey", lambda virtual_key, map_type: _SCAN_CODES[virtual_key])
+	return pressed
+
+
+def _shortcut(fake_recorder, pressed_keys, modifiers, name, scan_code, is_keypad=False):
+	"""Types a key while modifier keys are pressed: the release of the key starts the action of a keyboard shortcut."""
+	key_on = recorder.Recorder._Recorder__key_on
+	pressed_keys.clear()
+	pressed_keys.update({_MODIFIER_SCAN_CODES[modifier]: None for modifier in modifiers})
+	for event in _press(name, scan_code, is_keypad):
+		key_on(fake_recorder, event)
+	pressed_keys.clear()
+
+
+def test_shortcut_keys(pressed_keys):
+	"""Tests the keys of the keyboard shortcuts, as the 'keyboard' library gives them."""
+	assert recorder._shortcut_keys(DEFAULT_SHORTCUTS) == _SHORTCUT_KEYS
+	shortcuts = dict(record="F9", smart_mode="", element_info="unknown", copy_code="CTRL+NUM 7")
+	assert recorder._shortcut_keys(shortcuts) == {
+		"record": recorder._ShortcutKey(67, 0x78, False, frozenset()),
+		"copy_code": recorder._ShortcutKey(71, 0x67, True, frozenset({"ctrl"}))}
+
+
+def test_default_keyboard_shortcuts_start_the_actions(fake_hooks, pressed_keys):
+	"""Tests that the default keyboard shortcuts start their actions when their keys are released."""
+	fake_recorder = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "r", 19)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "s", 31)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "shift"], "D", 32)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "shift"], "F", 33)
+	assert fake_recorder.actions == ["record", "smart_mode", "element_info", "copy_code"]
+
+
+def test_keyboard_shortcuts_need_their_modifier_keys_only(fake_hooks, pressed_keys):
+	"""
+	Tests that the modifier keys must be the ones of the keyboard shortcut: CTRL+ALT+SHIFT+R and ALT GR+R are not
+	CTRL+ALT+R, and are recorded.
+	"""
+	fake_recorder = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS, mode="Record")
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt", "shift"], "R", 19)
+	_shortcut(fake_recorder, pressed_keys, ["alt gr", "alt"], "r", 19)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl"], "r", 19)
+	assert fake_recorder.actions == []
+	assert [(event.event_type, event.scan_code) for event in fake_recorder.event_list] == [("down", 19), ("up", 19)] * 3
+
+
+def test_changed_keyboard_shortcuts_start_the_actions(fake_hooks, pressed_keys):
+	"""Tests the keyboard shortcuts changed in the Settings window: a function key alone, a disabled keyboard shortcut,
+	a navigation key that is not the key of the numeric keypad."""
+	fake_recorder = _FakeRecorderForShortcuts(
+		dict(record="F9", smart_mode="", element_info="CTRL+HOME", copy_code="CTRL+SHIFT+F"))
+	_shortcut(fake_recorder, pressed_keys, [], "f9", 67)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "r", 19)  # the default keyboard shortcuts
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "s", 31)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl"], "7", 71, is_keypad=True)
+	_shortcut(fake_recorder, pressed_keys, ["ctrl"], "home", 71)
+	assert fake_recorder.actions == ["record", "element_info"]
+
+
+def test_keyboard_shortcuts_sent_without_scan_code(fake_hooks, pressed_keys):
+	"""
+	Tests the keyboard shortcuts sent by an application without the scan codes of their keys: the 'keyboard' library
+	gives the opposite of their virtual-key codes.
+	"""
+	fake_recorder = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS)
+	key_on = recorder.Recorder._Recorder__key_on
+	pressed_keys.update({-0xA2: None, -0x12: None})  # VK_LCONTROL, VK_MENU
+	key_on(fake_recorder, _key("up", "r", -0x52))
+	assert fake_recorder.actions == ["record"]
+
+
+def test_keyboard_shortcuts_are_ignored_in_the_settings_window(fake_hooks, pressed_keys):
+	"""
+	Tests that the keyboard shortcuts typed in the Settings window do not start their actions: they are typed in its
+	fields of keyboard shortcuts. They are not ignored when the hidden window of the tray icon is in the foreground,
+	after its menu.
+	"""
+	fake_recorder = _FakeRecorderForShortcuts(DEFAULT_SHORTCUTS)
+	fake_hooks.foreground = 7  # the Settings window
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "r", 19)
+	assert fake_recorder.actions == []
+	fake_hooks.foreground = 6  # the hidden window of the tray icon
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "r", 19)
+	assert fake_recorder.actions == ["record"]
+
+
+def test_clean_events_removes_the_releases_of_the_modifier_keys_of_the_keyboard_shortcut():
+	"""
+	Tests that the releases of the modifier keys of the keyboard shortcut that starts the recording are removed, even
+	after a key released before them, and only them: before, the 2 first releases were removed, for CTRL+ALT+R.
+	"""
+	events = [
+		_move(1, 1), _key("down", "a", 30), _key("up", "ctrl", 29), _key("up", "a", 30), _key("up", "shift", 42)] + \
+		_typed("b")
+	recorder._clean_events(events, released_modifiers={"ctrl", "shift"})
+	assert [(event.event_type, event.name) for event in events[1:]] == [
+		("down", "a"), ("up", "a"), ("down", "b"), ("up", "b")]
+	events = [_move(1, 1)] + _typed("c")
+	recorder._clean_events(events, released_modifiers=())  # a keyboard shortcut without modifier key, like F9
+	assert [(event.event_type, event.name) for event in events[1:]] == [("down", "c"), ("up", "c")]
+
+
+def test_the_keys_of_the_keyboard_shortcuts_are_not_written():
+	"""Tests that the keyboard shortcuts typed during a recording are not written, with their modifier keys only."""
+	keys = dict(_SHORTCUT_KEYS, copy_code=recorder._ShortcutKey(67, 0x78, False, frozenset()))  # F9
+	events = _press("f9", 67) + _held("ctrl", _held("shift", _press("F", 33))) + _held("ctrl", _held("alt", _held(
+		"shift", _press("R", 19)))) + _typed("a")
+	recorder._process_events(events, shortcut_keys=keys)
+	assert events == [recorder.SendKeysEvent(
+		'"{VK_CONTROL down}{VK_SHIFT down}F{VK_SHIFT up}{VK_CONTROL up}'
+		'{VK_CONTROL down}{VK_MENU down}{VK_SHIFT down}R{VK_SHIFT up}{VK_MENU up}{VK_CONTROL up}"'),
+		recorder.SendKeysEvent('"a"')]
+
+
+################################################################################################
+#                                     Tests of the settings                                    #
+################################################################################################
+
+@pytest.mark.parametrize("text, color", [
+	("#00FF00", (0, 255, 0)), ("00ff00", (0, 255, 0)), (" #FfC800 ", (255, 200, 0)), ("#000000", (0, 0, 0)),
+	("#FFFFFF", (255, 255, 255)),
+])
+def test_parse_and_format_a_color(text, color):
+	"""Tests that a color is written like #00FF00 in config.ini: red, green and blue, from 00 to FF."""
+	assert recorder_colors.parse_color(text) == color
+	assert recorder_colors.format_color(color) == "#" + text.strip().lstrip("#").upper()
+
+
+@pytest.mark.parametrize("text", ["#00FF0", "green", "#00FF00FF", "", "#GG0000", "0, 255, 0"])
+def test_parse_a_wrong_color(text):
+	"""Tests that a text that is not a color is refused, with the way to write a color."""
+	with pytest.raises(ValueError, match="is not a color: write it like #00FF00"):
+		recorder_colors.parse_color(text)
+
+
+@pytest.mark.parametrize("text, transparency", [("40", 40), ("40 %", 40), ("40%", 40), ("0", 0), (" 100 ", 100)])
+def test_parse_a_transparency(text, transparency):
+	"""Tests that a transparency is a percentage, from 0 (opaque) to 100 (invisible)."""
+	assert recorder_colors.parse_transparency(text) == transparency
+	assert recorder_colors.check_transparency(transparency) == transparency
+
+
+@pytest.mark.parametrize("value", ["101", "-1", "4.5", "x", "", "40 %%"])
+def test_parse_a_wrong_transparency(value):
+	with pytest.raises(ValueError, match="is not a transparency: write a percentage from 0"):
+		recorder_colors.parse_transparency(value)
+
+
+@pytest.mark.parametrize("value", [101, -1, 40.5, "40", None, (40,)])
+def test_check_a_wrong_transparency(value):
+	with pytest.raises(ValueError, match="is not a transparency"):
+		recorder_colors.check_transparency(value)
+
+
+@pytest.mark.parametrize("value", [(0, 255), (0, 255, 256), (-1, 0, 0), "#00FF00", None, (0.5, 1, 2)])
+def test_check_a_wrong_color(value):
+	with pytest.raises(ValueError, match="is not a color"):
+		recorder_colors.check_color(value)
+
+
+def test_default_colors_and_transparencies():
+	"""Tests the default colors and transparencies: the colors that Pywinauto Recorder has always used."""
+	assert recorder_colors.DEFAULT_COLORS == dict(
+		unique_element=(0, 255, 0), array_element=(255, 200, 0), reference_element=(0, 0, 255),
+		same_path_elements=(255, 0, 0), element_outline=(0, 0, 255), parent_outline=(255, 0, 255))
+	assert recorder_colors.DEFAULT_TRANSPARENCIES == dict(frames=40, information=0)
+	assert [color.name for color in recorder_colors.COLORS] == list(recorder_colors.DEFAULT_COLORS)
+	assert recorder_colors.check_color([0, 255.0, 0]) == (0, 255, 0)
+
+
+def test_white_is_drawn_almost_white():
+	"""Tests that pure white, the transparent color of the overlays, is drawn as #FFFFFE: it stays visible."""
+	assert recorder_colors.overlay_color((255, 255, 255)) == (255, 255, 254)
+	assert recorder_colors.overlay_color([0, 255, 0]) == (0, 255, 0)
+
+
+def test_mix_of_a_color_with_its_transparency():
+	"""Tests the color seen on the screen when a color is drawn with a transparency on another color."""
+	assert recorder_colors.mix((0, 255, 0), (255, 255, 255), 40) == (102, 255, 102)
+	assert recorder_colors.mix((0, 255, 0), (255, 255, 255), 0) == (0, 255, 0)
+	assert recorder_colors.mix((0, 255, 0), (10, 20, 30), 100) == (10, 20, 30)
+	assert recorder_colors.from_int(recorder_colors.to_int((255, 200, 1))) == (255, 200, 1)
+	assert recorder_colors.to_int((255, 200, 1)) == 0xFFC801
+
+
+def test_load_settings_without_configuration_file(tmp_path):
+	"""Tests that the settings have their default values when the configuration file does not exist."""
+	assert load_settings(tmp_path / "config.ini") == Settings(output_folder="", relative_coordinates=False, menu_click=False)
+
+
+def test_settings_are_saved_and_loaded(tmp_path):
+	"""Tests that the saved settings are loaded again, and that a new configuration file has the window filtering."""
+	config_file = tmp_path / "Pywinauto recorder" / "config.ini"
+	settings = Settings(output_folder=str(tmp_path / "scripts"), relative_coordinates=True, menu_click=False)
+	save_settings(settings, config_file)
+	assert load_settings(config_file) == settings
+	text = config_file.read_text(encoding="utf-8")
+	assert text.startswith(recorder_settings.DEFAULT_CONFIG_TEXT.rstrip())
+	assert "relative_coordinates = yes\nmenu_click = no\n" in text
+
+
+def test_save_settings_keeps_the_other_lines(tmp_path):
+	"""Tests that the window filtering, the comments, the other sections and the line breaks of Windows are kept."""
+	config_file = tmp_path / "config.ini"
+	lines = [
+		"[window_filtering]", "    mode = admit_windows", "    admit_windows = ['Notepad']", "    ignore_windows = []",
+		"", "; my comment", "[generated_code]", "# menu_click is useful for Notepad", "menu_click = no", "",
+		"[my_section]", "my_option = 1"]
+	config_file.write_bytes("\r\n".join(lines).encode("utf-8") + b"\r\n")
+	settings = load_settings(config_file)
+	assert (settings.window_filtering_mode, settings.admit_windows, settings.ignore_windows) == (
+		"admit_windows", ["Notepad"], [])
+	settings.relative_coordinates = settings.menu_click = True
+	save_settings(settings, config_file)
+	new_lines = config_file.read_bytes().decode("utf-8").split("\r\n")
+	assert new_lines == [
+		"[window_filtering]", "    mode = admit_windows", "    admit_windows = ['Notepad']", "    ignore_windows = []",
+		"", "; my comment", "[generated_code]", "# menu_click is useful for Notepad", "menu_click = yes",
+		"relative_coordinates = yes", "", "[my_section]", "my_option = 1", "",
+		"[output]", "# Folder of the recorded scripts (empty: the folder of this file)", "folder =", "",
+		"[keyboard_shortcuts]", "# Keyboard shortcuts, like CTRL+ALT+R (empty: no keyboard shortcut)",
+		"record = CTRL+ALT+R", "smart_mode = CTRL+ALT+S", "element_info = CTRL+SHIFT+D", "copy_code = CTRL+SHIFT+F", "",
+		"[colors]",
+		"# Colors of the frames around the elements and of the outlines of the element information, like #00FF00 (red,",
+		"# green and blue), and transparencies in % (0: opaque, 100: invisible)",
+		"unique_element = #00FF00", "array_element = #FFC800", "reference_element = #0000FF",
+		"same_path_elements = #FF0000", "frames_transparency = 40", "element_outline = #0000FF",
+		"parent_outline = #FF00FF", "information_transparency = 0", ""]
+
+
+def test_save_settings_replaces_the_values(tmp_path):
+	"""Tests that the values of the settings are replaced, even a value written on several lines."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text(
+		"[output]\nfolder = D:\\a\n    b\n    # comment\n[generated_code]\nMenu_Click: yes\nrelative_coordinates = no\n",
+		encoding="utf-8")
+	save_settings(Settings(output_folder="E:\\scripts", relative_coordinates=True, menu_click=False), config_file)
+	assert config_file.read_text(encoding="utf-8").startswith(
+		"[output]\nfolder = E:\\scripts\n    # comment\n[generated_code]\nMenu_Click = no\n"
+		"relative_coordinates = yes\n\n[keyboard_shortcuts]\n")
+	assert load_settings(config_file) == Settings(output_folder="E:\\scripts", relative_coordinates=True, menu_click=False)
+
+
+@pytest.mark.parametrize("output_folder", ["", "  ", str(DEFAULT_OUTPUT_FOLDER), '"' + str(DEFAULT_OUTPUT_FOLDER) + '"'])
+def test_the_default_output_folder_is_saved_as_an_empty_value(tmp_path, output_folder):
+	"""Tests that the default output folder is saved as an empty value: the configuration file keeps working when the
+	home folder of the user changes."""
+	config_file = tmp_path / "config.ini"
+	save_settings(Settings(output_folder=output_folder), config_file)
+	assert "\nfolder =\n" in config_file.read_text(encoding="utf-8")
+	assert load_settings(config_file).output_folder_path == DEFAULT_OUTPUT_FOLDER
+
+
+def test_keyboard_shortcuts_are_saved_and_loaded(tmp_path):
+	"""Tests that the keyboard shortcuts are saved in config.ini: an empty value disables a keyboard shortcut."""
+	config_file = tmp_path / "config.ini"
+	settings = Settings()
+	assert settings.keyboard_shortcuts == DEFAULT_SHORTCUTS and settings.keyboard_shortcuts is not DEFAULT_SHORTCUTS
+	settings.keyboard_shortcuts.update(record="F9", smart_mode="", copy_code="alt+ctrl+c")
+	save_settings(settings, config_file)
+	assert (
+		"[keyboard_shortcuts]\n# Keyboard shortcuts, like CTRL+ALT+R (empty: no keyboard shortcut)\nrecord = F9\n"
+		"smart_mode =\nelement_info = CTRL+SHIFT+D\ncopy_code = CTRL+ALT+C\n"
+	) in config_file.read_text(encoding="utf-8")
+	assert load_settings(config_file).keyboard_shortcuts == dict(
+		record="F9", smart_mode="", element_info="CTRL+SHIFT+D", copy_code="CTRL+ALT+C")
+	assert Settings().keyboard_shortcuts == DEFAULT_SHORTCUTS  # the default keyboard shortcuts are not changed
+
+
+def test_load_keyboard_shortcuts_with_wrong_values(tmp_path, capsys):
+	"""Tests that a keyboard shortcut that is unknown or not allowed in config.ini has its default value."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text(
+		"[keyboard_shortcuts]\nrecord = SHIFT+R\nsmart_mode = CTRL+ALT+;\nelement_info = ctrl + num 5\n",
+		encoding="utf-8")
+	assert load_settings(config_file).keyboard_shortcuts == dict(DEFAULT_SHORTCUTS, element_info="CTRL+NUM 5")
+	out = capsys.readouterr().out
+	assert "keyboard shortcut 'record': CTRL or ALT is required" in out and "CTRL+ALT+R is used" in out
+	assert "keyboard shortcut 'smart_mode': ';' is not a key of a keyboard shortcut" in out
+
+
+def test_save_settings_with_a_keyboard_shortcut_not_allowed(tmp_path):
+	"""Tests that a keyboard shortcut that is not allowed is not saved."""
+	settings = Settings()
+	settings.keyboard_shortcuts["record"] = "R"
+	with pytest.raises(ValueError, match="CTRL or ALT is required"):
+		save_settings(settings, tmp_path / "config.ini")
+	assert not (tmp_path / "config.ini").exists()
+
+
+def test_load_settings_with_wrong_values(tmp_path, capsys):
+	"""Tests that a setting that cannot be read has its default value, and that the error is printed."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text("[generated_code]\nmenu_click = maybe\nrelative_coordinates = on\n", encoding="utf-8")
+	assert load_settings(config_file) == Settings(output_folder="", relative_coordinates=True, menu_click=False)
+	assert "'menu_click' must be 'yes' or 'no'" in capsys.readouterr().out
+	config_file.write_text("folder = without section\n", encoding="utf-8")
+	assert load_settings(config_file) == Settings()
+	assert "the default settings are used" in capsys.readouterr().out
+
+
+def test_colors_are_saved_and_loaded(tmp_path):
+	"""Tests that the colors and the transparencies are saved in the section [colors] of config.ini, and loaded again."""
+	config_file = tmp_path / "config.ini"
+	settings = Settings()
+	assert settings.colors == recorder_colors.DEFAULT_COLORS and settings.colors is not recorder_colors.DEFAULT_COLORS
+	settings.colors.update(unique_element=(1, 2, 3), parent_outline=(255, 255, 255))
+	settings.transparencies.update(frames=25)
+	save_settings(settings, config_file)
+	assert (
+		"[colors]\n"
+		"# Colors of the frames around the elements and of the outlines of the element information, like #00FF00 (red,\n"
+		"# green and blue), and transparencies in % (0: opaque, 100: invisible)\n"
+		"unique_element = #010203\narray_element = #FFC800\nreference_element = #0000FF\nsame_path_elements = #FF0000\n"
+		"frames_transparency = 25\nelement_outline = #0000FF\nparent_outline = #FFFFFF\ninformation_transparency = 0\n"
+	) in config_file.read_text(encoding="utf-8")
+	loaded = load_settings(config_file)
+	assert (loaded.colors, loaded.transparencies) == (settings.colors, settings.transparencies)
+	assert Settings().colors == recorder_colors.DEFAULT_COLORS  # the default colors are not changed
+
+
+def test_load_colors_with_wrong_values(tmp_path, capsys):
+	"""Tests that a color or a transparency that cannot be read in config.ini has its default value."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text(
+		"[colors]\nunique_element = green\narray_element = #123456\nframes_transparency = 150\n"
+		"information_transparency = 10 %\n", encoding="utf-8")
+	settings = load_settings(config_file)
+	assert settings.colors == dict(recorder_colors.DEFAULT_COLORS, array_element=(0x12, 0x34, 0x56))
+	assert settings.transparencies == dict(frames=40, information=10)
+	out = capsys.readouterr().out
+	assert "color 'unique_element': 'green' is not a color" in out and "The default color #00FF00 is used." in out
+	assert "'frames_transparency': '150' is not a transparency" in out and "The default transparency 40 % is used." in out
+
+
+def test_save_settings_with_a_wrong_color(tmp_path):
+	"""Tests that a color or a transparency that is not valid is not saved."""
+	settings = Settings()
+	settings.colors["unique_element"] = (0, 256, 0)
+	with pytest.raises(ValueError, match="is not a color"):
+		save_settings(settings, tmp_path / "config.ini")
+	settings = Settings()
+	settings.transparencies["frames"] = 101
+	with pytest.raises(ValueError, match="is not a transparency"):
+		save_settings(settings, tmp_path / "config.ini")
+	assert not (tmp_path / "config.ini").exists()
+
+
+def test_configuration_file_in_the_encoding_of_windows(tmp_path, monkeypatch):
+	"""Tests that a configuration file written in the encoding of Windows by a text editor is read, and stays in this
+	encoding."""
+	monkeypatch.setattr(recorder_settings.locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252")
+	config_file = tmp_path / "config.ini"
+	config_file.write_bytes("[output]\nfolder = C:\\Users\\Hélène\\scripts\n".encode("cp1252"))
+	settings = load_settings(config_file)
+	assert settings.output_folder == "C:\\Users\\Hélène\\scripts"
+	settings.menu_click = True
+	save_settings(settings, config_file)
+	assert config_file.read_bytes().decode("cp1252").startswith("[output]\nfolder = C:\\Users\\Hélène\\scripts\n")
+
+
+@pytest.mark.parametrize("output_folder, expected", [
+	("", DEFAULT_OUTPUT_FOLDER),
+	("scripts", DEFAULT_OUTPUT_FOLDER / "scripts"),
+	(str(pathlib.Path.home() / "scripts"), pathlib.Path.home() / "scripts"),
+	('"' + str(pathlib.Path.home() / "scripts") + '" ', pathlib.Path.home() / "scripts"),
+	(os.path.join("~", "scripts"), pathlib.Path.home() / "scripts"),
+])
+def test_output_folder_path(output_folder, expected):
+	"""Tests the output folder written by the user: quotes, '~', relative path..."""
+	assert Settings(output_folder=output_folder).output_folder_path == expected
+
+
+def test_output_folder_path_with_an_environment_variable(monkeypatch, tmp_path):
+	"""Tests that the environment variables of the output folder are replaced, like %USERPROFILE%."""
+	monkeypatch.setenv("MY_SCRIPTS", str(tmp_path))
+	variable = "%MY_SCRIPTS%" if sys.platform == "win32" else "$MY_SCRIPTS"
+	assert Settings(output_folder=os.path.join(variable, "a")).output_folder_path == tmp_path / "a"
+
+
+def test_read_config_file_with_the_settings_only(tmp_path, monkeypatch, capsys):
+	"""Tests that the window filtering has its default values when the configuration file has the settings only."""
+	config_file = tmp_path / "config.ini"
+	save_settings(Settings(menu_click=True), config_file)
+	config_file.write_text(
+		config_file.read_text(encoding="utf-8").replace(recorder_settings.DEFAULT_CONFIG_TEXT.rstrip(), ""),
+		encoding="utf-8")
+	assert "window_filtering" not in config_file.read_text(encoding="utf-8")
+	monkeypatch.setattr(recorder_settings, "CONFIG_FILE", config_file)
+	monkeypatch.setattr(core, "core_settings", core.core_settings)  # restored after the test
+	core.read_config_file()
+	assert core.core_settings.window_filtering.mode == "ignore_windows"
+	assert core.core_settings.window_filtering.ignore_windows == []
+	assert "Reading configuration file" in capsys.readouterr().out
+
+
+################################################################################################
+#                                Tests of the window filtering                                 #
+################################################################################################
+
+def test_window_filtering_mode():
+	"""Tests the modes of the window filtering: a mode that is not ignore_windows or admit_windows is refused."""
+	assert [window_filtering.parse_mode(text) for text in ("ignore_windows", " admit_windows ")] == [
+		"ignore_windows", "admit_windows"]
+	assert window_filtering.DEFAULT_MODE == "ignore_windows"
+	with pytest.raises(ValueError, match="'admit' is not a mode of the window filtering: write ignore_windows or "):
+		window_filtering.parse_mode("admit")
+	with pytest.raises(ValueError):
+		window_filtering.check_mode(None)
+
+
+@pytest.mark.parametrize("text, texts", [
+	("['Notepad', 'Google Chrome']", ["Notepad", "Google Chrome"]),
+	("[]", []),
+	("('Notepad',)", ["Notepad"]),
+	("['Notepad', '', 'Notepad', ' - Paint']", ["Notepad", " - Paint"]),  # without empty text and duplicates
+	("[\n    'Notepad',\n    'Paint']", ["Notepad", "Paint"]),  # a value written on several lines in config.ini
+	('["Bob\'s window", "é"]', ["Bob's window", "é"]),
+])
+def test_window_texts_are_read_like_a_list_of_python(text, texts):
+	"""Tests that the texts of the window titles are written in config.ini like a list of Python, and read again."""
+	assert window_filtering.parse_window_texts(text) == texts
+	assert window_filtering.parse_window_texts(window_filtering.format_window_texts(texts)) == texts
+
+
+@pytest.mark.parametrize("text", ["Notepad", "'Notepad'", "[1]", "{'Notepad'}", "['Notepad'", "[Notepad]", ""])
+def test_wrong_window_texts(text):
+	"""Tests that a text that is not a list of texts is refused, with an example of a list in the message."""
+	message = "is not a list of texts: write it like ['Notepad', 'Google Chrome']."
+	with pytest.raises(ValueError, match=re.escape(message)):
+		window_filtering.parse_window_texts(text)
+
+
+def test_check_window_texts():
+	"""Tests that the texts are a new list, without empty texts and duplicates, and that a text alone is refused."""
+	texts = ["Notepad", "Notepad", ""]
+	assert window_filtering.check_window_texts(texts) == ["Notepad"] and texts == ["Notepad", "Notepad", ""]
+	for wrong_texts in ("Notepad", [b"Notepad"], [None]):
+		with pytest.raises(ValueError):
+			window_filtering.check_window_texts(wrong_texts)
+
+
+@pytest.mark.parametrize("title, mode, expected", [
+	("Untitled - Notepad", "ignore_windows", True),
+	("New Tab - Google Chrome", "ignore_windows", False),
+	("Program Manager", "ignore_windows", False),
+	("google chrome", "ignore_windows", True),  # the uppercase and lowercase letters must be the same
+	(None, "ignore_windows", True),
+	("Untitled - Notepad", "admit_windows", True),
+	("Untitled - Paint", "admit_windows", False),
+	("untitled - notepad", "admit_windows", False),
+	(None, "admit_windows", False),
+])
+def test_is_taken_into_account(title, mode, expected):
+	"""Tests the window filtering: a window is in a list when its title contains one of its texts."""
+	assert window_filtering.is_taken_into_account(
+		title, mode, admit_windows=["Notepad"], ignore_windows=["Google Chrome", "Program Manager"]) is expected
+
+
+def test_no_window_is_admitted_with_an_empty_list():
+	"""Tests that no window is taken into account in the mode admit_windows when its list is empty."""
+	assert not window_filtering.is_taken_into_account("Untitled - Notepad", "admit_windows", [], ["Notepad"])
+	assert window_filtering.is_taken_into_account("Untitled - Notepad", "ignore_windows", ["Paint"], [])
+
+
+def test_window_filtering_is_saved_and_loaded(tmp_path):
+	"""
+	Tests that the window filtering is saved in the section [window_filtering] of config.ini, with the keys of the
+	previous versions, and loaded again.
+	"""
+	config_file = tmp_path / "config.ini"
+	settings = Settings(
+		window_filtering_mode="admit_windows", admit_windows=["Notepad", "Bob's window"], ignore_windows=["Chrome"])
+	save_settings(settings, config_file)
+	assert load_settings(config_file) == settings
+	text = config_file.read_text(encoding="utf-8")
+	assert "[window_filtering]\n    mode = admit_windows\n    admit_windows = ['Notepad', \"Bob's window\"]\n" in text
+	assert "    ignore_windows = ['Chrome']\n" in text
+	assert Settings().window_filtering_mode == "ignore_windows"
+	assert (Settings().admit_windows, Settings().ignore_windows) == ([], [])
+
+
+def test_window_filtering_section_is_added_with_its_comments(tmp_path):
+	"""Tests that the section [window_filtering] is added with comments when config.ini does not have it."""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text("[output]\nfolder =\n", encoding="utf-8")
+	save_settings(Settings(ignore_windows=["Google Chrome", "Program Manager"]), config_file)
+	lines = config_file.read_text(encoding="utf-8").splitlines()
+	start = lines.index("[window_filtering]")
+	assert lines[start + 1:] == [
+		"# Windows taken into account to record and to replay: all the windows except the windows of ignore_windows",
+		"# (mode = ignore_windows), or only the windows of admit_windows (mode = admit_windows). A window is in a list",
+		"# when its title contains one of its texts, like ['Notepad', 'Google Chrome']",
+		"mode = ignore_windows", "admit_windows = []", "ignore_windows = ['Google Chrome', 'Program Manager']"]
+
+
+def test_load_settings_with_a_wrong_window_filtering(tmp_path, capsys):
+	"""
+	Tests that a mode or a list of the window filtering that cannot be read has its default value, and that the error
+	is printed.
+	"""
+	config_file = tmp_path / "config.ini"
+	config_file.write_text(
+		"[window_filtering]\nmode = admit\nadmit_windows = Notepad\nignore_windows = ['Google Chrome']\n",
+		encoding="utf-8")
+	settings = load_settings(config_file)
+	assert (settings.window_filtering_mode, settings.admit_windows, settings.ignore_windows) == (
+		"ignore_windows", [], ["Google Chrome"])
+	output = capsys.readouterr().out
+	assert "'admit' is not a mode of the window filtering" in output and "default mode ignore_windows is used" in output
+	assert "'admit_windows': 'Notepad' is not a list of texts" in output and "The default list [] is used." in output
+
+
+def test_save_settings_refuses_a_wrong_window_filtering(tmp_path):
+	"""Tests that a wrong mode or a list that is not a list of texts is not saved."""
+	config_file = tmp_path / "config.ini"
+	wrong_settings = (
+		Settings(window_filtering_mode="admit"), Settings(ignore_windows=[1]), Settings(admit_windows="Notepad"))
+	for settings in wrong_settings:
+		with pytest.raises(ValueError):
+			save_settings(settings, config_file)
+	assert not config_file.exists()
+
+
+@pytest.fixture
+def config_file_of_core(tmp_path, monkeypatch):
+	"""The configuration file read by core.read_config_file. The window filtering of core is restored after the test."""
+	config_file = tmp_path / "config.ini"
+	monkeypatch.setattr(recorder_settings, "CONFIG_FILE", config_file)
+	monkeypatch.setattr(core, "core_settings", core.core_settings)
+	return config_file
+
+
+def test_read_config_file_reads_the_window_filtering(config_file_of_core, capsys):
+	"""
+	Tests that core reads the window filtering of config.ini, written with tabulations like in a tutorial, and the 2
+	lists whatever the mode.
+	"""
+	config_file_of_core.write_text(
+		"[window_filtering]\n\t\tmode = admit_windows\n\t\tadmit_windows = ['Notepad']\n"
+		"\t\tignore_windows = ['Google Chrome', 'Program Manager']", encoding="utf-8")
+	core.read_config_file()
+	window_filtering_of_core = core.core_settings.window_filtering
+	assert (window_filtering_of_core.mode, window_filtering_of_core.admit_windows) == ("admit_windows", ["Notepad"])
+	assert window_filtering_of_core.ignore_windows == ["Google Chrome", "Program Manager"]
+	output = capsys.readouterr().out
+	assert "Window filtering mode: admit_windows" in output and "Admitted windows: ['Notepad']" in output
+
+
+@pytest.mark.parametrize("text, error", [
+	("[window_filtering]\nmode = ignore_windows\nadmit_windows = []\nignore_windows = Notepad\n", True),
+	("[window_filtering]\nmode = ignore\nadmit_windows = []\nignore_windows = []\n", True),
+	("[window_filtering]\nmode = ignore_windows\n", False),  # the lists are missing: their default value
+	("mode = ignore_windows\n", True),  # not an INI file: no section
+	("[window_filtering]\nmode = ignore_windows\n[window_filtering]\n", True),  # 2 sections with the same name
+])
+def test_read_config_file_does_not_stop_on_a_wrong_window_filtering(config_file_of_core, capsys, text, error):
+	"""
+	Tests that core uses the default window filtering when config.ini cannot be read, and prints the error: before,
+	pywinauto_recorder could not be imported, so Pywinauto Recorder and the replayed scripts stopped at once.
+	"""
+	core.set_window_filtering("admit_windows", ["Notepad"], [])
+	config_file_of_core.write_text(text, encoding="utf-8")
+	core.read_config_file()
+	window_filtering_of_core = core.core_settings.window_filtering
+	assert (window_filtering_of_core.mode, window_filtering_of_core.ignore_windows) == ("ignore_windows", [])
+	output = capsys.readouterr().out
+	assert "Window filtering mode: ignore_windows" in output
+	assert ("Error in '" + str(config_file_of_core) + "'" in output) is error
+
+
+def test_read_config_file_creates_the_configuration_file(config_file_of_core, capsys):
+	"""Tests that core creates config.ini with the default window filtering when it does not exist."""
+	core.set_window_filtering("admit_windows", ["Notepad"], [])
+	core.read_config_file()
+	assert config_file_of_core.read_text() == recorder_settings.DEFAULT_CONFIG_TEXT
+	assert core.core_settings.window_filtering.mode == "ignore_windows"
+	assert "not found" in capsys.readouterr().out
+
+
+def _windows_named(*names):
+	return [types.SimpleNamespace(element_info=types.SimpleNamespace(name=name)) for name in names]
+
+
+def test_filter_window_candidates(monkeypatch):
+	"""Tests that the windows where the elements are searched are filtered like before the Settings window."""
+	monkeypatch.setattr(core, "core_settings", core.core_settings)
+	windows = _windows_named("Untitled - Notepad", "New Tab - Google Chrome", "Program Manager", None)
+	core.set_window_filtering("ignore_windows", ["Notepad"], ["Google Chrome", "Program Manager"])
+	assert [window.element_info.name for window in core.filter_window_candidates(windows)] == [
+		"Untitled - Notepad", None]
+	core.set_window_filtering("admit_windows", ["Notepad"], ["Google Chrome", "Program Manager"])
+	assert [window.element_info.name for window in core.filter_window_candidates(windows)] == ["Untitled - Notepad"]
+	with pytest.raises(ValueError):
+		core.set_window_filtering("admit", [], [])
+	assert core.core_settings.window_filtering.mode == "admit_windows"  # not changed
+
+
+def test_set_window_filtering_replaces_the_settings_of_core(monkeypatch):
+	"""
+	Tests that the window filtering of core is replaced at once: a search in another thread reads the old settings or
+	the new ones, never a mix of them. The lists given are copied.
+	"""
+	monkeypatch.setattr(core, "core_settings", core.core_settings)
+	old_settings = core.core_settings
+	admit_windows = ["Notepad"]
+	core.set_window_filtering("admit_windows", admit_windows, [])
+	admit_windows.append("Paint")
+	assert core.core_settings is not old_settings
+	assert core.core_settings.window_filtering.admit_windows == ["Notepad"]
+
+
+def test_recorder_set_window_filtering_searches_the_elements_again(monkeypatch):
+	"""
+	Tests that a new window filtering is used by the recorder at once: the elements found before are forgotten, and the
+	element under the mouse cursor is searched again.
+	"""
+	monkeypatch.setattr(core, "core_settings", core.core_settings)
+	cleared = []
+	monkeypatch.setattr(recorder.find_elements, "cache_clear", lambda: cleared.append("recorder"), raising=False)
+	monkeypatch.setattr(recorder, "find_cache_clear", lambda: cleared.append("player"))
+	fake_recorder = types.SimpleNamespace(_window_filtering_version=0)
+	recorder.Recorder.set_window_filtering(fake_recorder, "admit_windows", ["Notepad"], ["Paint"])
+	window_filtering_of_core = core.core_settings.window_filtering
+	assert (window_filtering_of_core.mode, window_filtering_of_core.admit_windows) == ("admit_windows", ["Notepad"])
+	assert window_filtering_of_core.ignore_windows == ["Paint"]
+	assert cleared == ["recorder", "player"] and fake_recorder._window_filtering_version == 1
+	with pytest.raises(ValueError):
+		recorder.Recorder.set_window_filtering(fake_recorder, "admit_windows", "Notepad", [])
+	assert fake_recorder._window_filtering_version == 1
+
+
+################################################################################################
+#                                Tests of the keyboard shortcuts                               #
+################################################################################################
+
+@pytest.mark.parametrize("text, expected", [
+	("CTRL+ALT+R", "CTRL+ALT+R"),
+	("alt + ctrl + r", "CTRL+ALT+R"),
+	("Control+Shift+f", "CTRL+SHIFT+F"),
+	("ctrl+alt+shift+1", "CTRL+ALT+SHIFT+1"),
+	("f9", "F9"),
+	("shift+F24", "SHIFT+F24"),
+	("ctrl+alt+page  up", "CTRL+ALT+PAGE UP"),
+	("alt+num 5", "ALT+NUM 5"),
+	("CTRL+NUM ADD", "CTRL+NUM ADD"),
+	("", ""),
+	("  ", ""),
+])
+def test_normalize_shortcut(text, expected):
+	"""Tests the text of a keyboard shortcut, written like in config.ini and in the tray menu."""
+	assert keyboard_shortcuts.normalize_shortcut(text) == expected
+
+
+@pytest.mark.parametrize("text, message", [
+	("CTRL+ALT", "'ALT' is not a key"),
+	("CTRL+", "'' is not a key"),
+	("WIN+R", "'WIN' is not a modifier key"),
+	("CTRL+ALT+;", "';' is not a key"),
+	("CTRL+NUM +", "'NUM' is not a modifier key"),
+	("R", "CTRL or ALT is required"),
+	("SHIFT+R", "CTRL or ALT is required"),
+	("SHIFT+NUM 5", "CTRL or ALT is required"),
+	("HOME", "CTRL or ALT is required"),
+])
+def test_normalize_shortcut_errors(text, message):
+	"""Tests the keyboard shortcuts that are unknown or not allowed: CTRL or ALT is required, except with F1 to F24."""
+	with pytest.raises(ValueError, match=re.escape(message)):
+		keyboard_shortcuts.normalize_shortcut(text)
+
+
+def test_find_problem_of_keyboard_shortcuts():
+	"""Tests the problems of the keyboard shortcuts of the Settings window: not allowed, or of several actions."""
+	shortcuts = {action.name: parse_shortcut(action.default) for action in keyboard_shortcuts.ACTIONS}
+	assert keyboard_shortcuts.find_problem(shortcuts) is None
+	assert keyboard_shortcuts.find_problem(dict(shortcuts, smart_mode=None, copy_code=None)) is None
+	assert keyboard_shortcuts.find_problem(dict(shortcuts, element_info=parse_shortcut("SHIFT+A"))) == (
+		["element_info"], 'The keyboard shortcut of "Display / hide element information" is not allowed',
+		"SHIFT+A: CTRL or ALT is required, except with the function keys F1 to F24.")
+	assert keyboard_shortcuts.find_problem(dict(shortcuts, copy_code=parse_shortcut("CTRL+ALT+R"))) == (
+		["record", "copy_code"], "Several actions have the same keyboard shortcut",
+		'CTRL+ALT+R: "Start / stop recording", "Copy the code that finds the element".')
+
+
+@pytest.mark.parametrize("text, value", [
+	("CTRL+ALT+R", 0x52 | (0x02 | 0x04) << 8),
+	("SHIFT+F9", 0x78 | 0x01 << 8),
+	("CTRL+HOME", 0x24 | (0x02 | 0x08) << 8),  # an extended key: not the key 7 of the numeric keypad
+	("ALT+NUM 7", 0x67 | 0x04 << 8),
+	("ALT+NUM DIVIDE", 0x6F | (0x04 | 0x08) << 8),
+	("", 0),
+])
+def test_keyboard_shortcut_of_a_hotkey_control(text, value):
+	"""Tests the value of the hotkey control of Windows that displays a keyboard shortcut in the Settings window."""
+	shortcut = parse_shortcut(text)
+	assert keyboard_shortcuts.to_hotkey(shortcut) == value
+	assert keyboard_shortcuts.from_hotkey(value) == shortcut
+
+
+def test_keyboard_shortcuts_of_all_the_keys_in_a_hotkey_control():
+	"""Tests that the keyboard shortcuts of all the keys are given back by a hotkey control."""
+	for key in keyboard_shortcuts.KEYS:
+		for modifiers in ([], ["CTRL"], ["ALT", "SHIFT"], ["CTRL", "ALT", "SHIFT"]):
+			shortcut = keyboard_shortcuts.Shortcut(frozenset(modifiers), key)
+			assert keyboard_shortcuts.from_hotkey(keyboard_shortcuts.to_hotkey(shortcut)) == shortcut
+			assert parse_shortcut(str(shortcut)) == shortcut
+
+
+def test_keyboard_shortcut_of_the_numeric_keypad_without_num_lock():
+	"""Tests that a key of the numeric keypad pressed without NUM LOCK is not taken for a navigation key."""
+	assert str(keyboard_shortcuts.from_hotkey(0x24 | 0x02 << 8)) == "CTRL+NUM 7"  # VK_HOME, not extended
+	assert str(keyboard_shortcuts.from_hotkey(0x0C | 0x02 << 8)) == "CTRL+NUM 5"  # VK_CLEAR
+	assert str(keyboard_shortcuts.from_hotkey(0x2E | 0x04 << 8)) == "ALT+NUM DECIMAL"  # VK_DELETE, not extended
+
+
+def test_keys_that_cannot_be_used_in_a_hotkey_control():
+	"""Tests that the keys whose names depend on the keyboard layout cannot be used, like ; or the Windows keys."""
+	for virtual_key in (0xBA, 0xDE, 0x5B, 0x20):  # VK_OEM_1, VK_OEM_7, VK_LWIN, VK_SPACE
+		with pytest.raises(ValueError, match="This key cannot be used"):
+			keyboard_shortcuts.from_hotkey(virtual_key | 0x02 << 8)
+
+
+################################################################################################
+#                                Tests of the output folder                                    #
+################################################################################################
+
+@pytest.fixture
+def default_output_folder(tmp_path, monkeypatch):
+	"""The default output folder of the recorder is a temporary folder, and the clipboard is not used."""
+	folder = tmp_path / "default"
+	monkeypatch.setattr(recorder, "DEFAULT_OUTPUT_FOLDER", folder)
+	monkeypatch.setattr(recorder.pyperclip, "copy", lambda text: None)
+	return folder
+
+
+def test_the_script_is_written_in_the_output_folder(tmp_path, default_output_folder):
+	"""Tests that the recorded script is written in the output folder of the settings."""
+	script_file = recorder._write_in_file([], output_folder=tmp_path / "scripts")
+	assert script_file.parent == tmp_path / "scripts"
+	assert script_file.name.startswith("recorded ") and script_file.suffix == ".py"
+	assert "from pywinauto_recorder.player import *" in script_file.read_text(encoding="utf-8")
+	assert recorder._write_in_file([]).parent == default_output_folder
+
+
+def test_the_script_is_written_in_the_default_folder_when_the_output_folder_cannot_be_written(
+		tmp_path, default_output_folder, capsys):
+	"""Tests that the recorded script is not lost when its folder cannot be created (a disconnected drive...)."""
+	not_a_folder = tmp_path / "file.txt"
+	not_a_folder.write_text("a file, not a folder", encoding="utf-8")
+	script_file = recorder._write_in_file([], output_folder=not_a_folder / "scripts")
+	assert script_file.parent == default_output_folder
+	assert script_file.is_file()
+	assert "Cannot write in the output folder" in capsys.readouterr().out
+
+
+################################################################################################
+#                       Tests of the settings in pywinauto_recorder.py                         #
+################################################################################################
+
+def test_apply_settings(launcher, tmp_path):
+	"""Tests that the settings of the Settings window are applied to the recorder."""
+	window_filterings = []
+	fake_recorder = types.SimpleNamespace(
+		output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False,
+		set_window_filtering=lambda *args: window_filterings.append(args))
+	settings = Settings(
+		str(tmp_path), relative_coordinates=True, menu_click=True, window_filtering_mode="admit_windows",
+		admit_windows=["Notepad"], ignore_windows=["Google Chrome"])
+	settings.keyboard_shortcuts["record"] = "F9"
+	settings.colors["unique_element"] = (1, 2, 3)
+	settings.transparencies["frames"] = 25
+	launcher.apply_settings(fake_recorder, settings)
+	assert window_filterings == [("admit_windows", ["Notepad"], ["Google Chrome"])]
+	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode, fake_recorder.process_menu_click_mode) == (
+		tmp_path, True, True)
+	assert fake_recorder.keyboard_shortcuts == dict(DEFAULT_SHORTCUTS, record="F9")
+	assert fake_recorder.colors == dict(recorder_colors.DEFAULT_COLORS, unique_element=(1, 2, 3))
+	assert fake_recorder.transparencies == dict(frames=25, information=0)
+	launcher.apply_settings(fake_recorder, Settings())
+	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode, fake_recorder.process_menu_click_mode) == (
+		DEFAULT_OUTPUT_FOLDER, False, False)
+
+
+def test_open_settings_saves_and_applies_the_new_settings(launcher, monkeypatch, tmp_path):
+	"""Tests "Settings..." of the tray menu: the window displays the saved settings, and its OK button saves and
+	applies the new settings."""
+	saved_settings = Settings(menu_click=True)
+	new_settings = Settings(str(tmp_path), relative_coordinates=True)
+	windows, saves = [], []
+	monkeypatch.setattr(launcher, "load_settings", lambda: saved_settings)
+	monkeypatch.setattr(launcher, "save_settings", lambda settings: saves.append(settings))
+	monkeypatch.setattr(
+		launcher, "open_settings_window",
+		lambda settings, on_ok, icons_folder: windows.append((settings, on_ok, icons_folder)) or "window")
+	fake_recorder = types.SimpleNamespace(
+		output_folder=None, relative_coordinate_mode=False, process_menu_click_mode=False,
+		set_window_filtering=lambda *args: None)
+	assert launcher.open_settings(fake_recorder, "Icons") == "window"
+	(settings, on_ok, icons_folder), = windows
+	assert (settings, icons_folder) == (saved_settings, "Icons")
+	on_ok(new_settings)
+	assert saves == [new_settings]
+	assert (fake_recorder.output_folder, fake_recorder.relative_coordinate_mode) == (tmp_path, True)
+
+
+def test_menu_labels_with_the_keyboard_shortcuts(launcher):
+	"""Tests the labels of the tray menu: an action without keyboard shortcut has its label only."""
+	assert launcher.menu_label("Start recording", "CTRL+ALT+R", "\t\t") == "Start recording\t\tCTRL+ALT+R"
+	assert launcher.menu_label("Start displaying element info", "F9") == "Start displaying element info\tF9"
+	assert launcher.menu_label("Start Smart mode", "", "\t\t") == "Start Smart mode"
+
+
+def test_splash_screen_displays_the_keyboard_shortcuts(launcher):
+	"""Tests that the splash screen displays the keyboard shortcuts under the titles of their actions."""
+	assert launcher.splash_screen_columns() == [
+		(9, "Record / Stop", "Smart mode On / Off"), (10, "CTRL+ALT+R", "CTRL+ALT+S"),
+		(12, "Search algorithm speed", "Display / Hide information"), (13, "", "CTRL+SHIFT+D"),
+		(15, "Copy python code in clipboard", 'Click on "Quit" in'), (16, "CTRL+SHIFT+F", "tray menu to quit")]
+	columns = launcher.splash_screen_columns(dict(DEFAULT_SHORTCUTS, record="F9", smart_mode=""))
+	assert columns[1] == (10, "F9", "")
+
+
+def test_icons_of_the_tray_menu_and_of_the_settings_window_are_in_the_icons_folder():
+	"""
+	Tests that the icons of the tray menu (in pywinauto_recorder.py) and of the Settings window are in the folder of the
+	icons: a missing icon is not displayed.
+	"""
+	from pywinauto_recorder import settings_window
+	launcher_path = pathlib.Path(__file__).resolve().parents[1] / "pywinauto_recorder.py"
+	tray_icons = re.findall(r'Path\("([\w.-]+\.ico)"\)', launcher_path.read_text(encoding="utf-8"))
+	assert "folder-with-contents.ico" in tray_icons  # "Open output folder"
+	assert {"components.ico", "home.ico", "error.ico"} <= set(settings_window._ICON_NAMES)
+	for name in tray_icons + list(settings_window._ICON_NAMES):
+		assert (settings_window.ICONS_FOLDER / name).is_file(), name
+
+
+def test_settings_window_templates():
+	"""
+	Tests the templates of the Settings window: the tab control is its last control, so that the pages are displayed
+	above it, and the label of each hotkey control is just before it: it is its name for the accessibility tools.
+	"""
+	from pywinauto_recorder import settings_window
+	window = settings_window.SettingsWindow(Settings())
+	header, *controls = window._template()
+	assert controls[-1][:3] == ["SysTabControl32", "", settings_window.IDC_TABS]
+	header, *controls = window._shortcuts_template()
+	hotkeys = [i for i, control in enumerate(controls) if control[0] == "msctls_hotkey32"]
+	assert [controls[i - 1][1] for i in hotkeys] == [action.label for action in keyboard_shortcuts.ACTIONS]
+	header, *controls = window._general_template()
+	assert settings_window.IDC_FOLDER_EDIT in [control[2] for control in controls]
+
+
+def test_the_general_page_has_the_generated_code_at_the_top_and_the_output_folder_at_the_bottom():
+	"""
+	Tests the template of the page "General": the section "Generated code" is above the section "Output folder", the TAB
+	key reaches the check boxes before the edit box of the folder, and the controls are in the page.
+	"""
+	from pywinauto_recorder import settings_window
+	window = settings_window.SettingsWindow(Settings())
+	header, *controls = window._general_template()
+	page_height = header[1][3]
+	ids = [control[2] for control in controls]
+	tops = {control[2]: control[3][1] for control in controls}
+	assert tops[settings_window.IDC_CODE_TITLE] < tops[settings_window.IDC_SEPARATOR] < tops[
+		settings_window.IDC_FOLDER_TITLE]
+	assert tops[settings_window.IDC_CODE_ICON] < tops[settings_window.IDC_FOLDER_ICON]
+	check_boxes = [ids.index(option.check_box_id) for option in settings_window._CODE_OPTIONS]
+	assert max(check_boxes) < ids.index(settings_window.IDC_FOLDER_EDIT) < ids.index(settings_window.IDC_BROWSE)
+	# The title of the folder is just before the edit box: it is its name for the accessibility tools
+	assert ids.index(settings_window.IDC_FOLDER_TITLE) == ids.index(settings_window.IDC_FOLDER_EDIT) - 1
+	assert all(control[3][1] + control[3][3] <= page_height for control in controls)
+
+
+def test_the_tabs_have_no_icon_and_the_sections_have_their_icon():
+	"""
+	Tests the icons of the Settings window: the tabs have no icon, and the section "Keyboard shortcuts" has the icon
+	keyboard-shortcut.ico. These icons must be in the folder of the icons.
+	"""
+	from pywinauto_recorder import settings_window
+	assert not hasattr(settings_window, "_TAB_ICONS")
+	assert dict(settings_window._SECTION_ICONS) == {
+		settings_window.IDC_CODE_ICON: "components.ico", settings_window.IDC_FOLDER_ICON: "folder.ico",
+		settings_window.IDC_SHORTCUTS_ICON: "keyboard-shortcut.ico", settings_window.IDC_COLORS_ICON: "monitor.ico",
+		settings_window.IDC_FILTER_ICON: "filter-list.ico"}
+	assert dict(settings_window._BUTTON_ICONS)[settings_window.IDC_FILTER_ADD] == "add.ico"
+	assert dict(settings_window._BUTTON_ICONS)[settings_window.IDC_FILTER_REMOVE] == "remove.ico"
+	assert {
+		"keyboard-shortcut.ico", "monitor.ico", "filter-list.ico", "add.ico", "remove.ico", "settings.ico", "check.ico",
+		"error.ico", "help.ico"} <= set(settings_window._ICON_NAMES)
+
+
+def test_colors_page_template():
+	"""
+	Tests the template of the page "Colors": a button by color in the order of colors.COLORS, which displays its
+	color only (a bitmap, without the code of the color), the label of each button and of each trackbar just before
+	it, and the previews on the right of the controls of their group, in the page. The text of a button, not displayed,
+	is the label of its color: its name for the accessibility tools.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	header, *controls = sw.SettingsWindow._colors_template()
+	page_width, page_height = header[1][2:]
+	ids = [control[2] for control in controls]
+	rects = {control[2]: control[3] for control in controls}
+	buttons = [row.button_id for row in sw._COLOR_ROWS]
+	assert [control[1] for control in controls if control[2] in buttons] == [
+		color.label for color in recorder_colors.COLORS]
+	assert not any(control[1].startswith("#") for control in controls)
+	for row in sw._COLOR_ROWS:
+		assert ids.index(row.label_id) == ids.index(row.button_id) - 1
+		assert controls[ids.index(row.label_id)][1] == row.color.label
+		style = controls[ids.index(row.button_id)][4]
+		if isinstance(style, int):  # win32con is replaced on the other systems
+			assert style & 0x0080  # BS_BITMAP: the text of the button is not displayed
+	for row in sw._TRANSPARENCY_ROWS:
+		assert ids.index(row.label_id) == ids.index(row.trackbar_id) - 1
+		assert controls[ids.index(row.trackbar_id)][0] == "msctls_trackbar32"
+	for title_id, title, colors, transparency_row, preview_id in sw._COLOR_GROUPS:
+		left, top, width, height = rects[preview_id]
+		group_ids = [title_id, transparency_row.trackbar_id, transparency_row.value_id] + [
+			row.button_id for row in sw._COLOR_ROWS if row.color in colors]
+		assert all(rects[control_id][0] + rects[control_id][2] < left for control_id in group_ids)
+		assert top == rects[title_id][1] and top + height == sum(rects[transparency_row.trackbar_id][1::2])
+		style = controls[ids.index(preview_id)][4]
+		if isinstance(style, int):  # win32con is replaced on the other systems
+			assert style & 0x1F == sw._SS_OWNERDRAW
+	assert all(rect[0] + rect[2] <= page_width - 6 and rect[1] + rect[3] <= page_height - 6 for rect in rects.values())
+
+
+def test_window_filter_page_template():
+	"""
+	Tests the template of the page "Window filter": the radio buttons of the modes in a group, the field and the list
+	just after their label (their name for the accessibility tools), the buttons Add and Remove on their right, in the
+	order of the TAB key, and in the page.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	header, *controls = sw.SettingsWindow._window_filter_template()
+	page_width, page_height = header[1][2:]
+	ids = [control[2] for control in controls]
+	classes = {control[2]: control[0] for control in controls}
+	texts = {control[2]: control[1] for control in controls}
+	rects = {control[2]: control[3] for control in controls}
+	styles = {control[2]: control[4] for control in controls}
+	assert ids == [
+		sw.IDC_FILTER_ICON, sw.IDC_FILTER_TITLE, sw.IDC_FILTER_TEXT, sw.IDC_FILTER_IGNORE, sw.IDC_FILTER_ADMIT,
+		sw.IDC_FILTER_INPUT_LABEL, sw.IDC_FILTER_INPUT, sw.IDC_FILTER_ADD, sw.IDC_FILTER_LIST_LABEL, sw.IDC_FILTER_LIST,
+		sw.IDC_FILTER_REMOVE, sw.IDC_FILTER_HINT, sw.IDC_FILTER_DEFAULT]
+	assert (texts[sw.IDC_FILTER_TITLE], texts[sw.IDC_FILTER_TEXT]) == (
+		"Window filter", "Define the windows to be taken into account or not, to record and to replay.")
+	assert (texts[sw.IDC_FILTER_IGNORE], texts[sw.IDC_FILTER_ADMIT]) == (
+		"All the windows, except these ones", "Only these windows")
+	assert (classes[sw.IDC_FILTER_INPUT], classes[sw.IDC_FILTER_LIST]) == (0x0085, 0x0083)  # combo box, list box
+	assert (texts[sw.IDC_FILTER_ADD], texts[sw.IDC_FILTER_REMOVE]) == ("&Add", "&Remove")
+	assert texts[sw.IDC_FILTER_LIST_LABEL] == sw._FILTER_LIST_LABELS["ignore_windows"]
+	assert dict(sw._FILTER_MODES) == {sw.IDC_FILTER_IGNORE: "ignore_windows", sw.IDC_FILTER_ADMIT: "admit_windows"}
+	for button_id, control_id in ((sw.IDC_FILTER_ADD, sw.IDC_FILTER_INPUT), (sw.IDC_FILTER_REMOVE, sw.IDC_FILTER_LIST)):
+		assert rects[button_id][0] > rects[control_id][0] + rects[control_id][2]  # on the right
+		assert abs(rects[button_id][1] - rects[control_id][1]) <= 1
+	if isinstance(styles[sw.IDC_FILTER_IGNORE], int):  # win32con is replaced on the other systems
+		group, tab_stop = 0x00020000, 0x00010000  # WS_GROUP, WS_TABSTOP
+		assert styles[sw.IDC_FILTER_IGNORE] & (group | tab_stop) == group | tab_stop
+		assert not styles[sw.IDC_FILTER_ADMIT] & (group | tab_stop)  # the arrow keys select the other mode
+		assert styles[sw.IDC_FILTER_INPUT_LABEL] & group  # the end of the group of the radio buttons
+		assert styles[sw.IDC_FILTER_INPUT] & 0x000F == 0x0002  # CBS_DROPDOWN: a text can be typed
+		assert styles[sw.IDC_FILTER_LIST] & 0x0001  # LBS_NOTIFY
+	list_rect = rects[sw.IDC_FILTER_LIST]
+	assert list_rect[1] + list_rect[3] <= rects[sw.IDC_FILTER_HINT][1]
+	assert all(rect[0] + rect[2] <= page_width - 4 and rect[1] + rect[3] <= page_height - 6 for rect in rects.values())
+
+
+def test_titles_of_the_open_windows():
+	"""
+	Tests the titles of the open windows proposed in the tab "Window filter": the windows seen by the user, without
+	the windows of Pywinauto Recorder and without duplicates, sorted.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	windows = [
+		("Untitled - Notepad", True, False, 10), ("Program Manager", True, False, 11), ("", True, False, 12),
+		("Hidden window", False, False, 13), ("Settings", True, True, 14),  # cloaked: an application of the Store
+		(sw.TITLE, True, False, 42), ("untitled - Notepad ", True, False, 15), ("Untitled - Notepad", True, False, 16),
+		("  ", True, False, 17)]
+	assert sw._window_titles(windows, process_id=42) == ["Program Manager", "Untitled - Notepad", "untitled - Notepad"]
+
+
+def _fill_colors(shapes):
+	return [shape[2] for shape in shapes if shape[0] == "fill"]
+
+
+@pytest.mark.parametrize("transparency", [0, 40, 100])
+def test_frames_preview(transparency):
+	"""
+	Tests the preview of the frames: sample elements of a window with their frames, in the colors seen through their
+	transparency, inside the preview.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	colors = dict(recorder_colors.DEFAULT_COLORS, unique_element=(1, 2, 3))
+	shapes = sw._frames_preview(182, 170, colors, transparency, scale=1.0)
+	assert shapes[:2] == [("fill", (0, 0, 182, 170), (160, 160, 160)), ("fill", (1, 1, 181, 169), (255, 255, 255))]
+	assert all(0 <= left <= right <= 182 and 0 <= top <= bottom <= 170 for _, (left, top, right, bottom), *_ in shapes)
+	frames = _fill_colors(shapes)[-20:]  # 5 frames of 4 sides: the button, the label, its value and 2 items
+	assert frames == [recorder_colors.mix(color, under, transparency) for color, under in (
+		((1, 2, 3), (225, 225, 225)), ((0, 0, 255), (240, 240, 240)), ((255, 200, 0), (255, 255, 255)),
+		((255, 0, 0), (255, 255, 255)), ((255, 0, 0), (255, 255, 255))) for side in range(4)]
+	assert [shape[3] for shape in shapes if shape[0] == "text"] == ["OK", "Name", "Value", "Item 1", "Item 2"]
+
+
+def test_preview_at_150_percent():
+	"""Tests that the elements of the previews are larger at 150 %, and stay in the previews."""
+	from pywinauto_recorder import settings_window as sw
+	colors = recorder_colors.DEFAULT_COLORS
+	for preview, width, height in ((sw._frames_preview, 273, 255), (sw._information_preview, 273, 165)):
+		shapes = preview(width, height, colors, 40, scale=1.5)
+		assert all(0 <= left <= right <= width and 0 <= top <= bottom <= height for _, (left, top, right, bottom), *_ in
+		           shapes)
+	button = sw._frames_preview(273, 255, colors, 40, scale=1.5)[2][1]
+	assert button == (12, 12, 108, 48)  # 8 + 64 and 8 + 24 pixels at 100 %
+
+
+def test_information_preview():
+	"""Tests the preview of the element information: an element and its group, with their outlines."""
+	from pywinauto_recorder import settings_window as sw
+	colors = dict(recorder_colors.DEFAULT_COLORS, element_outline=(1, 2, 3), parent_outline=(4, 5, 6))
+	shapes = sw._information_preview(182, 110, colors, 50, scale=1.0)
+	outlines = _fill_colors(shapes)[-8:]  # the group, then the element
+	assert outlines == [recorder_colors.mix((4, 5, 6), (243, 243, 243), 50)] * 4 + [
+		recorder_colors.mix((1, 2, 3), (255, 255, 255), 50)] * 4
+	assert [shape[3] for shape in shapes if shape[0] == "text"] == ["Group", "Text"]
+	bars = [shape[1] for shape in shapes if shape[0] == "fill"][-4:]
+	assert bars[0][3] - bars[0][1] == 4  # the outline of the element is 4 pixels thick, like on the screen
+
+
+def test_custom_colors_of_the_color_dialog():
+	"""Tests that the custom colors of the 'Color' dialog box are the default colors at first, without duplicates."""
+	from pywinauto_recorder import settings_window as sw
+	custom_colors = list(sw._default_custom_colors())
+	assert custom_colors[:5] == [0x00FF00, 0x00C8FF, 0xFF0000, 0x0000FF, 0xFF00FF]  # COLORREF: 0x00BBGGRR
+	assert custom_colors[5:] == [0xFFFFFF] * 11
+
+
+def test_color_button_displays_a_rectangle_of_its_color(monkeypatch):
+	"""
+	Tests that a button of the tab "Colors" displays a rectangle of its color, with a gray border, as large as the
+	inside of the button without its margins, and not the code of the color: the text of the button, its name for the
+	accessibility tools, does not change. The previous rectangle is deleted.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	bitmaps, images, brushes, deleted = [], [], [], []
+
+	def get_client_rect(control, rect):
+		rect._obj.right, rect._obj.bottom = 152, 39  # 58 x 14 dialog units at 150 %
+		return True
+
+	def create_compatible_bitmap(hdc, width, height):
+		bitmaps.append((width, height))
+		return 100 + len(bitmaps)
+
+	functions = types.SimpleNamespace(
+		GetDpiForWindow=lambda hwnd: 144, GetClientRect=get_client_rect, GetDC=lambda hwnd: "hdc",
+		ReleaseDC=lambda hwnd, hdc: 1, CreateCompatibleDC=lambda hdc: "memory hdc",
+		CreateCompatibleBitmap=create_compatible_bitmap, SelectObject=lambda hdc, gdi_object: "old bitmap",
+		CreateSolidBrush=lambda color: ("brush", color), FillRect=lambda hdc, rect, brush: brushes.append(brush),
+		FrameRect=lambda hdc, rect, brush: brushes.append(brush), GetSysColorBrush=lambda index: ("system", index),
+		DeleteObject=deleted.append, DeleteDC=lambda hdc: True,
+		SendMessageW=lambda hwnd, message, wparam, lparam: images.append((hwnd, message, wparam, lparam)))
+	monkeypatch.setattr(sw, "_windows_functions", lambda: functions)
+	window = sw.SettingsWindow(Settings())
+	row = sw._COLOR_ROWS[0]
+	for color in ((1, 2, 3), (255, 255, 255)):
+		window._set_color(row, color, button=42)
+	assert bitmaps == [(152 - 2 * 9, 39 - 2 * 8)] * 2  # margins of 6 and 5 pixels at 100 %
+	border = ("system", sw._COLOR_GRAYTEXT)
+	assert brushes == [("brush", 0x030201), border, ("brush", 0xFFFFFF), border]
+	assert images == [(42, sw._BM_SETIMAGE, sw._IMAGE_BITMAP, 101), (42, sw._BM_SETIMAGE, sw._IMAGE_BITMAP, 102)]
+	assert deleted == [("brush", 0x030201), ("brush", 0xFFFFFF), 101]
+	assert (window._colors[row.color.name], window._swatches) == ((255, 255, 255), {row.button_id: 102})
+
+
+@pytest.mark.parametrize("high_contrast", [False, True])
+def test_code_sample_is_gray_when_its_option_is_not_checked(monkeypatch, high_contrast):
+	"""
+	Tests the colors of the code samples of the tab "General": the code of an option that is not checked is gray, like
+	the code of the options that are not implemented yet, also with a high contrast theme, with the colors of the theme.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	menu_click, = [option for option in sw._CODE_OPTIONS if option.name == "menu_click"]
+	system_colors = {sw._COLOR_GRAYTEXT: 0x6D6D6D, sw._COLOR_BTNTEXT: 0x000001, sw._COLOR_BTNFACE: 0xF0F0F0}
+	drawn = {}
+
+	def send_message(control, message, wparam, lparam):
+		checked = message == sw._BM_GETCHECK and control == ("page", menu_click.check_box_id)
+		return sw._BST_CHECKED if checked else 0
+
+	functions = types.SimpleNamespace(
+		GetDlgCtrlID=lambda control: control, GetDlgItem=lambda page, control_id: (page, control_id),
+		SendMessageW=send_message, GetSysColor=system_colors.__getitem__,
+		SetTextColor=lambda hdc, color: drawn.update(text=color),
+		SetBkColor=lambda hdc, color: drawn.update(background=color), CreateSolidBrush=lambda color: ("brush", color))
+	monkeypatch.setattr(sw, "_windows_functions", lambda: functions)
+	window = sw.SettingsWindow(Settings())
+	window._high_contrast = high_contrast
+	colors = []
+	for option in sw._CODE_OPTIONS:
+		drawn.clear()
+		brush = window._on_ctl_color_static("page", 0x0138, "hdc", option.code_id)  # WM_CTLCOLORSTATIC
+		assert brush == ("brush", drawn["background"])
+		colors.append((drawn["text"], drawn["background"]))
+	if high_contrast:
+		gray, normal = (0x6D6D6D, 0xF0F0F0), (0x000001, 0xF0F0F0)
+	else:
+		gray, normal = (0x6D6D6D, sw._rgb(236, 236, 236)), (sw._rgb(51, 51, 51), sw._rgb(230, 230, 230))
+	assert [option.name for option in sw._CODE_OPTIONS] == [
+		"relative_coordinates", "menu_click", "set_text", "set_combobox"]
+	assert colors == [gray, normal, gray, gray]
+
+
+def test_click_on_a_check_box_draws_its_code_sample_again(monkeypatch):
+	"""
+	Tests that a click on the check box of an option draws its code sample again: it is gray when the option is not
+	checked.
+	"""
+	from pywinauto_recorder import settings_window as sw
+	invalidated = []
+	functions = types.SimpleNamespace(
+		GetDlgItem=lambda dialog, control_id: (dialog, control_id) if dialog == "general page" else 0,
+		InvalidateRect=lambda control, rect, erase: invalidated.append((control, rect, erase)))
+	monkeypatch.setattr(sw, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(sw.win32con, "BN_CLICKED", 0, raising=False)
+	window = sw.SettingsWindow(Settings())
+	window.hwnd, window.pages = "window", ["general page", "shortcuts page", "colors page"]
+	implemented = [option for option in sw._CODE_OPTIONS if option.implemented]
+	for option in implemented:
+		check_box = ("general page", option.check_box_id)
+		assert window._on_command("general page", 0x0111, option.check_box_id, check_box)  # WM_COMMAND, BN_CLICKED
+	assert invalidated == [(("general page", option.code_id), None, True) for option in implemented]
+
+
+def test_message_filter_of_the_settings_window_ignores_the_other_windows(monkeypatch):
+	"""Tests that the filter of the messages ignores the messages of the other windows, like an error message."""
+	from pywinauto_recorder import settings_window
+	functions = types.SimpleNamespace(IsChild=lambda parent, child: False, GetKeyState=lambda key: -128)
+	monkeypatch.setattr(settings_window, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(settings_window, "_class_name", lambda hwnd: "Button")
+	window = settings_window.SettingsWindow(Settings())
+	window.hwnd = 10
+	selected = []
+	monkeypatch.setattr(window, "_select_next_page", selected.append)
+	assert not window._filter_message(settings_window._MSG(hwnd=20, message=0x0100, wParam=0x09))  # another window
+	assert window._filter_message(settings_window._MSG(hwnd=10, message=0x0100, wParam=0x09))
+	assert not window._filter_message(settings_window._MSG(hwnd=10, message=0x0200, wParam=0))  # WM_MOUSEMOVE
+	assert selected == [-1]  # SHIFT is pressed too: the previous tab
+
+
+def test_open_folder_creates_the_folder(monkeypatch, tmp_path):
+	"""Tests that the folder opened in the Explorer is created if needed."""
+	from pywinauto_recorder import settings_window
+	opened = []
+	output_folder = tmp_path / "Pywinauto recorder"
+	monkeypatch.setattr(settings_window.os, "startfile", opened.append, raising=False)
+	settings_window.open_folder(output_folder)
+	assert output_folder.is_dir()
+	assert opened == [str(output_folder)]
+
+
+def test_task_dialog_configuration_has_the_size_given_by_windows():
+	"""Tests that the configuration of a task dialog has the size of TASKDIALOGCONFIG in CommCtrl.h (packed)."""
+	from pywinauto_recorder import settings_window
+	assert ctypes.sizeof(settings_window._TASKDIALOGCONFIG) == (160 if ctypes.sizeof(ctypes.c_void_p) == 8 else 96)
+
+
+@pytest.mark.parametrize("icon", [1234, None])
+def test_show_error_displays_a_task_dialog_with_the_icon_error_ico(monkeypatch, icon):
+	"""
+	Tests that an error is displayed in a task dialog of Windows, with the icon error.ico at the size given by the DPI,
+	or with the error icon of Windows if error.ico cannot be loaded.
+	"""
+	from pywinauto_recorder import settings_window
+	task_dialogs, loaded_icons, destroyed_icons = [], [], []
+
+	def task_dialog_indirect(config, button, radio_button, verification_flag_checked):
+		fields = config.contents
+		task_dialogs.append((
+			fields.cbSize, fields.hwndParent, fields.dwFlags, fields.dwCommonButtons, fields.hMainIcon,
+			fields.pszWindowTitle, fields.pszMainInstruction, fields.pszContent))
+		return 0  # S_OK
+
+	def load_icon_file(path, size):
+		loaded_icons.append((pathlib.Path(path), size))
+		return icon
+
+	functions = types.SimpleNamespace(TaskDialogIndirect=task_dialog_indirect, GetDpiForWindow=lambda hwnd: 144)
+	monkeypatch.setattr(settings_window, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(settings_window, "_load_icon_file", load_icon_file)
+	monkeypatch.setattr(settings_window.win32gui, "DestroyIcon", destroyed_icons.append)
+	settings_window.show_error(42, "The settings cannot be saved", "The disk is full.", icons_folder="Icons")
+	assert loaded_icons == [(pathlib.Path("Icons", "error.ico"), 48)]  # 32 pixels at 150 %
+	flags = settings_window._TDF_ALLOW_DIALOG_CANCELLATION | settings_window._TDF_POSITION_RELATIVE_TO_WINDOW
+	if icon:
+		flags |= settings_window._TDF_USE_HICON_MAIN
+	assert task_dialogs == [(
+		ctypes.sizeof(settings_window._TASKDIALOGCONFIG), 42, flags, settings_window._TDCBF_OK_BUTTON,
+		icon or settings_window._TD_ERROR_ICON, settings_window.TITLE, "The settings cannot be saved",
+		"The disk is full.")]
+	assert destroyed_icons == ([icon] if icon else [])  # the icon is destroyed once the error is closed
+
+
+@pytest.mark.parametrize("task_dialog_result", [None, -2147024809])  # no task dialogs, E_INVALIDARG
+def test_show_error_displays_a_message_box_without_task_dialog(monkeypatch, task_dialog_result):
+	"""
+	Tests that an error is displayed in a message box, with the error icon of Windows, without the task dialogs (version
+	5 of the common controls) or if the task dialog cannot be displayed.
+	"""
+	from pywinauto_recorder import settings_window
+	message_boxes = []
+	functions = types.SimpleNamespace(
+		MessageBoxW=lambda *args: message_boxes.append(args), GetDpiForWindow=lambda hwnd: 96)
+	if task_dialog_result is not None:
+		functions.TaskDialogIndirect = lambda *args: task_dialog_result
+	monkeypatch.setattr(settings_window, "_windows_functions", lambda: functions)
+	monkeypatch.setattr(settings_window, "_load_icon_file", lambda path, size: None)
+	settings_window.show_error(None, "The folder cannot be chosen", "The folder dialog box is not available.")
+	error_style = settings_window.win32con.MB_OK | settings_window.win32con.MB_ICONERROR
+	assert message_boxes == [(
+		None, "The folder cannot be chosen\n\nThe folder dialog box is not available.", settings_window.TITLE,
+		error_style)]
+
+
+def test_info_tooltip_does_not_display_the_windows_of_pywinauto_recorder(monkeypatch):
+	"""
+	Tests that the information tooltip, displayed by another process, does not display the elements of a window of
+	Pywinauto Recorder, like its Settings window: the information of the previous element is erased once.
+	"""
+	from pywinauto_recorder import element_observer
+	monkeypatch.setattr(element_observer, "GetCursorPos", lambda: (1, 2))
+	monkeypatch.setattr(element_observer, "wrapper_old_info_tip", "the previous element")
+	calls = []
+	overlay = types.SimpleNamespace(
+		clear_all=lambda: calls.append("clear_all"), refresh=lambda: calls.append("refresh"),
+		add=lambda **kwargs: calls.append("add"))
+	element_of_the_settings_window = types.SimpleNamespace(element_info=types.SimpleNamespace(process_id=42))
+	desktop = types.SimpleNamespace(from_point=lambda x, y: element_of_the_settings_window)
+	element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
+	element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
+	assert calls == ["clear_all", "refresh"]
+	assert element_observer.wrapper_old_info_tip is None
+
+
+class _FakeDisplay(list):
+	"""Replaces the array shared with the process of the tooltip: a list with a lock."""
+
+	def get_lock(self):
+		return threading.RLock()
+
+
+def test_info_tooltip_applies_the_display_of_the_settings(monkeypatch):
+	"""
+	Tests that the process of the tooltip applies the colors and the transparency changed in the Settings window, once
+	by change, and draws the tooltip again.
+	"""
+	from pywinauto_recorder import element_observer
+	transparencies = []
+	monkeypatch.setattr(element_observer, "_set_overlay_transparency", lambda overlay, value: transparencies.append(value))
+	monkeypatch.setattr(element_observer, "outline_colors", dict(element_observer.outline_colors))
+	monkeypatch.setattr(element_observer, "wrapper_old_info_tip", "the element under the mouse cursor")
+	display = _FakeDisplay([0] + element_observer._display_values(recorder_colors.DEFAULT_COLORS, 0))
+	tooltip = types.SimpleNamespace(display=display)
+	assert element_observer._apply_display(display, None, "overlay") == 0
+	assert (transparencies, element_observer.wrapper_old_info_tip) == ([0], None)
+	element_observer.ElementInfoTooltip.set_display(
+		tooltip, dict(recorder_colors.DEFAULT_COLORS, element_outline=(1, 2, 3), parent_outline=(4, 5, 6)), 30)
+	assert display == [1, 0x010203, 0x040506, 30]
+	assert element_observer._apply_display(display, 0, "overlay") == 1
+	assert element_observer.outline_colors == {"element_outline": (1, 2, 3), "parent_outline": (4, 5, 6)}
+	assert element_observer._apply_display(display, 1, "overlay") == 1  # no change
+	assert transparencies == [0, 30]
+	assert element_observer._apply_display(None, 7, "overlay") == 7  # no shared array: the default display
+
+
+def test_info_tooltip_draws_the_outlines_with_their_colors(monkeypatch):
+	"""Tests that the outlines of the element and of its common parent have the colors of the settings."""
+	from pywinauto_recorder import element_observer
+	window = types.SimpleNamespace(path="W||Window", rect=_Rectangle((0, 0, 400, 300)), parent=lambda: None)
+	button = types.SimpleNamespace(path="W||Window->A||Button", rect=_Rectangle((10, 10, 50, 30)), parent=lambda: window)
+	edit = types.SimpleNamespace(path="W||Window->B||Edit", rect=_Rectangle((10, 40, 50, 60)), parent=lambda: window)
+	for element in (window, button, edit):
+		element.rectangle = lambda element=element: element.rect
+		element.element_info = types.SimpleNamespace(process_id=7, handle=None)
+	monkeypatch.setattr(element_observer, "get_wrapper_path", lambda element: element.path)
+	monkeypatch.setattr(element_observer, "GetCursorPos", lambda: (1, 2))
+	monkeypatch.setattr(element_observer, "wrapper_old_info_tip", None)
+	monkeypatch.setattr(
+		element_observer, "outline_colors", {"element_outline": (1, 2, 3), "parent_outline": (255, 255, 255)})
+	outlines = []
+
+	def add(**kwargs):
+		if kwargs.get("geometry") is element_observer.oaam.Shape.rectangle and kwargs.get("brush") is None:
+			outlines.append((kwargs["x"], kwargs["y"], kwargs["thickness"], kwargs["color"]))
+
+	overlay = types.SimpleNamespace(clear_all=lambda: None, refresh=lambda: None, add=add)
+	for element in (button, edit):
+		desktop = types.SimpleNamespace(from_point=lambda x, y, element=element: element)
+		element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
+	# The button, then the edit box and its common parent with the button, the window: pure white is drawn as #FFFFFE
+	assert outlines == [(10, 10, 4, (1, 2, 3)), (0, 0, 1, (255, 255, 254)), (10, 40, 4, (1, 2, 3))]
+
+
+def test_open_output_folder(launcher, monkeypatch, tmp_path, capsys):
+	"""Tests "Open output folder" of the tray menu: it opens the folder of the settings."""
+	opened_folders = []
+	monkeypatch.setattr(launcher, "open_folder", lambda folder: opened_folders.append(folder))
+	launcher.open_output_folder(types.SimpleNamespace(output_folder=tmp_path))
+	launcher.open_output_folder(types.SimpleNamespace(output_folder=None))
+	assert opened_folders == [tmp_path, DEFAULT_OUTPUT_FOLDER]
+
+	def open_folder(folder):
+		raise OSError("The drive is disconnected.")
+
+	monkeypatch.setattr(launcher, "open_folder", open_folder)
+	launcher.open_output_folder(types.SimpleNamespace(output_folder=tmp_path))
+	assert "Cannot open the output folder" in capsys.readouterr().out
+
+
+################################################################################################
+#                                Tests of the Settings window                                  #
+################################################################################################
+
+_windows_only = pytest.mark.skipif(sys.platform != "win32", reason="the Settings window is a window of Windows")
+
+
+class _BITMAP(ctypes.Structure):
+	"""The structure BITMAP of Windows: the size of a bitmap."""
+	_fields_ = [
+		("bmType", ctypes.c_long), ("bmWidth", ctypes.c_long), ("bmHeight", ctypes.c_long),
+		("bmWidthBytes", ctypes.c_long), ("bmPlanes", ctypes.c_ushort), ("bmBitsPixel", ctypes.c_ushort),
+		("bmBits", ctypes.c_void_p)]
+
+
+class _DisplayedSettingsWindow:
+	"""A Settings window displayed in its own thread, like with "Settings..." in the tray menu."""
+
+	def __init__(self, settings, on_ok=None):
+		from pywinauto_recorder import settings_window
+		self.module = settings_window
+		self.window = settings_window.SettingsWindow(settings, on_ok=on_ok)
+		self.returned = "not returned"
+		self.thread = threading.Thread(target=self._show, daemon=True)
+		self.thread.start()
+		deadline = time.time() + 20
+		while not (self.window.hwnd and recorder.win32gui.IsWindowVisible(self.window.hwnd)):
+			assert time.time() < deadline, "The Settings window is not displayed."
+			time.sleep(0.05)
+
+	def _show(self):
+		self.returned = self.window.show()
+
+	def item(self, control_id):
+		"""Returns a control of the window or of one of the pages of its tabs."""
+		control = self.window._item(control_id)
+		assert control, "The control " + str(control_id) + " is not found."
+		return control
+
+	def check_box(self, name):
+		option, = [option for option in self.module._CODE_OPTIONS if option.name == name]
+		return self.item(option.check_box_id)
+
+	def is_checked(self, name):
+		return recorder.win32gui.SendMessage(self.check_box(name), self.module._BM_GETCHECK, 0, 0) == 1
+
+	def check(self, name, checked):
+		recorder.win32gui.SendMessage(self.check_box(name), self.module._BM_SETCHECK, 1 if checked else 0, 0)
+
+	def toggle(self, name):
+		"""Clicks on the check box of an option: its page receives the notification of the click."""
+		self.check(name, not self.is_checked(name))
+		self.click(recorder.win32gui.GetDlgCtrlID(self.check_box(name)))
+
+	def code_colors(self, name):
+		"""
+		Returns the colors of the code sample of an option, given by its page to draw it (WM_CTLCOLORSTATIC): (text,
+		background), like 0x00BBGGRR.
+		"""
+		option, = [option for option in self.module._CODE_OPTIONS if option.name == name]
+		code = self.item(option.code_id)
+		win, gdi32 = self.module._windows_functions(), ctypes.WinDLL("gdi32")
+		for function in (gdi32.GetTextColor, gdi32.GetBkColor):
+			function.restype, function.argtypes = ctypes.c_uint32, (ctypes.c_void_p,)
+		hdc = win.CreateCompatibleDC(None)
+		try:
+			brush = recorder.win32gui.SendMessage(recorder.win32gui.GetParent(code), 0x0138, hdc, code)
+			assert brush, "The code sample of " + name + " has no background."
+			return gdi32.GetTextColor(hdc), gdi32.GetBkColor(hdc)
+		finally:
+			win.DeleteDC(hdc)
+
+	def click(self, button_id, wait=True):
+		"""Clicks on a button: the window, or the page of the button, receives the notification of the click."""
+		send = recorder.win32gui.SendMessage if wait else recorder.win32gui.PostMessage
+		button = self.item(button_id)
+		send(recorder.win32gui.GetParent(button), 0x0111, button_id, button)  # WM_COMMAND, BN_CLICKED
+
+	@property
+	def tabs(self):
+		return self.item(self.module.IDC_TABS)
+
+	@property
+	def selected_tab(self):
+		return recorder.win32gui.SendMessage(self.tabs, self.module._TCM_GETCURSEL, 0, 0)
+
+	def select_tab(self, index):
+		"""Clicks on a tab: the window receives the notification of the change of tab (TCN_SELCHANGE)."""
+		recorder.win32gui.SendMessage(self.tabs, self.module._TCM_SETCURSEL, index, 0)
+		header = self.module._NMHDR(hwndFrom=self.tabs, idFrom=self.module.IDC_TABS, code=self.module._TCN_SELCHANGE)
+		recorder.win32gui.SendMessage(self.window.hwnd, 0x004E, self.module.IDC_TABS, ctypes.addressof(header))
+
+	def page_is_visible(self, index):
+		return bool(recorder.win32gui.IsWindowVisible(self.window.pages[index]))
+
+	def hotkey(self, name):
+		row, = [row for row in self.module._SHORTCUT_ROWS if row.action.name == name]
+		return self.item(row.hotkey_id)
+
+	def shortcut(self, name):
+		"""Returns the keyboard shortcut of an action displayed by its hotkey control, like 'CTRL+ALT+R'."""
+		shortcut = keyboard_shortcuts.from_hotkey(
+			recorder.win32gui.SendMessage(self.hotkey(name), self.module._HKM_GETHOTKEY, 0, 0))
+		return str(shortcut) if shortcut else ""
+
+	def type_shortcut(self, name, shortcut):
+		"""Types a keyboard shortcut in the hotkey control of an action: a Shortcut, or None to remove it."""
+		recorder.win32gui.SendMessage(
+			self.hotkey(name), self.module._HKM_SETHOTKEY, keyboard_shortcuts.to_hotkey(shortcut), 0)
+
+	def color_row(self, name):
+		row, = [row for row in self.module._COLOR_ROWS if row.color.name == name]
+		return row
+
+	def swatch(self, name):
+		"""
+		Returns the rectangle displayed by the button of a color: the color of its center, (red, green, blue), and its
+		size in pixels.
+		"""
+		win = self.module._windows_functions()
+		button = self.item(self.color_row(name).button_id)
+		bitmap = recorder.win32gui.SendMessage(button, 0x00F6, self.module._IMAGE_BITMAP, 0)  # BM_GETIMAGE
+		assert bitmap, "The button of the color " + name + " displays no rectangle."
+		size = _BITMAP()
+		assert win.GetObjectW(bitmap, ctypes.sizeof(size), ctypes.byref(size))
+		get_pixel = ctypes.WinDLL("gdi32").GetPixel
+		get_pixel.restype, get_pixel.argtypes = ctypes.c_uint32, (ctypes.c_void_p, ctypes.c_int, ctypes.c_int)
+		hdc = win.CreateCompatibleDC(None)
+		try:
+			deadline = time.time() + 5
+			old_bitmap = win.SelectObject(hdc, bitmap)
+			while not old_bitmap:  # the bitmap is in another device context while the button is drawn
+				assert time.time() < deadline, "The rectangle of the color " + name + " cannot be read."
+				time.sleep(0.01)
+				old_bitmap = win.SelectObject(hdc, bitmap)
+			pixel = get_pixel(hdc, size.bmWidth // 2, size.bmHeight // 2)
+			win.SelectObject(hdc, old_bitmap)
+		finally:
+			win.DeleteDC(hdc)
+		return (pixel & 0xFF, (pixel >> 8) & 0xFF, (pixel >> 16) & 0xFF), (size.bmWidth, size.bmHeight)
+
+	def color(self, name):
+		"""Returns the color displayed by its button: (red, green, blue)."""
+		return self.swatch(name)[0]
+
+	def transparency_row(self, name):
+		row, = [row for row in self.module._TRANSPARENCY_ROWS if row.transparency.name == name]
+		return row
+
+	def transparency(self, name):
+		"""Returns the position of the trackbar of a transparency, and the text of its value, like (40, '40 %')."""
+		row = self.transparency_row(name)
+		position = recorder.win32gui.SendMessage(self.item(row.trackbar_id), self.module._TBM_GETPOS, 0, 0)
+		return position, recorder.win32gui.GetWindowText(self.item(row.value_id))
+
+	def move_trackbar(self, name, position):
+		"""Moves the trackbar of a transparency: its page receives the notification of the move (WM_HSCROLL)."""
+		trackbar = self.item(self.transparency_row(name).trackbar_id)
+		recorder.win32gui.SendMessage(trackbar, self.module._TBM_SETPOS, 1, position)
+		recorder.win32gui.SendMessage(recorder.win32gui.GetParent(trackbar), 0x0114, 4, trackbar)  # TB_THUMBPOSITION
+
+	def filter_mode(self):
+		"""Returns the mode of the radio button checked in the tab "Window filter"."""
+		modes = [
+			mode for control_id, mode in self.module._FILTER_MODES
+			if recorder.win32gui.SendMessage(self.item(control_id), self.module._BM_GETCHECK, 0, 0) == 1]
+		assert len(modes) == 1, modes
+		return modes[0]
+
+	def choose_filter_mode(self, mode):
+		"""Clicks on the radio button of a mode in the tab "Window filter"."""
+		for control_id, radio_button_mode in self.module._FILTER_MODES:
+			recorder.win32gui.SendMessage(
+				self.item(control_id), self.module._BM_SETCHECK, 1 if radio_button_mode == mode else 0, 0)
+		self.click({mode: control_id for control_id, mode in self.module._FILTER_MODES}[mode])
+
+	def filter_texts(self):
+		"""Returns the texts of the list of the tab "Window filter"."""
+		win = self.module._windows_functions()
+		list_box = self.item(self.module.IDC_FILTER_LIST)
+		texts = []
+		for index in range(win.SendMessageW(list_box, self.module._LB_GETCOUNT, 0, 0)):
+			buffer = ctypes.create_unicode_buffer(win.SendMessageW(list_box, 0x018A, index, 0) + 1)  # LB_GETTEXTLEN
+			win.SendMessageW(list_box, 0x0189, index, ctypes.addressof(buffer))  # LB_GETTEXT
+			texts.append(buffer.value)
+		return texts
+
+	def selected_filter_text(self):
+		"""Returns the index of the text selected in the list of the tab "Window filter", -1 if none."""
+		return self.module._windows_functions().SendMessageW(
+			self.item(self.module.IDC_FILTER_LIST), self.module._LB_GETCURSEL, 0, 0)
+
+	def filter_field(self):
+		"""Returns the edit box of the field of the tab "Window filter": a combo box."""
+		edit = recorder.win32gui.FindWindowEx(self.item(self.module.IDC_FILTER_INPUT), 0, "Edit", None)
+		assert edit, "The field of the tab 'Window filter' has no edit box."
+		return edit
+
+	def is_enabled(self, control_id):
+		return bool(recorder.win32gui.IsWindowEnabled(self.item(control_id)))
+
+	@staticmethod
+	def post_keys(hwnd, text="", key=None):
+		"""Types a text in a control, then presses a key: the messages are processed like the keys of the keyboard."""
+		for character in text:
+			recorder.win32gui.PostMessage(hwnd, 0x0102, ord(character), 1)  # WM_CHAR
+		if key is not None:
+			recorder.win32gui.PostMessage(hwnd, 0x0100, key, 1)  # WM_KEYDOWN
+			recorder.win32gui.PostMessage(hwnd, 0x0101, key, 0xC0000001)  # WM_KEYUP
+
+	@property
+	def folder(self):
+		return recorder.win32gui.GetWindowText(self.item(self.module.IDC_FOLDER_EDIT))
+
+	@folder.setter
+	def folder(self, text):
+		recorder.win32gui.SetWindowText(self.item(self.module.IDC_FOLDER_EDIT), text)
+
+	def close(self, button_id):
+		"""Presses the OK or the Cancel button, and returns what SettingsWindow.show returns."""
+		self.click(button_id)
+		self.thread.join(20)
+		assert not self.thread.is_alive(), "The Settings window is not closed."
+		return self.returned
+
+
+@_windows_only
+def test_settings_window_displays_the_settings(tmp_path):
+	"""Tests that the Settings window displays the settings, and that the options not implemented yet are disabled."""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path), relative_coordinates=False, menu_click=True))
+	try:
+		assert window.folder == str(tmp_path)
+		assert (window.is_checked("relative_coordinates"), window.is_checked("menu_click")) == (False, True)
+		for name in ("set_text", "set_combobox"):
+			assert not recorder.win32gui.IsWindowEnabled(window.check_box(name))
+		assert recorder.win32gui.GetWindowText(window.window.hwnd) == window.module.TITLE
+	finally:
+		assert window.close(2) is None  # IDCANCEL
+
+
+@_windows_only
+def test_settings_window_grays_the_code_of_the_options_that_are_not_checked(tmp_path):
+	"""
+	Tests that the code sample of an option is gray when the option is not checked, like the code of the options that
+	are not implemented yet, and that it changes with a click on the check box of the option.
+	"""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path), relative_coordinates=False, menu_click=True))
+	try:
+		module = window.module
+		gray = (module._windows_functions().GetSysColor(module._COLOR_GRAYTEXT), module._rgb(236, 236, 236))
+		normal = (module._rgb(51, 51, 51), module._rgb(230, 230, 230))
+		names = [option.name for option in module._CODE_OPTIONS]
+		assert [window.code_colors(name) for name in names] == [gray, normal, gray, gray]
+		for name in ("relative_coordinates", "menu_click"):
+			window.toggle(name)
+		assert [window.code_colors(name) for name in names] == [normal, gray, gray, gray]
+	finally:
+		assert window.close(2) is None  # IDCANCEL
+
+
+@_windows_only
+def test_settings_window_ok_gives_the_new_settings(tmp_path):
+	"""Tests that the OK button gives the new settings to on_ok, and creates the output folder."""
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(menu_click=True), on_ok=given_settings.append)
+	assert window.folder == str(DEFAULT_OUTPUT_FOLDER)  # the default folder is displayed
+	window.check("relative_coordinates", True)
+	window.check("menu_click", False)
+	window.folder = str(tmp_path / "new folder")
+	new_settings = window.close(1)  # IDOK
+	assert new_settings == Settings(str(tmp_path / "new folder"), relative_coordinates=True, menu_click=False)
+	assert given_settings == [new_settings]
+	assert (tmp_path / "new folder").is_dir()
+
+
+@_windows_only
+def test_settings_window_cancel_does_not_give_the_settings(tmp_path):
+	"""Tests that the Cancel button closes the window without giving the settings."""
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(), on_ok=given_settings.append)
+	window.check("menu_click", True)
+	assert window.close(2) is None  # IDCANCEL
+	assert given_settings == []
+
+
+@_windows_only
+def test_settings_window_default_button(tmp_path):
+	"""Tests that the Default button displays the default output folder."""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+	window.click(window.module.IDC_DEFAULT)
+	assert window.folder == str(DEFAULT_OUTPUT_FOLDER)
+	assert window.close(2) is None
+
+
+def _error_messages(window):
+	"""Returns the error messages displayed by the Settings window: the other dialog boxes of its thread."""
+	thread_id = recorder.win32process.GetWindowThreadProcessId(window.window.hwnd)[0]
+	messages = []
+
+	def add_error_message(hwnd, extra):
+		# A dialog box is visible once its controls are created
+		if hwnd != window.window.hwnd and recorder.win32gui.GetClassName(hwnd) == "#32770" and \
+				recorder.win32gui.IsWindowVisible(hwnd):
+			messages.append(hwnd)
+		return True
+
+	recorder.win32gui.EnumThreadWindows(thread_id, add_error_message, None)
+	return messages
+
+
+@_windows_only
+def test_settings_window_stays_open_when_the_settings_cannot_be_saved(monkeypatch, tmp_path):
+	"""
+	Tests that an error of on_ok is displayed in a task dialog of Windows, with the icon error.ico, and that the window
+	stays open.
+	"""
+	from pywinauto_recorder import settings_window
+	win = settings_window._windows_functions()
+	assert hasattr(win, "TaskDialogIndirect"), "The version 6 of the common controls is not loaded."
+	task_dialog_indirect = win.TaskDialogIndirect
+	task_dialogs, results = [], []
+
+	def displayed_task_dialog(config, *args):
+		fields = config.contents
+		error_icon = bool(fields.dwFlags & settings_window._TDF_USE_HICON_MAIN and fields.hMainIcon)
+		task_dialogs.append((fields.pszWindowTitle, fields.pszMainInstruction, fields.pszContent, error_icon))
+		results.append(task_dialog_indirect(config, *args))
+		return results[-1]
+
+	monkeypatch.setattr(win, "TaskDialogIndirect", displayed_task_dialog)
+
+	def on_ok(settings):
+		raise OSError("The disk is full.")
+
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=on_ok)
+	window.click(1, wait=False)  # IDOK: the error is displayed in the thread of the window
+	deadline = time.time() + 20
+	while not _error_messages(window):
+		assert time.time() < deadline, "The error is not displayed."
+		time.sleep(0.05)
+	assert task_dialogs == [(settings_window.TITLE, "The settings cannot be saved", "The disk is full.", True)]
+	task_dialog, = _error_messages(window)
+	recorder.win32gui.PostMessage(task_dialog, 0x0466, 1, 0)  # TDM_CLICK_BUTTON: the OK button (IDOK) is pressed
+	deadline = time.time() + 20
+	while _error_messages(window) or not results:
+		assert time.time() < deadline, "The error is not closed."
+		time.sleep(0.05)
+	assert results == [0]  # S_OK: the task dialog has been displayed
+	assert window.thread.is_alive()
+	assert window.close(2) is None
+
+
+@_windows_only
+def test_settings_window_has_the_tabs_general_and_keyboard_shortcuts(tmp_path):
+	"""Tests the tabs of the Settings window: a click on a tab displays its page."""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+	try:
+		module = window.module
+		assert recorder.win32gui.SendMessage(window.tabs, module._TCM_GETITEMCOUNT, 0, 0) == 4
+		titles = []
+		for index in range(4):
+			buffer = ctypes.create_unicode_buffer(64)
+			item = module._TCITEMW(mask=module._TCIF_TEXT, pszText=ctypes.cast(buffer, ctypes.c_wchar_p), cchTextMax=64)
+			recorder.win32gui.SendMessage(window.tabs, 0x133C, index, ctypes.addressof(item))  # TCM_GETITEMW
+			titles.append(buffer.value)
+		assert titles == ["General", "Keyboard shortcuts", "Colors", "Window filter"]
+		assert recorder.win32gui.SendMessage(window.tabs, 0x1302, 0, 0) == 0  # TCM_GETIMAGELIST: no icon in the tabs
+		for icon_id in (
+				module.IDC_CODE_ICON, module.IDC_FOLDER_ICON, module.IDC_SHORTCUTS_ICON, module.IDC_COLORS_ICON,
+				module.IDC_FILTER_ICON):
+			assert recorder.win32gui.SendMessage(window.item(icon_id), 0x0171, 0, 0), icon_id  # STM_GETICON
+		item_rect = module._RECT()
+		recorder.win32gui.SendMessage(window.tabs, 0x130A, 0, ctypes.addressof(item_rect))  # TCM_GETITEMRECT
+		tabs_left, tabs_top = recorder.win32gui.ClientToScreen(window.tabs, (0, 0))
+		for page in window.window.pages:  # the pages are below the tabs: a click on a tab selects it
+			assert recorder.win32gui.GetWindowRect(page)[1] >= tabs_top + item_rect.bottom
+		def visible_pages():
+			return [index for index in range(3) if window.page_is_visible(index)]
+
+		assert (window.selected_tab, visible_pages()) == (0, [0])
+		window.select_tab(1)
+		assert (window.selected_tab, visible_pages()) == (1, [1])
+		window.select_tab(2)
+		assert (window.selected_tab, visible_pages()) == (2, [2])
+		window.select_tab(0)
+		assert visible_pages() == [0]
+	finally:
+		assert window.close(2) is None
+
+
+@_windows_only
+def test_settings_window_displays_the_keyboard_shortcuts(tmp_path):
+	"""Tests that the Settings window displays the keyboard shortcuts, and that its Default button restores them."""
+	settings = Settings(str(tmp_path))
+	settings.keyboard_shortcuts.update(record="F9", smart_mode="", copy_code="CTRL+NUM 5")
+	window = _DisplayedSettingsWindow(settings)
+	assert [window.shortcut(action.name) for action in keyboard_shortcuts.ACTIONS] == [
+		"F9", "", "CTRL+SHIFT+D", "CTRL+NUM 5"]
+	window.click(window.module.IDC_SHORTCUTS_DEFAULT)
+	assert [window.shortcut(action.name) for action in keyboard_shortcuts.ACTIONS] == [
+		"CTRL+ALT+R", "CTRL+ALT+S", "CTRL+SHIFT+D", "CTRL+SHIFT+F"]
+	assert window.close(1).keyboard_shortcuts == DEFAULT_SHORTCUTS  # IDOK
+
+
+@_windows_only
+def test_settings_window_ok_gives_the_new_keyboard_shortcuts(tmp_path):
+	"""Tests that the OK button gives the keyboard shortcuts typed in the hotkey controls, even an empty one."""
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=given_settings.append)
+	window.select_tab(1)
+	window.type_shortcut("record", parse_shortcut("CTRL+ALT+PAGE UP"))
+	window.type_shortcut("smart_mode", None)
+	window.type_shortcut("copy_code", parse_shortcut("SHIFT+F2"))
+	new_settings = window.close(1)  # IDOK
+	assert new_settings.keyboard_shortcuts == dict(
+		record="CTRL+ALT+PAGE UP", smart_mode="", element_info="CTRL+SHIFT+D", copy_code="SHIFT+F2")
+	assert given_settings == [new_settings]
+
+
+@_windows_only
+@pytest.mark.parametrize("action, shortcut, instruction", [
+	("smart_mode", "CTRL+ALT+R", "Several actions have the same keyboard shortcut"),
+	("element_info", "SHIFT+A", 'The keyboard shortcut of "Display / hide element information" is not allowed'),
+	("record", 0xBA | 0x06 << 8, 'The keyboard shortcut of "Start / stop recording" cannot be used'),  # CTRL+ALT+;
+])
+def test_settings_window_refuses_the_wrong_keyboard_shortcuts(monkeypatch, tmp_path, action, shortcut, instruction):
+	"""
+	Tests that a keyboard shortcut of several actions, without CTRL or ALT, or with a key whose name depends on the
+	keyboard layout, is refused: the error is displayed, and the tab "Keyboard shortcuts" is selected.
+	"""
+	from pywinauto_recorder import settings_window
+	errors = []
+	monkeypatch.setattr(settings_window, "show_error", lambda owner, instruction, details, *args: errors.append(
+		(owner, instruction)))
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=given_settings.append)
+	if isinstance(shortcut, int):
+		recorder.win32gui.SendMessage(window.hotkey(action), window.module._HKM_SETHOTKEY, shortcut, 0)
+	else:
+		key, modifiers = shortcut.split("+")[-1], shortcut.split("+")[:-1]
+		window.type_shortcut(action, keyboard_shortcuts.Shortcut(frozenset(modifiers), key))
+	window.click(1)  # IDOK
+	assert errors == [(window.window.hwnd, instruction)]
+	assert window.thread.is_alive() and given_settings == []
+	assert (window.selected_tab, window.page_is_visible(1)) == (1, True)
+	assert window.close(2) is None
+
+
+@_windows_only
+def test_settings_window_displays_the_colors(tmp_path):
+	"""
+	Tests that the tab "Colors" displays the colors and the transparencies of the settings, and that its Default button
+	gives back the default ones. Each button displays a rectangle of its color, as large as the inside of the button,
+	without the code of the color: its text, not displayed, is the label of its color.
+	"""
+	settings = Settings(str(tmp_path))
+	settings.colors.update(unique_element=(1, 2, 3), parent_outline=(255, 255, 255))
+	settings.transparencies.update(frames=25)
+	window = _DisplayedSettingsWindow(settings)
+	window.select_tab(2)
+	assert [window.color(color.name) for color in recorder_colors.COLORS] == [
+		(1, 2, 3), (255, 200, 0), (0, 0, 255), (255, 0, 0), (0, 0, 255), (255, 255, 255)]
+	assert (window.transparency("frames"), window.transparency("information")) == ((25, "25 %"), (0, "0 %"))
+	module = window.module
+	for row in module._COLOR_ROWS:
+		button = window.item(row.button_id)
+		left, top, right, bottom = recorder.win32gui.GetClientRect(button)
+		margin_x, margin_y = (module._scaled(margin, module._window_dpi(button)) for margin in module._SWATCH_MARGINS)
+		assert window.swatch(row.color.name)[1] == (right - left - 2 * margin_x, bottom - top - 2 * margin_y)
+		assert recorder.win32gui.GetWindowText(button) == row.color.label
+		assert recorder.win32gui.GetWindowLong(button, -16) & 0x0080  # GWL_STYLE, BS_BITMAP: the text is not displayed
+	window.click(module.IDC_COLORS_DEFAULT)
+	assert [window.color(color.name) for color in recorder_colors.COLORS] == [
+		color.default for color in recorder_colors.COLORS]
+	assert (window.transparency("frames"), window.transparency("information")) == ((40, "40 %"), (0, "0 %"))
+	new_settings = window.close(1)  # IDOK
+	assert (new_settings.colors, new_settings.transparencies) == (
+		recorder_colors.DEFAULT_COLORS, recorder_colors.DEFAULT_TRANSPARENCIES)
+
+
+@_windows_only
+def test_settings_window_ok_gives_the_new_colors(monkeypatch, tmp_path):
+	"""
+	Tests that a color chosen in the 'Color' dialog box of Windows, and a transparency changed with its trackbar, are
+	given by the OK button. A cancelled 'Color' dialog box does not change the color.
+	"""
+	from pywinauto_recorder import settings_window
+	chosen = []
+
+	def choose_color(owner, color):
+		chosen.append((owner, color))
+		return (10, 20, 30) if len(chosen) == 1 else None  # the second 'Color' dialog box is cancelled
+
+	monkeypatch.setattr(settings_window, "choose_color", choose_color)
+	given_settings = []
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)), on_ok=given_settings.append)
+	window.select_tab(2)
+	for name in ("same_path_elements", "same_path_elements"):
+		window.click(window.color_row(name).button_id)
+	assert chosen == [(window.window.hwnd, (255, 0, 0)), (window.window.hwnd, (10, 20, 30))]
+	assert window.color("same_path_elements") == (10, 20, 30)
+	window.move_trackbar("information", 70)
+	assert window.transparency("information") == (70, "70 %")
+	new_settings = window.close(1)  # IDOK
+	assert new_settings.colors == dict(recorder_colors.DEFAULT_COLORS, same_path_elements=(10, 20, 30))
+	assert new_settings.transparencies == dict(frames=40, information=70)
+	assert given_settings == [new_settings]
+
+
+@_windows_only
+def test_settings_window_help_of_the_tabs(monkeypatch, tmp_path):
+	"""
+	Tests that the Help button opens the section of the documentation of the selected tab, like "Colors" when the tab
+	"Colors" is selected.
+	"""
+	from pywinauto_recorder import settings_window
+	opened_urls = []
+	monkeypatch.setattr(settings_window.webbrowser, "open", opened_urls.append)
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+	try:
+		for tab in (0, 1, 2, 3):
+			window.select_tab(tab)
+			window.click(settings_window.IDC_HELP)
+	finally:
+		assert window.close(2) is None
+	assert opened_urls == [
+		settings_window.HELP_URL, settings_window.HELP_URL_KEYBOARD_SHORTCUTS, settings_window.HELP_URL_COLORS,
+		settings_window.HELP_URL_WINDOW_FILTER]
+	assert settings_window.HELP_URL_COLORS.endswith("pywinauto_recorder_exe.html#colors")
+	assert settings_window.HELP_URL_WINDOW_FILTER.endswith("pywinauto_recorder_exe.html#window-filter")
+
+
+def _wait_until(condition, timeout=10):
+	"""Waits until a condition is true: the messages posted to a window are processed by its thread."""
+	deadline = time.time() + timeout
+	while not condition():
+		assert time.time() < deadline, "The condition is still false."
+		time.sleep(0.05)
+
+
+@_windows_only
+def test_settings_window_displays_the_window_filtering(tmp_path):
+	"""
+	Tests that the tab "Window filter" displays the mode and the list of the mode, that the list of each mode is kept
+	when the other mode is chosen, and that Default gives back all the windows, with empty lists.
+	"""
+	settings = Settings(
+		str(tmp_path), window_filtering_mode="admit_windows", admit_windows=["Notepad"],
+		ignore_windows=["Google Chrome", "Program Manager"])
+	window = _DisplayedSettingsWindow(settings)
+	module = window.module
+	try:
+		window.select_tab(3)
+		assert window.page_is_visible(3)
+		list_label = window.item(module.IDC_FILTER_LIST_LABEL)
+		assert (window.filter_mode(), window.filter_texts()) == ("admit_windows", ["Notepad"])
+		assert recorder.win32gui.GetWindowText(list_label) == "Windows taken into account:"
+		# Nothing is typed in the field and no text is selected in the list
+		assert not window.is_enabled(module.IDC_FILTER_ADD) and not window.is_enabled(module.IDC_FILTER_REMOVE)
+		window.choose_filter_mode("ignore_windows")
+		assert (window.filter_mode(), window.filter_texts()) == ("ignore_windows", ["Google Chrome", "Program Manager"])
+		assert recorder.win32gui.GetWindowText(list_label) == "Windows not taken into account:"
+		window.choose_filter_mode("admit_windows")
+		assert window.filter_texts() == ["Notepad"]
+		window.click(module.IDC_FILTER_DEFAULT)
+		assert (window.filter_mode(), window.filter_texts()) == ("ignore_windows", [])
+		window.choose_filter_mode("admit_windows")
+		assert window.filter_texts() == []
+		window.choose_filter_mode("ignore_windows")
+	except BaseException:
+		window.close(2)
+		raise
+	new_settings = window.close(1)  # IDOK
+	assert (new_settings.window_filtering_mode, new_settings.admit_windows, new_settings.ignore_windows) == (
+		"ignore_windows", [], [])
+
+
+@_windows_only
+def test_settings_window_adds_the_typed_texts_and_removes_them(tmp_path):
+	"""
+	Tests the list of the tab "Window filter": a text typed in the field is added by ENTER, which does not press the OK
+	button, or by the button Add, without duplicates; DELETE and the button Remove remove the selected text. The OK
+	button gives the lists.
+	"""
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path), ignore_windows=["Google Chrome"]))
+	module = window.module
+	try:
+		window.select_tab(3)
+		field, combo_box = window.filter_field(), window.item(module.IDC_FILTER_INPUT)
+		window.post_keys(field, "  Notepad ")
+		_wait_until(lambda: recorder.win32gui.GetWindowText(combo_box) == "  Notepad ")
+		assert window.is_enabled(module.IDC_FILTER_ADD)
+		window.post_keys(field, key=0x0D)  # VK_RETURN
+		_wait_until(lambda: window.filter_texts() == ["Google Chrome", "Notepad"])
+		assert window.thread.is_alive()  # ENTER did not press the OK button
+		assert recorder.win32gui.GetWindowText(combo_box) == "" and not window.is_enabled(module.IDC_FILTER_ADD)
+		assert window.selected_filter_text() == 1 and window.is_enabled(module.IDC_FILTER_REMOVE)
+		for text in ("Google Chrome", "Paint"):  # a text of the list is not added again
+			recorder.win32gui.SetWindowText(combo_box, text)
+			window.click(module.IDC_FILTER_ADD)
+		assert window.filter_texts() == ["Google Chrome", "Notepad", "Paint"]
+		window.post_keys(window.item(module.IDC_FILTER_LIST), key=0x2E)  # VK_DELETE removes Paint
+		_wait_until(lambda: window.filter_texts() == ["Google Chrome", "Notepad"])
+		assert window.selected_filter_text() == 1  # the next text, or the last one
+		window.click(module.IDC_FILTER_REMOVE)
+		assert window.filter_texts() == ["Google Chrome"] and window.selected_filter_text() == 0
+		window.choose_filter_mode("admit_windows")
+		recorder.win32gui.SetWindowText(combo_box, "Calculator")
+		window.click(module.IDC_FILTER_ADD)
+		assert window.filter_texts() == ["Calculator"]
+	except BaseException:
+		window.close(2)
+		raise
+	new_settings = window.close(1)  # IDOK
+	assert (new_settings.window_filtering_mode, new_settings.admit_windows, new_settings.ignore_windows) == (
+		"admit_windows", ["Calculator"], ["Google Chrome"])
+
+
+@_windows_only
+def test_settings_window_refuses_only_these_windows_with_an_empty_list(monkeypatch, tmp_path):
+	"""
+	Tests that "Only these windows" with an empty list is refused, because no element could be found: the error is
+	displayed, and the tab "Window filter" is selected.
+	"""
+	from pywinauto_recorder import settings_window
+	errors = []
+	monkeypatch.setattr(settings_window, "show_error", lambda owner, instruction, details, *args: errors.append(
+		(owner, instruction)))
+	given_settings = []
+	window = _DisplayedSettingsWindow(
+		Settings(str(tmp_path), window_filtering_mode="admit_windows", admit_windows=["Notepad"]),
+		on_ok=given_settings.append)
+	try:
+		window.select_tab(3)
+		window.click(settings_window.IDC_FILTER_DEFAULT)
+		window.choose_filter_mode("admit_windows")
+		window.select_tab(0)
+		window.click(1)  # IDOK
+		assert errors == [(window.window.hwnd, "No window is taken into account")]
+		assert window.thread.is_alive() and given_settings == []
+		assert (window.selected_tab, window.page_is_visible(3)) == (3, True)
+	finally:
+		assert window.close(2) is None
+
+
+@_windows_only
+def test_settings_window_proposes_the_open_windows(tmp_path):
+	"""
+	Tests that the list of the field of the tab "Window filter" has the titles of the open windows, without the windows
+	of Pywinauto Recorder, and that a title chosen in it is added to the list.
+	"""
+	import subprocess
+	title = "Window of the test of the window filter " + str(os.getpid())
+	code = (
+		"import tkinter; root = tkinter.Tk(); root.title(%r); root.after(60000, root.destroy); root.mainloop()" % title)
+	process = subprocess.Popen([sys.executable, "-c", code])
+	try:
+		_wait_for_window(None, title)
+		window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+		module = window.module
+		win = module._windows_functions()
+		try:
+			window.select_tab(3)
+			combo_box = window.item(module.IDC_FILTER_INPUT)
+			recorder.win32gui.SendMessage(combo_box, 0x014F, 1, 0)  # CB_SHOWDROPDOWN: the list is filled
+			recorder.win32gui.SendMessage(combo_box, 0x014F, 0, 0)
+			titles = []
+			for index in range(win.SendMessageW(combo_box, 0x0146, 0, 0)):  # CB_GETCOUNT
+				length = win.SendMessageW(combo_box, module._CB_GETLBTEXTLEN, index, 0)
+				buffer = ctypes.create_unicode_buffer(length + 1)
+				win.SendMessageW(combo_box, module._CB_GETLBTEXT, index, ctypes.addressof(buffer))
+				titles.append(buffer.value)
+			assert title in titles and module.TITLE not in titles
+			assert titles == sorted(titles, key=lambda text: (text.casefold(), text))
+			# The title is chosen in the list of the field
+			recorder.win32gui.SendMessage(combo_box, 0x014E, titles.index(title), 0)  # CB_SETCURSEL
+			recorder.win32gui.SendMessage(
+				recorder.win32gui.GetParent(combo_box), 0x0111, module.IDC_FILTER_INPUT | (module._CBN_SELCHANGE << 16),
+				combo_box)
+			assert window.is_enabled(module.IDC_FILTER_ADD)
+			window.click(module.IDC_FILTER_ADD)
+			assert window.filter_texts() == [title]
+		finally:
+			assert window.close(2) is None
+	finally:
+		process.kill()
+		process.wait(10)
+
+
+@_windows_only
+def test_choose_color_returns_the_color_of_the_color_dialog_box():
+	"""
+	Tests the 'Color' dialog box of Windows: it is displayed with the color given, its OK button gives the color typed in
+	its fields of red, green and blue, and its Cancel button gives None.
+	"""
+	from pywinauto_recorder import settings_window
+	win32gui = recorder.win32gui
+	results = []
+
+	def color_dialog(thread_id):
+		deadline = time.time() + 20
+		while time.time() < deadline:
+			found = []
+			win32gui.EnumThreadWindows(
+				thread_id, lambda hwnd, extra: found.append(hwnd) if win32gui.GetClassName(hwnd) == "#32770" else None,
+				None)
+			if found and win32gui.IsWindowVisible(found[0]):
+				return found[0]
+			time.sleep(0.1)
+		raise AssertionError("The 'Color' dialog box is not displayed.")
+
+	for color, typed in (((255, 200, 0), (12, 34, 56)), ((1, 2, 3), None)):
+		thread = threading.Thread(target=lambda color=color: results.append(settings_window.choose_color(None, color)))
+		thread.start()
+		dialog = color_dialog(thread.native_id)
+		fields = [win32gui.GetDlgItem(dialog, control_id) for control_id in (706, 707, 708)]  # COLOR_RED, GREEN, BLUE
+		assert [int(win32gui.GetWindowText(field)) for field in fields] == list(color)
+		if typed:
+			for field, value in zip(fields, typed):
+				win32gui.SendMessage(field, 0x000C, 0, str(value))  # WM_SETTEXT
+			win32gui.PostMessage(dialog, 0x0111, 1, 0)  # IDOK
+		else:
+			win32gui.PostMessage(dialog, 0x0111, 2, 0)  # IDCANCEL
+		thread.join(20)
+		assert not thread.is_alive(), "The 'Color' dialog box is not closed."
+	assert results == [(12, 34, 56), None]
+
+
+@_windows_only
+def test_ctrl_tab_selects_the_next_tab(monkeypatch, tmp_path):
+	"""Tests that CTRL+TAB and CTRL+PAGE DOWN select the next tab, and CTRL+SHIFT+TAB the previous one."""
+	from pywinauto_recorder import settings_window
+	pressed = {0x11}  # VK_CONTROL
+	monkeypatch.setattr(
+		settings_window._windows_functions(), "GetKeyState", lambda key: -128 if key in pressed else 0)
+	window = _DisplayedSettingsWindow(Settings(str(tmp_path)))
+	try:
+		def key_down(hwnd, key):
+			return window.window._filter_message(settings_window._MSG(hwnd=hwnd, message=0x0100, wParam=key))
+
+		ok_button = window.item(1)
+		assert key_down(ok_button, 0x09) and window.selected_tab == 1  # CTRL+TAB
+		assert key_down(window.hotkey("record"), 0x09) and window.selected_tab == 2  # also in a hotkey control
+		assert key_down(ok_button, 0x22) and window.selected_tab == 3  # CTRL+PAGE DOWN
+		assert key_down(ok_button, 0x22) and window.selected_tab == 0  # after the last tab
+		assert not key_down(window.hotkey("record"), 0x22)  # CTRL+PAGE DOWN can be typed in a hotkey control
+		pressed.add(0x10)  # VK_SHIFT
+		assert key_down(ok_button, 0x09) and window.selected_tab == 3  # CTRL+SHIFT+TAB, before the first tab
+		assert [window.page_is_visible(index) for index in range(4)] == [False, False, False, True]
+		pressed.clear()
+		assert not key_down(ok_button, 0x09)  # TAB alone moves the focus
+		alt_r = settings_window._MSG(hwnd=window.hotkey("record"), message=0x0106, wParam=ord("r"))  # WM_SYSCHAR
+		assert window.window._filter_message(alt_r)  # ALT+R in a hotkey control is not the mnemonic of a button
+		assert not window.window._filter_message(settings_window._MSG(hwnd=ok_button, message=0x0106, wParam=ord("h")))
+	finally:
+		assert window.close(2) is None
+
+
+def test_uninitialize_com_processes_the_messages_before(monkeypatch):
+	"""
+	Tests that COM is uninitialized after the messages of the thread are processed during a delay: the tasks of the shell
+	that display the folder of a dialog box closed at once call this thread. Before, they ended with errors.
+	"""
+	from pywinauto_recorder import settings_window
+	calls = []
+	monkeypatch.setattr(settings_window, "win32gui", types.SimpleNamespace(
+		PumpWaitingMessages=lambda: calls.append("messages")))
+	monkeypatch.setitem(sys.modules, "comtypes", types.SimpleNamespace(CoUninitialize=lambda: calls.append("end")))
+	start = time.monotonic()
+	settings_window.uninitialize_com(delay=0.2)
+	assert time.monotonic() - start >= 0.2
+	assert calls[-1] == "end" and calls.count("messages") >= 2 and calls.count("end") == 1
+	calls.clear()
+	settings_window.uninitialize_com(delay=0)
+	assert calls == ["end"]
+	assert settings_window.SHELL_TASKS_DELAY == 0.5
+
+
+def _wait_for_window(class_name, title, timeout=20):
+	"""Returns the handle of a window displayed within the timeout: its class and its title."""
+	deadline = time.time() + timeout
+	while time.time() < deadline:
+		hwnd = recorder.win32gui.FindWindow(class_name, title)
+		if hwnd and recorder.win32gui.IsWindowVisible(hwnd):
+			return hwnd
+		time.sleep(0.1)
+	raise AssertionError("The window '" + title + "' is not displayed.")
+
+
+@_windows_only
+def test_choose_file_returns_the_file_chosen_in_the_open_dialog_box(tmp_path):
+	"""
+	Tests the 'Open' dialog box of "Start replaying a file": it has the title and the OK button given, and returns the
+	chosen file, or None when it is cancelled. COM is initialized in its thread, in a single-threaded apartment.
+	"""
+	from pywinauto_recorder import settings_window
+	script = tmp_path / "recorded.py"
+	script.write_text("print('replayed')", encoding="utf-8")
+	results = []
+
+	def choose():
+		com_initialized = settings_window.initialize_com()
+		try:
+			results.append(settings_window.choose_file(
+				initial_folder=tmp_path, title="Python file to replay", ok_label="Replay"))
+		finally:
+			if com_initialized:
+				# The dialog box is closed just after it is displayed: the tasks of the shell end before COM
+				settings_window.uninitialize_com()
+
+	win32gui = recorder.win32gui
+
+	def descendants(hwnd, class_name, control_id=None):
+		found = []
+		win32gui.EnumChildWindows(hwnd, lambda child, extra: found.append(child) or True, None)
+		return [child for child in found if win32gui.GetClassName(child) == class_name and (
+			control_id is None or win32gui.GetDlgCtrlID(child) == control_id)]
+
+	for chosen_file in (str(script), None):
+		thread = threading.Thread(target=choose, daemon=True)
+		thread.start()
+		dialog = _wait_for_window("#32770", "Python file to replay")
+		ok_button, = descendants(dialog, "Button", 1)  # IDOK
+		assert win32gui.GetWindowText(ok_button).replace("&", "") == "Replay"
+		if chosen_file:
+			file_name, = descendants(dialog, "ComboBoxEx32", 0x047C)  # the combo box "File name:"
+			edit = descendants(file_name, "Edit")[0]
+			win32gui.SendMessage(edit, 0x00B1, 0, -1)  # EM_SETSEL: all the text
+			win32gui.SendMessage(edit, 0x00C2, 1, chosen_file)  # EM_REPLACESEL: like typed with the keyboard
+			win32gui.PostMessage(dialog, 0x0111, 1, ok_button)  # WM_COMMAND: the OK button is clicked
+		else:
+			win32gui.PostMessage(dialog, 0x0111, 2, 0)  # WM_COMMAND: IDCANCEL
+		thread.join(20)
+		assert not thread.is_alive(), "The 'Open' dialog box is not closed."
+	assert results == [str(script), None]
+
+
+@_windows_only
+def test_open_settings_window_displays_one_window(tmp_path):
+	"""Tests that "Settings..." brings the Settings window to the foreground when it is already displayed."""
+	from pywinauto_recorder import settings_window
+	window = settings_window.open_settings_window(Settings())
+	try:
+		deadline = time.time() + 20
+		while not window.hwnd:
+			assert time.time() < deadline, "The Settings window is not displayed."
+			time.sleep(0.05)
+		assert settings_window.open_settings_window(Settings()) is window
+	finally:
+		settings_window.close_settings_window()
+		window.thread.join(20)
+	assert not window.is_open()
