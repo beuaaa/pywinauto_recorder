@@ -27,20 +27,131 @@ Usage
 - The recorder is started in display information mode, a tray  icon is added in the right-side of the Windows Taskbar.
 - Press CTRL+SHIFT+f to copy the code that finds the element colored green or orange to the clipboard.
 - Press CTRL+ALT+r to switch to "Record" mode.
-- If the element below the mouse cursor can be uniquely identified, it will turn green or orange.
+- If the element below the mouse cursor can be uniquely identified, it will turn green or orange (see Colors_).
 - You can then click or perform another action on the user interface and it will be recorded in the generated Python script.
 - Repeat this process performing a few actions on the user interface and when you're done press CTRL+ALT+r to end recording.
-- The generated Python script is saved in the "Pywinauto recorder" folder in your home folder and copied in the clipboard.
+- The generated Python script is saved in the output folder, by default the "Pywinauto recorder" folder in your home
+  folder (see Settings_), and copied in the clipboard.
 - Click on "Quit" in the tray menu.
-- To replay a Python script, you can drag and drop it to "pywinauto_recorder.exe_"
+- To replay a Python script, you can drag and drop it to "pywinauto_recorder.exe_", or click on "Start replaying a
+  file" in the tray menu and choose the script. "Start replaying clipboard" replays the code of the clipboard.
+
+These keyboard shortcuts are the default ones: you can change them in the Settings window (see `Keyboard shortcuts`_).
 
 .. raw:: html
 
-    <div style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%; height: auto;">
+    <div style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%; height: auto; margin-bottom: 24px;">
         <iframe src="https://www.youtube.com/embed/GQiT5w4dzgE" frameborder="0" allowfullscreen style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></iframe>
     </div>
 
-.. _form: https://docs.google.com/forms/d/e/1FAIpQLSdvxXJCYfoFUaTVHCDzGxkMbc_8qq68pTb_7hPbaPUDyYlOeQ/viewform
+
+Settings
+--------
+Click on "Settings..." in the tray menu to open the Settings window. Press OK to save and apply the settings.
+The window has 4 tabs, "General", "Keyboard shortcuts", "Colors" and "Window filter": CTRL+TAB selects the next tab.
+The tab "General" has:
+
+- **Generated code**: how your actions are written in the recorded script. Under each option, the window displays the
+  code that the option writes, in gray when the option is not checked.
+
+  - "Position of the click in the element, in %" writes where you clicked in the element, otherwise the clicks are at the
+    center of the elements: ``click("...||Button%(25.00,-50.00)")`` (see :doc:`element_paths`). The code copied with
+    CTRL+SHIFT+f has this position too.
+  - "Menu selection in one instruction" writes the clicks on the items of a menu in one
+    :func:`~pywinauto_recorder.player.menu_click`: ``menu_click("File->Save As...")``.
+  - "Text typed in an edit box in one instruction" (:func:`~pywinauto_recorder.player.set_text`) and "Combo box
+    selection in one instruction" (:func:`~pywinauto_recorder.player.set_combobox`) are not implemented yet.
+- **Output folder**: each recording is saved in a new file "recorded <date>.py" of this folder. "Browse..." chooses
+  another folder, "Open" opens it in the Explorer, and "Default" gives back the default folder, "Pywinauto recorder" in
+  your home folder. If the output folder cannot be written, on a disconnected drive for example, the script is saved in
+  the default folder.
+
+The settings are saved in the file "config.ini" of the "Pywinauto recorder" folder in your home folder, in the sections
+``[output]``, ``[generated_code]``, ``[keyboard_shortcuts]``, ``[colors]`` and ``[window_filtering]``. The actions
+done in the Settings window are not recorded.
+
+Keyboard shortcuts
+^^^^^^^^^^^^^^^^^^
+The tab "Keyboard shortcuts" changes the keyboard shortcuts of Pywinauto Recorder. They work in all the applications.
+
+=========================================  ============
+Action                                     Default
+=========================================  ============
+Start / stop recording                     CTRL+ALT+R
+Smart mode on / off                        CTRL+ALT+S
+Display / hide element information         CTRL+SHIFT+D
+Copy the code that finds the element       CTRL+SHIFT+F
+=========================================  ============
+
+- To change a keyboard shortcut, click in its field, then press the new keyboard shortcut. Backspace removes it: the
+  action has no keyboard shortcut then. "Default" gives back the default keyboard shortcuts.
+- CTRL or ALT is required, except with the function keys F1 to F24, so that the keys typed in the recorded applications
+  do not start the actions of Pywinauto Recorder. A keyboard shortcut cannot start 2 actions.
+- The key can be a letter, a digit, a function key, a navigation key (INSERT, DELETE, HOME, END, PAGE UP, PAGE DOWN and
+  the arrow keys) or a key of the numeric keypad. The other keys, like the punctuation keys, depend on the keyboard
+  layout.
+- A keyboard shortcut is pressed with its modifier keys only: CTRL+ALT+SHIFT+R is not CTRL+ALT+R, and ALT GR+R is not
+  CTRL+ALT+R.
+- The keyboard shortcuts are written in the tray menu and on the splash screen. They do nothing while the Settings
+  window is in the foreground: you can type them in its fields.
+
+In "config.ini", the keyboard shortcuts are written like ``record = CTRL+ALT+R``, and an empty value removes a keyboard
+shortcut.
+
+Colors
+^^^^^^
+The tab "Colors" changes the colors of the frames that Pywinauto Recorder draws around the elements, the colors of the
+outlines of the element information, and their transparencies.
+
+=========================  ===========  =================================================================================
+Color                      Default      Frame or outline of
+=========================  ===========  =================================================================================
+Unique element             green        the element under the mouse cursor, when its path is unique
+Element in an array        orange       the element under the mouse cursor, found with the ``[]`` operator
+Reference element          blue         the element on the left that finds the element in an array, in Smart mode
+Same path (not unique)     red          the other elements that have the path of the element under the mouse cursor
+Element outline            blue         the element under the mouse cursor, when the element information is displayed
+Common parent outline      magenta      its ancestor that it has in common with the previous element
+=========================  ===========  =================================================================================
+
+- Click on a color to choose another one in the "Color" dialog box of Windows. Its custom colors are the default colors
+  of Pywinauto Recorder at first. "Default" gives back the default colors and transparencies.
+- A transparency goes from 0 % (opaque) to 100 % (invisible). The transparency of the frames, 40 % by default, is also
+  the transparency of the icons of the modes, at the top left of the screen. The element information, its outlines and
+  its tooltip, is opaque by default.
+- The previews on the right show the frames and the outlines on sample elements, with their transparency.
+- White is drawn as #FFFFFE: pure white is the transparent color of the drawings.
+
+In "config.ini", the colors are written like ``unique_element = #00FF00`` (red, green and blue, from 00 to FF), and the
+transparencies like ``frames_transparency = 40``.
+
+Window filter
+^^^^^^^^^^^^^
+The tab "Window filter" defines the windows taken into account, or not, to record and to replay: Pywinauto Recorder
+searches the elements in the windows taken into account only.
+
+- "All the windows, except these ones", the default, takes into account all the windows except the windows of the
+  list. "Only these windows" takes into account the windows of the list only: its list cannot be empty. Each choice
+  has its own list, kept when the other one is chosen.
+- A window is in the list when its title contains one of the texts of the list, with the same uppercase and lowercase
+  letters: ``Notepad`` is in the title "Untitled - Notepad".
+- Type a text in the field "Window title contains", or choose the title of an open window in its list, then press ENTER
+  or click on "Add". "Remove", or the DELETE key, removes the text selected in the list. "Default" gives back all the
+  windows, with empty lists.
+- Pywinauto Recorder does not find the elements of the other windows: it draws no frame around them, and the replayed
+  scripts cannot use them. The window filtering is read when ``pywinauto_recorder`` is imported: it is also used by the
+  scripts replayed outside Pywinauto Recorder, on this computer.
+
+In "config.ini", the lists are written like the lists of Python::
+
+    [window_filtering]
+    mode = ignore_windows
+    admit_windows = ['Notepad']
+    ignore_windows = ['Google Chrome', 'Program Manager']
+
+``mode`` is ``ignore_windows`` (all the windows, except the windows of ``ignore_windows``) or ``admit_windows`` (the
+windows of ``admit_windows`` only). A wrong value is replaced by its default value, and the error is printed in the
+console.
 
 
 Icons
@@ -63,3 +174,26 @@ The main of "Pywinauto recorder" is an infinite loop where at each iteration it:
 If the path of the element under the mouse cursor is not ambiguous, the region of the element is colored green. Otherwise two strategies are used to try to disambiguate the path in the following order:
  (1) All elements having the same path are ordered in a 2D array. The path of the element region under the mouse cursor is disambiguated by adding a row index and a column index so that it is colored orange. The other element regions are colored red
  (2) When Smart mode is enabled, an element whose path is unambiguous is searched on the same line on the left, if found its region is colored blue and the element under the mouse cursor is colored orange.
+
+
+How to compile pywinauto_recorder.exe
+-------------------------------------
+"pywinauto_recorder.exe" is compiled with Nuitka_ from "pywinauto_recorder.py" and the "pywinauto_recorder" package.
+There is no list of Python files to maintain: Nuitka follows the imports. The script ``bin\Make_ALL.bat`` does the whole build:
+
+1. Install Python 3.12 for 64-bit Windows from `python.org <https://www.python.org/downloads/windows/>`__: the script runs it with ``py -3.12``.
+2. Download the `GitHub clone <https://github.com/beuaaa/pywinauto_recorder/archive/master.zip>`__ and unzip it, or run ``git clone https://github.com/beuaaa/pywinauto_recorder.git``.
+3. Double click on ``bin\Make_ALL.bat``.
+
+The script creates its own Python environment in ``bin\venv``, installs the dependencies and Nuitka in it, compiles the executable and creates its installer.
+The first build takes longer because Nuitka downloads the MinGW64 C compiler, and NSIS (the tool that creates the installer) if it is not installed.
+At the end, the ``bin`` folder contains:
+
+- ``pywinauto_recorder.dist``: ``pywinauto_recorder.exe`` and all the files it needs. Python is not needed to run it, so this folder can be copied as is to another PC.
+- ``Pywinauto_recorder_installer.exe``: the installer. It installs Pywinauto Recorder for the current user without administrator rights, by default in ``%LOCALAPPDATA%\Programs\Pywinauto recorder``, and offers shortcuts in the Start menu and on the desktop.
+
+.. note::  To build with another version of Python, delete ``bin\venv`` and run the script from a command prompt after setting ``BUILD_PYTHON``, for example ``set BUILD_PYTHON=py -3.11``.
+
+   Nuitka does not support MinGW64 with Python 3.13 or later: with these versions, install the Visual Studio Build Tools (2022 or later) and remove ``--mingw64`` from ``bin\Make_ALL.bat``.
+
+.. _Nuitka: https://nuitka.net
