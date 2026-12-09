@@ -10,7 +10,7 @@
     Pywinauto recorder uses accessibility technologies via the Pywinauto_ library.
 """
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 from .player import *
 from .recorder import Recorder
