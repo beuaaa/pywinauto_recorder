@@ -5,10 +5,8 @@ import traceback
 import types
 from enum import Enum
 import configparser
-from pywinauto import Desktop as PywinautoDesktop
-from pywinauto.controls.uiawrapper import UIAWrapper
-from pywinauto import findwindows
 # from thefuzz import fuzz
+from .backends import get_backend, backend_of
 from .ocr_wrapper import find_all_ocr, OCRWrapper
 from .window_filtering import DEFAULT_MODE, check_mode, check_window_texts, format_window_texts, is_taken_into_account
 
@@ -18,7 +16,6 @@ __all__ = ['path_separator', 'type_separator', 'Strategy', 'is_int', 'is_absolut
            'find_elements', 'read_config_file', 'set_window_filtering', 'get_native_window_handle',
            'set_native_window_handle']
 
-desktop = PywinautoDesktop(backend='uia', allow_magic_lookup=False)
 native_window_handle = None
 
 
@@ -52,14 +49,26 @@ class Strategy(Enum):
 	array_2D = 3
 
 
+def get_element_entry(element_info, backend):
+	"""
+	Returns the entry of an element in the paths: its name and its type, as its backend gives them (see backends).
+
+	:param element_info: The element_info of the element
+	:param backend: The backend of the element (see backends.get_backend and backends.backend_of)
+	:return: The entry, like "OK||Button"
+	"""
+	return backend.entry_name(element_info) + type_separator + backend.entry_type(element_info)
+
+
 def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
 	try:
+		backend = backend_of(wrapper)
 		path = ''
 		wrapper_top_level_parent = wrapper.top_level_parent()
 		while wrapper != wrapper_top_level_parent:
-			path = path_separator + wrapper.element_info.name + type_separator + wrapper.element_info.control_type + path
+			path = path_separator + get_element_entry(wrapper.element_info, backend) + path
 			wrapper = wrapper.parent()
-		return wrapper.element_info.name + type_separator + wrapper.element_info.control_type + path
+		return get_element_entry(wrapper.element_info, backend) + path
 	except Exception as e:
 		traceback.print_exc()
 		print(e)
@@ -314,12 +323,11 @@ def find_window_candidates(root_entry, handle=None):
 	if root_entry == "*":
 		title = None
 		control_type = None
+	backend = get_backend()
 	if is_regex_entry(root_entry):
-		window_candidates = desktop.windows(title_re=title, control_type=control_type,
-		                                    visible_only=False, enabled_only=False, active_only=False, handle=handle)
+		window_candidates = backend.find_windows(title_re=title, entry_type=control_type, handle=handle)
 	else:
-		window_candidates = desktop.windows(title=title, control_type=control_type,
-		                                    visible_only=False, enabled_only=False, active_only=False, handle=handle)
+		window_candidates = backend.find_windows(title=title, entry_type=control_type, handle=handle)
 	return window_candidates
 
 
@@ -371,36 +379,44 @@ The element from which last_parent_element_info_path begins: the path of the par
 from the same element.
 """
 
+last_parent_backend = None
+"""The backend of last_parent_element_info: the path of the parent is used only for the paths of the same backend."""
 
-def get_element_info_path(element_info, element_info_top_level_parent=None):
+
+def get_element_info_path(element_info, element_info_top_level_parent=None, backend=None):
 	"""
 	Returns the path of an element_info object, from its top level parent to the element.
 
 	The path of the parent of the last element is kept: the path of the next element that has the same parent is
-	computed without reading the names and the control types of their ancestors again.
+	computed without reading the names and the control types of their ancestors again, when the backend allows it (see
+	backends.Backend.keeps_parent_path).
 
-	:param element_info: The UI Automation element_info object
+	:param element_info: The element_info object
 	:param element_info_top_level_parent: The element_info of the top level parent of the element, if it is known
+	:param backend: The backend of the element, or None for the default backend (see backends.get_backend)
 	:return: The path of the element from its top level parent.
 	"""
-	global last_parent_element_info, last_parent_element_info_path, last_top_level_parent
+	global last_parent_element_info, last_parent_element_info_path, last_top_level_parent, last_parent_backend
+	if backend is None:
+		backend = get_backend()
 	first_parent, element_entry = None, ''
 	try:
 		path = ''
 		if element_info_top_level_parent is None:
-			element_info_top_level_parent = UIAWrapper(element_info).top_level_parent()
+			element_info_top_level_parent = backend.wrap(element_info).top_level_parent()
 		while element_info != element_info_top_level_parent:
-			path = path_separator + element_info.name + type_separator + element_info.control_type + path
+			path = path_separator + get_element_entry(element_info, backend) + path
 			element_info = element_info.parent
 			if first_parent is None:
 				first_parent, element_entry = element_info, path
-				if last_parent_element_info and last_parent_element_info.automation_id in [None, '']:
+				if last_parent_element_info and (
+						last_parent_backend is not backend or not backend.keeps_parent_path(last_parent_element_info)):
 					last_parent_element_info, last_parent_element_info_path = None, None
 				if element_info == last_parent_element_info and (
 						last_top_level_parent is element_info_top_level_parent
 						or last_top_level_parent == element_info_top_level_parent):
 					return last_parent_element_info_path + path
-		element_path = element_info.name + type_separator + element_info.control_type + path
+		element_path = get_element_entry(element_info, backend) + path
 		if first_parent is not None:
 			# The path of the parent is kept only when it is complete, and it is the path without the entry of the
 			# element. Before, the parent was kept even when an exception stopped the computation of its path, or when
@@ -408,16 +424,17 @@ def get_element_info_path(element_info, element_info_top_level_parent=None):
 			last_parent_element_info = first_parent
 			last_parent_element_info_path = element_path[:-len(element_entry)]
 			last_top_level_parent = element_info_top_level_parent
+			last_parent_backend = backend
 		return element_path
 	except Exception:
 		return ''
 
 
-def filter_with_match_entry_list(window, descendants, entry_list):
+def filter_with_match_entry_list(window, descendants, entry_list, backend=None):
 	result = []
 	ds = {}
 	for d in descendants:
-		wp = get_element_info_path(d, window)
+		wp = get_element_info_path(d, window, backend)
 		if wp not in ds:
 			ds[wp] = []
 		ds[wp].append(d)
@@ -429,7 +446,7 @@ def filter_with_match_entry_list(window, descendants, entry_list):
 
 def find_elements(full_element_path=None, window_handle=None):
 	"""
-	It returns the elements (UIAWrapper list) that match the full_element_path
+	It returns the elements (list of wrappers of the backend, see backends) that match the full_element_path
 
 	:param full_element_path: full path of the element(s) to find
 	:param window_handle: The handle of the window where the elements are searched. If it is None, they are searched in
@@ -444,30 +461,32 @@ def find_elements(full_element_path=None, window_handle=None):
 	if window_candidates == []:
 		return []
 	window_candidates = filter_window_candidates(window_candidates)
+	backend = get_backend()
 	if len(entry_list) == 1 and len(window_candidates) == 1:
 		if entry_list == ['*']:
 			return [window_candidates[0]]
 		title, control_type, _, _ = get_entry(entry_list[0])
-		if window_candidates[0].element_info.name == title and window_candidates[0].element_info.control_type == control_type:
+		window_info = window_candidates[0].element_info
+		if backend.entry_name(window_info) == title and backend.entry_type(window_info) == control_type:
 			return [window_candidates[0]]
 
 	candidates = []
 	title, control_type, _, _ = get_entry(entry_list[-1])
 	for window in window_candidates:
 		if entry_list[-1] == '*':
-			eis = findwindows.find_elements(backend="uia", parent=window, top_level_only=False)
-			candidates += filter_with_match_entry_list(window.element_info, eis, entry_list)
+			eis = backend.find_elements(parent=window, top_level_only=False)
+			candidates += filter_with_match_entry_list(window.element_info, eis, entry_list, backend)
 		elif is_regex_entry(entry_list[-1]):
-			eis = findwindows.find_elements(title_re=title, control_type=control_type, backend="uia",
-											parent=None if len(entry_list)==1 else window, top_level_only=len(entry_list)==1)
-			candidates += filter_with_match_entry_list(window.element_info, eis, entry_list)
+			eis = backend.find_elements(title_re=title, entry_type=control_type,
+										parent=None if len(entry_list)==1 else window, top_level_only=len(entry_list)==1)
+			candidates += filter_with_match_entry_list(window.element_info, eis, entry_list, backend)
 		elif control_type == "OCR_Text":
 				candidates += find_ocr_elements(title, window, entry_list)
 		else:
-			eis = findwindows.find_elements(title=title, control_type=control_type, backend="uia",
-											parent=None if len(entry_list)==1 else window, top_level_only=len(entry_list)==1)
-			candidates += filter_with_match_entry_list(window.element_info, eis, entry_list)
-	candidates = [UIAWrapper(ei) for ei in candidates]
+			eis = backend.find_elements(title=title, entry_type=control_type,
+										parent=None if len(entry_list)==1 else window, top_level_only=len(entry_list)==1)
+			candidates += filter_with_match_entry_list(window.element_info, eis, entry_list, backend)
+	candidates = [backend.wrap(ei) for ei in candidates]
 	
 	if not candidates:
 			return []

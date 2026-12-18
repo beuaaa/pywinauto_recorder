@@ -14,7 +14,7 @@ import urllib.error
 import warnings
 import pytest
 from pywinauto_recorder.core import get_entry_list, get_entry, match_entry_list, get_sorted_region
-from pywinauto_recorder import core, player, recorder
+from pywinauto_recorder import backends, core, player, recorder
 from pywinauto_recorder import keyboard_shortcuts
 from pywinauto_recorder import colors as recorder_colors
 from pywinauto_recorder import settings as recorder_settings
@@ -666,13 +666,13 @@ def _tree_element_matches(element, title=None, title_re=None, control_type=None,
 
 
 class _FakeDesktop:
-	"""Replaces the desktop of Pywinauto and its searches, in the tests of the searches."""
+	"""Replaces the desktop of Pywinauto and its searches, in the tests of the searches (backend 'uia')."""
 
 	def __init__(self, monkeypatch):
 		self.root = _TreeElement("Desktop", "Pane")
-		monkeypatch.setattr(core, "desktop", self)
-		monkeypatch.setattr(core, "findwindows", self)
-		monkeypatch.setattr(core, "UIAWrapper", _TreeWrapper)
+		monkeypatch.setattr(backends.get_backend("uia"), "desktop", self)
+		monkeypatch.setattr(backends, "findwindows", self)
+		monkeypatch.setattr(backends, "UIAWrapper", _TreeWrapper)
 
 	def windows(self, active_only=False, handle=None, **criteria):
 		"""Replaces Desktop.windows: returns the windows that match the criteria."""
@@ -2087,7 +2087,7 @@ def test_recorder_loop_does_not_restrict_the_searches_of_the_player(monkeypatch)
 		fake_recorder.mode = "Quit"  # this loop is the last one
 		return types.SimpleNamespace(handle=5, parent=lambda: None)
 
-	fake_recorder.desktop = types.SimpleNamespace(from_point=from_point)
+	fake_recorder.backend = types.SimpleNamespace(from_point=from_point)
 	recorder.Recorder.run(fake_recorder)
 	assert core.get_native_window_handle() is None
 	assert fake_recorder._window_handle == 5
@@ -2122,7 +2122,7 @@ def test_recorder_does_not_search_in_the_windows_of_pywinauto_recorder(monkeypat
 		fake_recorder.mode = "Quit"  # this loop is the last one
 		return types.SimpleNamespace(handle=7, parent=lambda: None)
 
-	fake_recorder.desktop = types.SimpleNamespace(from_point=from_point)
+	fake_recorder.backend = types.SimpleNamespace(from_point=from_point)
 	recorder.Recorder.run(fake_recorder)
 	assert searched_paths == []
 	assert refreshes == ["refresh"]  # the rectangles of the previous element are erased
