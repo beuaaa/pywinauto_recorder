@@ -6,15 +6,15 @@ import types
 from enum import Enum
 import configparser
 # from thefuzz import fuzz
-from .backends import get_backend, backend_of
+from .backends import DEFAULT_BACKEND, get_backend, backend_of, backend_names
 from .ocr_wrapper import find_all_ocr, OCRWrapper
 from .window_filtering import DEFAULT_MODE, check_mode, check_window_texts, format_window_texts, is_taken_into_account
 
 
-__all__ = ['path_separator', 'type_separator', 'Strategy', 'is_int', 'is_absolute_path',
+__all__ = ['path_separator', 'type_separator', 'backend_separator', 'Strategy', 'is_int', 'is_absolute_path',
            'get_wrapper_path', 'get_entry_list', 'get_entry', 'match_entry_list', 'get_sorted_region',
-           'find_elements', 'read_config_file', 'set_window_filtering', 'get_native_window_handle',
-           'set_native_window_handle']
+           'split_backend_prefix', 'add_backend_prefix', 'find_elements', 'read_config_file', 'set_window_filtering',
+           'get_native_window_handle', 'set_native_window_handle']
 
 native_window_handle = None
 
@@ -40,6 +40,53 @@ class CoreSettings:
 
 path_separator = "->"
 type_separator = "||"
+backend_separator = "::"
+"""
+The separator of the prefix of the paths searched with another backend than the default one: the name of the backend
+and this separator begin the path, like "win32::Device Manager||MMCMainFrame->*->||TreeView". The paths of the default
+backend (uia) have no prefix. The prefix is written by the Player for the argument backend= of UIPath and of its
+functions: the full path of an element, and the caches indexed by it, then give its backend.
+"""
+
+
+def split_backend_prefix(path):
+	"""
+	Returns the backend of a path, given by its prefix, and the path without its prefix.
+
+	:param path: The path, which begins with the name of a backend and backend_separator, like "win32::", or not
+	:return: (the name of the backend, the path without the prefix), with DEFAULT_BACKEND for a path without prefix
+	"""
+	if path:
+		for name in backend_names():
+			if name != DEFAULT_BACKEND and path.startswith(name + backend_separator):
+				return name, path[len(name) + len(backend_separator):]
+	return DEFAULT_BACKEND, path
+
+
+def add_backend_prefix(path, backend_name):
+	"""
+	Returns a path with the prefix of a backend: the name of the backend and backend_separator, except for the default
+	backend, whose paths have no prefix.
+
+	:param path: The path, with no prefix or with the prefix of the same backend
+	:param backend_name: The name of the backend, or None to keep the backend of the path (its prefix, or the default
+		backend)
+	:return: The path with the prefix of the backend
+	:raises ValueError: if the backend does not exist, or if the path has the prefix of another backend
+	"""
+	if backend_name is None:
+		return path
+	get_backend(backend_name)  # raises ValueError if the backend does not exist
+	path_backend, _ = split_backend_prefix(path)
+	if path_backend != DEFAULT_BACKEND:
+		if path_backend != backend_name:
+			raise ValueError(
+				"The path '" + path + "' of the backend '" + path_backend + "' is used with the backend '" +
+				backend_name + "'.")
+		return path
+	if backend_name == DEFAULT_BACKEND:
+		return path
+	return backend_name + backend_separator + path
 
 
 # > The `Strategy` class is an enumeration of the different strategies that can be used to solve the problem
@@ -61,6 +108,13 @@ def get_element_entry(element_info, backend):
 
 
 def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
+	"""
+	Returns the full path of an element, from its window, with the prefix of its backend (see add_backend_prefix): the
+	Player finds the element again with this path.
+
+	:param wrapper: The wrapper of the element
+	:return: The path, or '' if it cannot be read (the element has vanished, for example)
+	"""
 	try:
 		backend = backend_of(wrapper)
 		path = ''
@@ -68,7 +122,7 @@ def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
 		while wrapper != wrapper_top_level_parent:
 			path = path_separator + get_element_entry(wrapper.element_info, backend) + path
 			wrapper = wrapper.parent()
-		return get_element_entry(wrapper.element_info, backend) + path
+		return add_backend_prefix(get_element_entry(wrapper.element_info, backend) + path, backend.name)
 	except Exception as e:
 		traceback.print_exc()
 		print(e)
@@ -317,13 +371,16 @@ def find_window_candidates(root_entry, handle=None):
 	"""
 	It returns a list of windows that match the given root entry
 	
+	:param root_entry: The first entry of a path, with the prefix of its backend (see add_backend_prefix)
+	:param handle: The handle of the window, or None: when it is given, the window of this handle is returned
 	:return: A list of window candidates.
 	"""
+	backend_name, root_entry = split_backend_prefix(root_entry)
 	title, control_type, _, _ = get_entry(root_entry)
 	if root_entry == "*":
 		title = None
 		control_type = None
-	backend = get_backend()
+	backend = get_backend(backend_name)
 	if is_regex_entry(root_entry):
 		window_candidates = backend.find_windows(title_re=title, entry_type=control_type, handle=handle)
 	else:
@@ -448,20 +505,22 @@ def find_elements(full_element_path=None, window_handle=None):
 	"""
 	It returns the elements (list of wrappers of the backend, see backends) that match the full_element_path
 
-	:param full_element_path: full path of the element(s) to find
+	:param full_element_path: full path of the element(s) to find, with the prefix of its backend (see
+		add_backend_prefix): the elements are searched with this backend
 	:param window_handle: The handle of the window where the elements are searched. If it is None, they are searched in
 		the window set by set_native_window_handle (the window of the application given to focus_on_application), or in
 		all the windows if it is None too.
 	:return: The elements found
 	"""
+	backend_name, full_element_path = split_backend_prefix(full_element_path)
 	entry_list = get_entry_list(full_element_path)
 	if window_handle is None:
 		window_handle = native_window_handle
-	window_candidates = find_window_candidates(entry_list[0], handle=window_handle)
+	window_candidates = find_window_candidates(add_backend_prefix(entry_list[0], backend_name), handle=window_handle)
 	if window_candidates == []:
 		return []
 	window_candidates = filter_window_candidates(window_candidates)
-	backend = get_backend()
+	backend = get_backend(backend_name)
 	if len(entry_list) == 1 and len(window_candidates) == 1:
 		if entry_list == ['*']:
 			return [window_candidates[0]]

@@ -135,6 +135,38 @@ recorder writes them when the option "Position of the click in the element, in %
 click where the user clicked: ``click("Address and search bar||Edit%(-87.50,-20.00)")``.
 :func:`~pywinauto_recorder.player.find` ignores them. In an absolute path, ``%(dx,dy)`` is before ``~Absolute_UIPath``.
 
+Backends
+--------
+
+The elements are searched with a **backend** of Pywinauto, which gives their names and their types. The default
+backend is ``"uia"``: UI Automation, the backend of all the paths above. The backend ``"win32"`` reads the windows of
+Windows directly, and their classes: it sees the controls of the classic Windows applications, which are windows, but
+almost nothing inside a Qt, WPF or web application. A path is searched with the backend it was written for: the
+elements, their names and their types differ from one backend to the other.
+
+``backend="win32"`` gives the backend of a ``UIPath`` block, or of a function:
+
+.. code-block:: python
+
+    from pywinauto_recorder.player import UIPath, click
+
+    with UIPath("Device Manager||MMCMainFrame", backend="win32"):
+        click("*->||TreeView")
+    click("Device Manager||MMCMainFrame->*->||TreeView", backend="win32")
+
+- With ``"win32"``, the type of an entry is the class of the window, as Pywinauto names it: ``Dialog`` for a dialog
+  box, ``Button``, ``CheckBox``, ``RadioButton``, ``Edit``, ``ComboBox``, ``TreeView``, ``ListView``..., or the class of
+  the window when Pywinauto does not know it, like ``MMCMainFrame``. The name of an entry is the text of the window: the
+  title of a window, the label of a button, but also the content of an edit box, which changes when the user types:
+  designate an edit box with the ``[]`` operator rather than with its name.
+- The nested blocks, and the paths relative to the blocks, have the backend of the blocks: giving another backend
+  raises a ``ValueError``. A path that ends with ``~Absolute_UIPath`` is searched with the backend of the function,
+  ``"uia"`` by default, and ``UIPath(path, absolute_path=True, backend=...)`` starts a block of another backend.
+- :func:`~pywinauto_recorder.player.menu_click` and :func:`~pywinauto_recorder.player.select_file` search their
+  elements with UI Automation: use them outside the blocks of another backend.
+- In the messages of the player, the paths of another backend than ``"uia"`` begin with its name, like
+  ``win32::Device Manager||MMCMainFrame->*->||TreeView``: this is how the player keeps the backend of a path.
+
 Other ways to identify an element
 ---------------------------------
 
