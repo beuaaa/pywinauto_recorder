@@ -1,15 +1,17 @@
 import os
 import overlay_arrows_and_more as oaam
 from pywinauto_recorder.core import path_separator, get_wrapper_path, get_entry
-from pywinauto import Desktop
+from pywinauto_recorder.backends import get_backend, backend_names
 from win32api import GetSystemMetrics, GetCursorPos
 from time import sleep
-from multiprocessing import Process, Event, Array
+from multiprocessing import Process, Event, Array, Value
 from pywinauto_recorder.recorder import IconSet, _find_common_path, _overlay_add_mode_icon, _set_overlay_transparency
 from pywinauto_recorder.colors import DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, overlay_color, to_int, from_int
 import traceback
 
 wrapper_old_info_tip = None
+item_old_info_tip = None
+"""The item of wrapper_old_info_tip under the mouse cursor: (its item path, left, top, right, bottom), or None."""
 common_path_info_tip = ''
 
 outline_colors = {name: DEFAULT_COLORS[name] for name in ('element_outline', 'parent_outline')}
@@ -19,20 +21,22 @@ ElementInfoTooltip.set_display).
 """
 
 
-def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id=None):
+def _display_info_tooltip(backend, info_overlay, screen_width, recorder_process_id=None):
 	"""
 	It displays the information of the element under the mouse cursor.
 
+	:param backend: The backend that finds the element under the mouse cursor (see backends)
 	:param recorder_process_id: The process id of Pywinauto Recorder: the information of its windows, like its Settings
 		window, is not displayed
 	"""
 	global wrapper_old_info_tip
+	global item_old_info_tip
 	global common_path_info_tip
 	tooltip_width = 500
 	tooltip_height = 25
 	
 	x, y = GetCursorPos()
-	wrapper = desktop.from_point(x, y)
+	wrapper = backend.from_point(x, y)
 	
 	if wrapper is None:
 		return
@@ -43,16 +47,24 @@ def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_
 			info_overlay.refresh()
 		return
 	
+	# The item of the element under the mouse cursor, like the item of a tree view of win32: the tooltip is drawn again
+	# when the mouse cursor goes to another item of the same element
+	item = backend.item_from_point(wrapper, x, y)
+	item_info_tip = None if item is None else (
+		item.path, item.rectangle.left, item.rectangle.top, item.rectangle.right, item.rectangle.bottom)
 	common_path_info_tip = ''
 	parent_wrapper = None
-	if wrapper != wrapper_old_info_tip:
+	if wrapper != wrapper_old_info_tip or item_info_tip != item_old_info_tip:
 		if wrapper_old_info_tip:
-			common_path_info_tip = _find_common_path(get_wrapper_path(wrapper), get_wrapper_path(wrapper_old_info_tip))
+			# The paths written by the Recorder (see core.get_wrapper_path)
+			common_path_info_tip = _find_common_path(
+				get_wrapper_path(wrapper, recorded=True), get_wrapper_path(wrapper_old_info_tip, recorded=True))
 			if common_path_info_tip:
 				parent_wrapper = wrapper.parent()
-				while parent_wrapper and get_wrapper_path(parent_wrapper) != common_path_info_tip:
+				while parent_wrapper and get_wrapper_path(parent_wrapper, recorded=True) != common_path_info_tip:
 					parent_wrapper = parent_wrapper.parent()
 		wrapper_old_info_tip = wrapper
+		item_old_info_tip = item_info_tip
 	else:
 		return
 		
@@ -68,8 +80,15 @@ def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_
 	info_overlay.add(
 		geometry=oaam.Shape.rectangle, x=r.left, y=r.top, width=r.width(), height=r.height(),
 		thickness=4, color=overlay_color(outline_colors['element_outline']))
+	if item is not None:
+		r = item.rectangle
+		info_overlay.add(
+			geometry=oaam.Shape.rectangle, x=r.left, y=r.top, width=r.width(), height=r.height(),
+			thickness=2, color=overlay_color(outline_colors['element_outline']))
 	
-	end_path = get_wrapper_path(wrapper)[len(common_path_info_tip)::]
+	end_path = get_wrapper_path(wrapper, recorded=True)[len(common_path_info_tip)::]
+	# The item path is written under the path of the element: the argument item= of the Player
+	end_text = end_path if item is None else end_path + '\nitem: ' + item.path
 
 	text = ''
 	text_width = 0
@@ -89,7 +108,7 @@ def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_
 	tooltip2_height = tooltip_height
 	text2 = ''
 	text_width = 0
-	for c in end_path:
+	for c in end_text:
 		if c == '\n':
 			text_width = 0
 			tooltip2_height = tooltip2_height + 16
@@ -100,7 +119,7 @@ def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_
 			text2 = text2 + '\n'
 			text_width = 0
 			tooltip2_height = tooltip2_height + 16
-	text2 = end_path # TEST
+	text2 = end_text # TEST
 
 	if x > screen_width / 2:
 		info_left = 9
@@ -137,6 +156,8 @@ def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_
 	text = ""
 	text += "process id: " + str(wrapper.element_info.process_id) + "\n"
 	text += "native window handle: " + str(wrapper.element_info.handle) + "\n"
+	for name, value in backend.properties(wrapper.element_info):  # like the class of a window of win32
+		text += name + ": " + str(value) + "\n"
 	try:
 		has_get_value = getattr(wrapper, "get_value", None)
 		if callable(has_get_value):
@@ -238,18 +259,25 @@ def _apply_display(display, version, info_overlay):
 	return values[0]
 
 
-def task(info_mode_event, info_mode_quit_event, recorder_process_id=None, display=None):
+def task(info_mode_event, info_mode_quit_event, recorder_process_id=None, display=None, backend_index=None):
+	"""
+	The loop of the process of the tooltip.
+
+	:param backend_index: The index of the backend of the Recorder in backends.backend_names(), shared with the process
+		of the Recorder (see ElementInfoTooltip.set_backend), or None for the default backend
+	"""
 	global wrapper_old_info_tip
 	global common_path_info_tip
 	screen_width = GetSystemMetrics(0)
 	info_overlay = oaam.Overlay(transparency=DEFAULT_TRANSPARENCIES['information'] / 100.0)
-	desktop = Desktop(backend='uia', allow_magic_lookup=False)
+	names = backend_names()
 	display_version = None
 	while not info_mode_quit_event.is_set():
 		try:
 			display_version = _apply_display(display, display_version, info_overlay)
 			if info_mode_event.is_set():
-					_display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id)
+					backend = get_backend(names[backend_index.value] if backend_index is not None else None)
+					_display_info_tooltip(backend, info_overlay, screen_width, recorder_process_id)
 			else:
 				info_overlay.clear_all()
 				info_overlay.refresh()
@@ -273,9 +301,21 @@ class ElementInfoTooltip:
 		self.info_mode.clear()
 		# The colors of the outlines and the transparency, shared with the process: a version number, then the values
 		self.display = Array('i', [0] + _display_values(DEFAULT_COLORS, DEFAULT_TRANSPARENCIES['information']))
+		# The backend of the Recorder, shared with the process: its index in backend_names(), the default backend first
+		self.backend_index = Value('i', 0)
 		# The tooltip is displayed by another process: it is given the process id of Pywinauto Recorder
-		self.process = Process(target=task, args=(self.info_mode, self.info_mode_quit, os.getpid(), self.display))
+		self.process = Process(
+			target=task, args=(self.info_mode, self.info_mode_quit, os.getpid(), self.display, self.backend_index))
 		self.process.start()
+
+	def set_backend(self, name):
+		"""
+		It sets the backend that finds the element under the mouse cursor, like the backend of the Recorder (see
+		Recorder.backend_name): the process of the tooltip uses it at once.
+
+		:param name: The name of the backend, like 'win32'
+		"""
+		self.backend_index.value = backend_names().index(name)
 
 	def set_display(self, colors, transparency):
 		"""

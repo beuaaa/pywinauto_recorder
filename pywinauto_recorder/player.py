@@ -26,7 +26,9 @@ from win32con import IDC_WAIT, MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE, MOUSEEVEN
 	MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, \
 	WHEEL_DELTA, SW_RESTORE,HWND_NOTOPMOST, HWND_TOPMOST
 from .core import type_separator, path_separator, get_entry, get_entry_list, find_elements, get_sorted_region, \
-	get_wrapper_path, is_int, is_absolute_path, set_native_window_handle, get_native_window_handle, find_window_candidates
+	get_wrapper_path, is_int, is_absolute_path, set_native_window_handle, get_native_window_handle, find_window_candidates, \
+	get_element_entry, split_backend_prefix, add_backend_prefix
+from .backends import backend_of, get_backend, TreeItem
 from functools import partial, update_wrapper
 from cachetools import func
 import math
@@ -36,7 +38,7 @@ import sys
 
 UI_Coordinates = NewType('UI_Coordinates', (float, float))
 UI_Path = str
-PYWINAUTO_Wrapper = pywinauto.controls.uiawrapper.UIAWrapper
+PYWINAUTO_Wrapper = pywinauto.base_wrapper.BaseWrapper
 UI_Selector = Union[UI_Path, PYWINAUTO_Wrapper, UI_Coordinates]
 
 
@@ -265,8 +267,7 @@ def wait_is_ready_try1(wrapper, timeout=120):
 		try:
 			h_wait_cursor = win32gui_LoadCursor(0, IDC_WAIT)
 			_, h_cursor, _ = win32gui_GetCursorInfo()
-			app = pywinauto.Application(backend='uia', allow_magic_lookup=False)
-			app.connect(process=wrapper.element_info.element.CurrentProcessId)
+			app = backend_of(wrapper).application_of(wrapper)  # an Application of the backend of the element
 			while h_cursor == h_wait_cursor:
 				app.wait_cpu_usage_lower()
 			spec = app.window(handle=wrapper.handle, top_level_only=False)
@@ -325,43 +326,103 @@ class UIPath(object):
 			with UIPath("*->Number pad||Group"):
 				click("One||Button")
 				click("Two||Button")
+	
+	The elements are searched with UI Automation, the default backend. backend="win32" searches the elements of a block,
+	and of the blocks nested in it, with the backend win32 (see :doc:`/element_paths`):
+	
+	.. code-block:: python
+		:caption: Example of code using the backend win32::
+		:emphasize-lines: 3,3
+		
+		from pywinauto_recorder.player import UIPath, click
+		
+		with UIPath("Device Manager||MMCMainFrame", backend="win32"):
+			click("*->||TreeView")
+	
+	:param relative_path: the path of the block, relative to the blocks around it
+	:param regex_title: deprecated and ignored
+	:param absolute_path: if True, the path of the block replaces the path of the blocks around it
+	:param backend: the backend that searches the elements of the block: 'uia' (default) or 'win32'. A nested block has
+		the backend of the blocks around it, unless absolute_path is True.
+	:raises ValueError: if the backend does not exist, if it is given without a path, or if it is not the backend of
+		the blocks around a nested block
 	"""
 	_stack = []
 	_path_list = []
 	
 	@staticmethod
-	def get_full_path(element_path: Optional[UI_Path] = None) -> UI_Path:
+	def _get_backend() -> Optional[str]:
+		"""Returns the name of the backend of the current blocks, or None outside the blocks."""
+		if not UIPath._path_list:
+			return None
+		return split_backend_prefix(UIPath._path_list[0])[0]
+	
+	@staticmethod
+	def _check_backend(backend: Optional[str]) -> None:
+		"""
+		Raises ValueError if a backend does not exist, or if it is not the backend of the current blocks: a path relative
+		to the blocks is searched with their backend.
+		"""
+		if backend is None:
+			return
+		get_backend(backend)  # raises ValueError if the backend does not exist
+		blocks_backend = UIPath._get_backend()
+		if blocks_backend is not None and backend != blocks_backend:
+			raise ValueError(
+				"The backend '" + backend + "' is not the backend '" + blocks_backend + "' of the UIPath blocks: a path "
+				"relative to the blocks is searched with their backend. A path that ends with '~Absolute_UIPath' can "
+				"have another backend.")
+	
+	@staticmethod
+	def get_full_path(element_path: Optional[UI_Path] = None, backend: Optional[str] = None) -> UI_Path:
 		"""
 		If the element_path is None, return the full path of the current UI element
 
 		:param element_path: Optional[UI_Path] = None
 		:type element_path: Optional[UI_Path]
-		:return: The full path of the element.
+		:param backend: the backend of the element: 'uia' or 'win32', or None for the backend of the blocks, or the
+			default backend outside the blocks. A path relative to the blocks has the backend of the blocks.
+		:return: The full path of the element, with the prefix of its backend (see core.add_backend_prefix).
+		:raises ValueError: if the backend does not exist, or if it is not the backend of the blocks of a relative path
 		"""
 		if element_path is None or element_path == "":
+			UIPath._check_backend(backend)
 			return path_separator.join(UIPath._path_list)
 		elif UIPath._path_list and not is_absolute_path(element_path):
+			UIPath._check_backend(backend)
 			return path_separator.join(UIPath._path_list) + path_separator + element_path
 		else:
-			return element_path
+			return add_backend_prefix(element_path, backend)
 	
-	def __init__(self, relative_path=None, regex_title=False,absolute_path=False):
+	def __init__(self, relative_path=None, regex_title=False, absolute_path=False, backend=None):
 		if regex_title:
 			warnings.warn(
 				"The parameter 'regex_title' of UIPath is ignored since Pywinauto Recorder 0.6.0: "
 				"the path is searched as plain text unless it starts with 'RegEx: '. "
 				"Please use the RegEx syntax of UIPath, for example: UIPath(\"RegEx: .* - Notepad||Window\")",
 				FutureWarning, stacklevel=2)
+		if backend is not None:
+			get_backend(backend)  # raises ValueError if the backend does not exist
+			if not relative_path:
+				raise ValueError("The backend '" + backend + "' of a UIPath block is given without a path.")
 		self.relative_path = relative_path
 		self.regex_title = regex_title  # deprecated and ignored, kept for compatibility
 		self.absolute_path = absolute_path
+		self.backend = backend
 	
 	def __enter__(self):
+		# The backend is checked before the path of the blocks changes: an exception leaves it unchanged
+		if self.relative_path:
+			if UIPath._path_list and not self.absolute_path:
+				UIPath._check_backend(self.backend)
+				path = self.relative_path  # the backend of the blocks, given by the prefix of the first block
+			else:
+				path = add_backend_prefix(self.relative_path, self.backend)
 		if self.absolute_path:
 			UIPath._stack.append(UIPath._path_list)
 			UIPath._path_list = []
 		if self.relative_path:
-			UIPath._path_list.append(self.relative_path)
+			UIPath._path_list.append(path)
 		return self
 	
 	def __exit__(self, type, value, traceback):
@@ -416,6 +477,49 @@ def find_cache_clear():
 	_cached_find.cache_clear()
 
 
+_ITEM_SEARCH_PAUSE = 0.5
+"""Pause (in seconds) between two searches of an item that is not found."""
+
+
+def _find_item(wrapper, item, timeout):
+	"""
+	Returns the item of an element, a tree view, designated by an item path (see backends.parse_item_path).
+
+	The search is done again until the timeout when no item matches: the tree view may still be loading.
+
+	:param wrapper: The wrapper of the element
+	:param item: The item path
+	:param timeout: The duration of the search, in seconds
+	:return: The TreeItem of the item
+	:raises FailedSearch: if no item, or several items, match the item path
+	:raises ValueError: if the element has no items, or if the item path is not valid
+	"""
+	backend = backend_of(wrapper)
+	t0 = time.time()
+	last_error = None
+	while True:
+		try:
+			items = backend.find_items(wrapper, item)
+		except ValueError:
+			raise
+		except Exception as e:
+			items, last_error = [], e  # the tree view is changing, or it cannot be read: search again
+		if len(items) == 1:
+			return items[0]
+		if len(items) > 1:
+			raise FailedSearch(
+				"There are " + str(len(items)) + " items that match the item path '" + item + "' in the element '" +
+				get_wrapper_path(wrapper) + "':\n" + "\n".join(found.path for found in items) +
+				"\nAdd #[n] at the end of a level of the item path to designate the n-th item that matches it, from 0.")
+		if (time.time() - t0) >= timeout:
+			message = "No item found with the item path '" + item + "' in the element '" + get_wrapper_path(wrapper) + \
+				"' after " + str(timeout) + " s of searching."
+			if last_error is not None:
+				message += " Last error: " + repr(last_error)
+			raise FailedSearch(message)
+		time.sleep(min(_ITEM_SEARCH_PAUSE, max(0.0, timeout - (time.time() - t0))))
+
+
 @func.ttl_cache(ttl=60)
 def _cached_find(
 		full_element_path: Optional[UI_Selector] = None,
@@ -468,7 +572,10 @@ def _find(
 					# The search is done again until the timeout: the elements may still be loading
 					index_error_message = _index_out_of_range_message(full_element_path, y_x, candidates)
 			else:
-				full_smart_element_path = UIPath.get_full_path(y_x[0])
+				if UIPath._path_list and not is_absolute_path(y_x[0]):
+					full_smart_element_path = UIPath.get_full_path(y_x[0])  # with the backend of the blocks
+				else:
+					full_smart_element_path = add_backend_prefix(y_x[0], split_backend_prefix(full_element_path)[0])
 				ref_unique_element = find_elements(full_smart_element_path)
 				if len(ref_unique_element) != 1:
 					msg = f"While searching for the UIPath '{full_element_path}' :\n"
@@ -479,7 +586,8 @@ def _find(
 						msg += f"{len(ref_unique_element)} elements found with the UIPath '{full_smart_element_path}'."
 						raise FailedSearch(msg)
 					else:
-						elements_list = "\n".join(elem.element_info.name + '||' + elem.element_info.control_type for elem in ref_unique_element)
+						elements_list = "\n".join(
+							get_element_entry(elem.element_info, backend_of(elem)) for elem in ref_unique_element)
 						msg += f"{len(ref_unique_element) } elements found with the UIPath '{full_smart_element_path}': \n{elements_list}"
 						raise FailedSearch(msg)
 				ref_r = ref_unique_element[0].rectangle()
@@ -521,7 +629,9 @@ def _find(
 def find(
 		element_path: Optional[UI_Selector] = None,
 		regex: bool = False,
-		timeout: Optional[float] = None) -> PYWINAUTO_Wrapper:
+		timeout: Optional[float] = None,
+		backend: Optional[str] = None,
+		item: Optional[str] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Finds the element matching element_path.
 	
@@ -546,8 +656,13 @@ def find(
 	:param element_path: element path
 	:param regex: The parameter 'regex' is deprecated. Please use the new RegEx syntax of UIPath!
 	:param timeout: duration in seconds that will be allowed to find the element
-	:return: Pywinauto wrapper of found element
-	:raises FailedSearch: if the element is not found
+	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
+		relative to the UIPath blocks is searched with the backend of the blocks.
+		It is not used when element_path is a wrapper: the element is searched with the backend of the wrapper.
+	:param item: the path of an item of the element, a tree view of the backend win32, like
+		r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM" (see :doc:`/element_paths`).
+	:return: Pywinauto wrapper of found element, or the item (a TreeItem) when item is given
+	:raises FailedSearch: if the element, or the item, is not found
 	"""
 	if regex:
 		deprecated_msg = """
@@ -568,21 +683,28 @@ def find(
 		
 	timeout = PlayerSettings._apply_settings(timeout=timeout)["timeout"]
 	
+	if isinstance(element_path, TreeItem):
+		return element_path
+	t0 = time.time()
 	if element_path is None or isinstance(element_path, str):
 		if element_path is not None:
 			element_path = re.sub(r"%\([+-]?\d*.?\d*,\s?[+-]?\d*.?\d*\)$", "", element_path)  # remove "%(?, ?)"
-		full_element_path = UIPath.get_full_path(element_path)
+		full_element_path = UIPath.get_full_path(element_path, backend)
 	else:
 		full_element_path = get_wrapper_path(element_path)
 	if PlayerSettings.use_cache:
-		return _cached_find(full_element_path, get_native_window_handle(), timeout=timeout)
+		wrapper = _cached_find(full_element_path, get_native_window_handle(), timeout=timeout)
 	else:
-		return _find(full_element_path, timeout=timeout)
+		wrapper = _find(full_element_path, timeout=timeout)
+	if item is not None:
+		return _find_item(wrapper, item, max(0.0, timeout - (time.time() - t0)))
+	return wrapper
 
 
 def find_all(
 		element_path: Optional[UI_Selector] = None,
-		timeout: Optional[float] = None) -> list:
+		timeout: Optional[float] = None,
+		backend: Optional[str] = None) -> list:
 	"""
 	Finds all elements matching element_path.
 
@@ -606,6 +728,8 @@ def find_all(
 	
 	:param element_path: element path
 	:param timeout: period of time in seconds that will be allowed to find the elements
+	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
+		relative to the UIPath blocks is searched with the backend of the blocks.
 	:return: Pywinauto wrapper list of found elements. The list is empty if no element is found after the timeout:
 		unlike the :func:`find` function, no exception is raised.
 		When the [] operator is used in element_path, the result is the one of the :func:`find` function:
@@ -613,13 +737,13 @@ def find_all(
 	"""
 	timeout = PlayerSettings._apply_settings(timeout=timeout)["timeout"]
 	if element_path is None or isinstance(element_path, str):
-		full_element_path = UIPath.get_full_path(element_path)
+		full_element_path = UIPath.get_full_path(element_path, backend)
 	else:
 		full_element_path = get_wrapper_path(element_path)
 	entry_list = get_entry_list(full_element_path)
 	_, _, y_x, _ = get_entry(entry_list[-1])
 	if y_x:
-		return find(element_path, timeout=timeout)
+		return find(element_path, timeout=timeout, backend=backend)
 	t0 = time.time()
 	while (time.time() - t0) < timeout:
 		try:
@@ -637,7 +761,8 @@ def move_window(element_path: Optional[UI_Selector] = None,
                 x: Optional[int] = 0,
                 y: Optional[int] = 0,
                 width: Optional[int] = 0,
-                height: Optional[int] = 0):
+                height: Optional[int] = 0,
+                backend: Optional[str] = None):
 	"""
 	Moves and resizes a window
 
@@ -646,10 +771,12 @@ def move_window(element_path: Optional[UI_Selector] = None,
 	:param y: new y coordinate of the upper left corner of the window
 	:param width: new width of the window, if 0 then the width and the height are not modified
 	:param height: new height of the window, if 0 then the width and the height are not modified
+	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
+		relative to the UIPath blocks is searched with the backend of the blocks.
 	:return: Pywinauto wrapper of found window
 	:raises FailedSearch: if no element found
 	"""
-	window = find(element_path)
+	window = find(element_path, backend=backend)
 	while window.handle is None:
 		window = window.parent()
 	native_window_handle = window.handle
@@ -722,7 +849,9 @@ def move(
 		element_path: Optional[UI_Selector] = None,
 		duration: Optional[float] = None,
 		mode: Enum = MoveMode.linear,
-		timeout: float = 120) -> PYWINAUTO_Wrapper:
+		timeout: float = 120,
+		backend: Optional[str] = None,
+		item: Optional[str] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Moves the mouse cursor over the user interface element.
 	
@@ -731,7 +860,12 @@ def move(
 		if duration is -1 the mouse cursor doesn't move.
 	:param mode: move mouse mode (see :class:`MoveMode`)
 	:param timeout: period of time in seconds that will be allowed to find the element
-	:return: Pywinauto wrapper of clicked element
+	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
+		relative to the UIPath blocks is searched with the backend of the blocks.
+	:param item: the path of an item of the element, a tree view of the backend win32, like
+		r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM" (see :doc:`/element_paths`).
+		The mouse cursor moves to the item, and %(dx,dy) at the end of element_path is a position in the item.
+	:return: Pywinauto wrapper of clicked element, or the item (a TreeItem) when item is given
 	:raises FailedSearch: if the element is not found
 	"""
 	duration = PlayerSettings._apply_settings(mouse_move_duration=duration)["mouse_move_duration"]
@@ -739,14 +873,14 @@ def move(
 		return
 	
 	if element_path is None or isinstance(element_path, str):
-		unique_element = find(element_path, timeout=timeout)
+		unique_element = find(element_path, timeout=timeout, backend=backend, item=item)
 		try:
 			w_r = unique_element.rectangle()
 		except Exception:
 			#with _cached_find.cache_lock:
 			#	_cached_find.cache.pop(_cached_find.cache_key(element_path, timeout=timeout), None)
 			find_cache_clear()
-			unique_element = find(element_path, timeout=timeout)
+			unique_element = find(element_path, timeout=timeout, backend=backend, item=item)
 			w_r = unique_element.rectangle()
 		xd, yd = w_r.mid_point()
 		if element_path:
@@ -754,8 +888,10 @@ def move(
 			if dx_dy:
 				dx, dy = dx_dy
 				xd, yd = round(xd + dx/100.0*(w_r.width()/2-1), 0), round(yd + dy/100.0*(w_r.height()/2-1), 0)
-	elif isinstance(element_path, pywinauto.base_wrapper.BaseWrapper):
+	elif isinstance(element_path, TreeItem) or isinstance(element_path, pywinauto.base_wrapper.BaseWrapper):
 		unique_element = element_path
+		if item is not None:
+			unique_element = _find_item(element_path, item, timeout)
 		w_r = unique_element.rectangle()
 		xd, yd = w_r.mid_point()
 	else:
@@ -804,7 +940,9 @@ def click(
 		button: ButtonLocation = ButtonLocation.left,
 		click_count: int = 1,
 		timeout: float = None,
-		wait_ready: bool = True) -> PYWINAUTO_Wrapper:
+		wait_ready: bool = True,
+		backend: Optional[str] = None,
+		item: Optional[str] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Clicks on found element.
 	
@@ -825,7 +963,12 @@ def click(
 	:param click_count: number of clicks
 	:param timeout: period of time in seconds that will be allowed to find the element
 	:param wait_ready: if True waits until the element is ready
-	:return: Pywinauto wrapper of clicked element
+	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
+		relative to the UIPath blocks is searched with the backend of the blocks.
+	:param item: the path of an item of the element, a tree view of the backend win32, like
+		r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM" (see :doc:`/element_paths`).
+		The click is on the item.
+	:return: Pywinauto wrapper of clicked element, or the item (a TreeItem) when item is given
 	:raises FailedSearch: if the element is not found
 	"""
 	settings = PlayerSettings._apply_settings(mouse_move_duration=duration, timeout=timeout)
@@ -833,7 +976,7 @@ def click(
 	timeout = settings["timeout"]
 	
 	if duration == -1:
-		wrapper = find(element_path)
+		wrapper = find(element_path, backend=backend, item=item)
 		has_get_value = getattr(wrapper, "click", None)
 		if callable(has_get_value):
 			wrapper.click()
@@ -841,19 +984,20 @@ def click(
 			wrapper.click_input()
 		return wrapper
 	elif wait_ready and \
-			(element_path is None or isinstance(element_path, str) or isinstance(element_path, pywinauto.base_wrapper.BaseWrapper)):
+			(element_path is None or isinstance(element_path, str) or isinstance(element_path, TreeItem)
+			 or isinstance(element_path, pywinauto.base_wrapper.BaseWrapper)):
 				use_cache_old = PlayerSettings.use_cache
 				PlayerSettings.use_cache = False
 				try:
 					# if isinstance(element_path, pywinauto.base_wrapper.BaseWrapper):
 					#	wrapper = element_path
-					wrapper = move(element_path, duration=duration, mode=mode, timeout=timeout)
+					wrapper = move(element_path, duration=duration, mode=mode, timeout=timeout, backend=backend, item=item)
 					wait_is_ready_try1(wrapper, timeout=timeout)
 				finally:
 					# Restore the cache setting even if the element is not found or never ready
 					PlayerSettings.use_cache = use_cache_old
 	else:
-			wrapper = move(element_path, duration=duration, mode=mode, timeout=timeout)
+			wrapper = move(element_path, duration=duration, mode=mode, timeout=timeout, backend=backend, item=item)
 	_win32api_mouse_click(button, click_count)
 	return wrapper
 
@@ -883,7 +1027,8 @@ def drag_and_drop(
 		duration: Optional[float] = None,
 		mode: Enum = MoveMode.linear,
 		button: ButtonLocation = ButtonLocation.left,
-		timeout: Optional[float] = None) -> PYWINAUTO_Wrapper:
+		timeout: Optional[float] = None,
+		backend: Optional[str] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Drags and drops from element_path1 to element_path2.
 	
@@ -895,11 +1040,13 @@ def drag_and_drop(
 	:param mode: move mouse mode: MoveMode.linear, MoveMode.x_first, MoveMode.y_first
 	:param button: mouse button:  ButtonLocation.left, ButtonLocation.middle, ButtonLocation.right
 	:param timeout: period of time in seconds that will be allowed to find the element
+	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
+		relative to the UIPath blocks is searched with the backend of the blocks.
 	:return: Pywinauto wrapper found with element_path2
 	:raises FailedSearch: if the element is not found
 	"""
 	duration = PlayerSettings._apply_settings(mouse_move_duration=duration)["mouse_move_duration"]
-	move(element_path1, duration=duration, mode=mode, timeout=timeout)
+	move(element_path1, duration=duration, mode=mode, timeout=timeout, backend=backend)
 	x_source, y_source = win32api_GetCursorPos()
 	if button == ButtonLocation.left:
 		event_down = MOUSEEVENTF_LEFTDOWN
@@ -914,7 +1061,7 @@ def drag_and_drop(
 	try:
 		# The application must take the press into account before the mouse moves
 		time.sleep(_DRAG_AND_DROP_PAUSE)
-		unique_element = move(element_path2, duration=duration, timeout=timeout)
+		unique_element = move(element_path2, duration=duration, timeout=timeout, backend=backend)
 		# Some applications ignore the drop when the button is released as soon as the mouse arrives on the
 		# destination: they need mouse moves over the destination and some time to take them into account.
 		if duration != -1:
@@ -1093,7 +1240,8 @@ def set_combobox(
 		duration: Optional[float] = None,
 		mode: Enum = MoveMode.linear,
 		timeout: Optional[float] = None,
-		wait_ready: bool = True) -> None:
+		wait_ready: bool = True,
+		backend: Optional[str] = None) -> None:
 	"""
 	Sets the value of a combobox.
 	
@@ -1104,9 +1252,11 @@ def set_combobox(
 		useful for minimized or non-active window).
 	:param mode: move mouse mode: MoveMode.linear, MoveMode.x_first, MoveMode.y_first
 	:param timeout: period of time in seconds that will be allowed to find the element
+	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
+		relative to the UIPath blocks is searched with the backend of the blocks.
 	:raises FailedSearch: if the element is not found
 	"""
-	click(element_path, duration=duration, mode=mode, timeout=timeout, wait_ready=wait_ready)
+	click(element_path, duration=duration, mode=mode, timeout=timeout, wait_ready=wait_ready, backend=backend)
 	time.sleep(0.9)
 	send_keys(value + "{ENTER}")
 
@@ -1118,7 +1268,8 @@ def set_text(
 		mode: Enum = MoveMode.linear,
 		timeout: Optional[float] = None,
 		pause: float = None,
-		end_with_enter: bool = True) -> None:
+		end_with_enter: bool = True,
+		backend: Optional[str] = None) -> None:
 	"""
 	Sets the value of a text field.
 	
@@ -1131,10 +1282,12 @@ def set_text(
 	:param timeout: period of time in seconds that will be allowed to find the element
 	:param pause: pause in seconds between each typed key
 	:param end_with_enter: if True then Enter is sent after the value is entered
+	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
+		relative to the UIPath blocks is searched with the backend of the blocks.
 	:raises FailedSearch: if the element is not found
 	"""
 	typing_pause = PlayerSettings._apply_settings(typing_pause=pause)["typing_pause"]
-	double_left_click(element_path, duration=duration, mode=mode, timeout=timeout)
+	double_left_click(element_path, duration=duration, mode=mode, timeout=timeout, backend=backend)
 	send_keys("{VK_CONTROL down}a{VK_CONTROL up}", pause=0)
 	time.sleep(0.1)
 	send_keys(value, pause=typing_pause)
@@ -1144,26 +1297,35 @@ def set_text(
 
 def exists(
 		element_path: UI_Selector,
-		timeout: Optional[float] = None) -> PYWINAUTO_Wrapper:
+		timeout: Optional[float] = None,
+		backend: Optional[str] = None,
+		item: Optional[str] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Tests if the user interface element exists. It returns the element if it exists, None otherwise.
 	In both cases no exception is thrown as for the :func:`find` function.
 	
 	:param element_path: element path
 	:param timeout: period of time in seconds that will be allowed to find the element
-	:return: Pywinauto wrapper of the found element or None
+	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
+		relative to the UIPath blocks is searched with the backend of the blocks.
+	:param item: the path of an item of the element, a tree view of the backend win32, like
+		r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM" (see :doc:`/element_paths`).
+	:return: Pywinauto wrapper of the found element or None, or the item (a TreeItem) when item is given
 	"""
 	if timeout is None:
 		timeout = PlayerSettings.timeout
+	t0 = time.time()
 		
 	if element_path is None or isinstance(element_path, str):
 		if element_path is not None:
 			element_path = re.sub(r"%\([+-]?\d*.?\d*,\s?[+-]?\d*.?\d*\)$", "", element_path)  # remove "%(?, ?)"
-		full_element_path = UIPath.get_full_path(element_path)
+		full_element_path = UIPath.get_full_path(element_path, backend)
 	else:
 		full_element_path = get_wrapper_path(element_path)
 	try:
 		wrapper = _find(full_element_path, timeout=timeout)
+		if item is not None:
+			return _find_item(wrapper, item, max(0.0, timeout - (time.time() - t0)))
 		return wrapper
 	except FailedSearch:
 		return None

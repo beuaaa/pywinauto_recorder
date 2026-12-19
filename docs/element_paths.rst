@@ -135,6 +135,75 @@ recorder writes them when the option "Position of the click in the element, in %
 click where the user clicked: ``click("Address and search bar||Edit%(-87.50,-20.00)")``.
 :func:`~pywinauto_recorder.player.find` ignores them. In an absolute path, ``%(dx,dy)`` is before ``~Absolute_UIPath``.
 
+Backends
+--------
+
+The elements are searched with a **backend** of Pywinauto, which gives their names and their types. The default
+backend is ``"uia"``: UI Automation, the backend of all the paths above. The backend ``"win32"`` reads the windows of
+Windows directly, and their classes: it sees the controls of the classic Windows applications, which are windows, but
+almost nothing inside a Qt, WPF or web application. A path is searched with the backend it was written for: the
+elements, their names and their types differ from one backend to the other.
+
+``backend="win32"`` gives the backend of a ``UIPath`` block, or of a function:
+
+.. code-block:: python
+
+    from pywinauto_recorder.player import UIPath, click
+
+    with UIPath("Device Manager||MMCMainFrame", backend="win32"):
+        click("*->||TreeView")
+    click("Device Manager||MMCMainFrame->*->||TreeView", backend="win32")
+
+- With ``"win32"``, the type of an entry is the class of the window, as Pywinauto names it: ``Dialog`` for a dialog
+  box, ``Button``, ``CheckBox``, ``RadioButton``, ``Edit``, ``ComboBox``, ``TreeView``, ``ListView``..., or the class of
+  the window when Pywinauto does not know it, like ``MMCMainFrame``. The name of an entry is the text of the window: the
+  title of a window, the label of a button, but also the content of an edit box, which changes when the user types:
+  designate an edit box with the ``[]`` operator rather than with its name, as the recorder does with ``RegEx: .*``.
+- The classes of windows whose name changes from one run of the application to the next are written without the part
+  that changes: ``Afx`` for the classes ``Afx:...`` of MFC, ``ATL`` for ``ATL:...``, ``HwndWrapper`` for the windows
+  of WPF, and ``WindowsForms10.Window.8`` for ``WindowsForms10.Window.8.app.0...``.
+- The recorder records the elements of the backend ``"win32"`` when its backend is switched to ``"win32"`` (see
+  :doc:`pywinauto_recorder_exe`).
+- The nested blocks, and the paths relative to the blocks, have the backend of the blocks: giving another backend
+  raises a ``ValueError``. A path that ends with ``~Absolute_UIPath`` is searched with the backend of the function,
+  ``"uia"`` by default, and ``UIPath(path, absolute_path=True, backend=...)`` starts a block of another backend.
+- :func:`~pywinauto_recorder.player.menu_click` and :func:`~pywinauto_recorder.player.select_file` search their
+  elements with UI Automation: use them outside the blocks of another backend.
+- In the messages of the player, the paths of another backend than ``"uia"`` begin with its name, like
+  ``win32::Device Manager||MMCMainFrame->*->||TreeView``: this is how the player keeps the backend of a path.
+
+The items of a tree view
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+With the backend ``"win32"``, the items of a tree view are not elements: they are not windows. The argument ``item``
+designates an item of the tree view designated by the path, in :func:`~pywinauto_recorder.player.find`,
+:func:`~pywinauto_recorder.player.exists`, :func:`~pywinauto_recorder.player.move` and
+:func:`~pywinauto_recorder.player.click`, with its variants like ``right_click`` or ``double_click``:
+
+.. code-block:: python
+
+    from pywinauto_recorder.player import UIPath, click, right_click
+
+    with UIPath("Device Manager||MMCMainFrame", backend="win32"):
+        click("*->||TreeView", item=r"*\Network adapters")
+        right_click("*->||TreeView", item=r"*\Network adapters\Intel(R) Ethernet Connection I219-LM")
+
+- The path of an item gives the texts of the item and of its ancestors, from the root, separated by ``\``: write it in
+  a raw string, ``r"..."``.
+- ``*`` replaces the text of an item: at the beginning, it designates the root whatever its text, like the name of the
+  computer, the root of the Device Manager.
+- A level that begins with ``RegEx:`` and a space is a regular expression, as in the entries of the paths.
+- ``#[n]`` at the end of a level designates the n-th item, from 0, among the items of this level that match it, when
+  several items have the same text: ``item=r"*\Monitors\Generic PnP Monitor#[1]"``.
+- The items of the path are expanded to read their children, and the tree view scrolls to show the item before the
+  mouse moves to it. The texts of the items are read in the memory of the application: a 64-bit application needs a
+  64-bit Python.
+- The functions return the item: its methods ``text()``, ``expand()``, ``collapse()``, ``select()``,
+  ``is_expanded()``... are the ones of Pywinauto, and ``draw_outline()`` draws a rectangle around its text.
+- The recorder writes ``item`` for the clicks on the items: ``*`` for the root of a tree view that has a single root,
+  ``#[n]`` when several items of the same parent have the same text, and a regular expression for a text that a level
+  would read otherwise, like a text with ``\`` or the text ``*``.
+
 Other ways to identify an element
 ---------------------------------
 
