@@ -1,7 +1,7 @@
 import os
 import overlay_arrows_and_more as oaam
 from pywinauto_recorder.core import path_separator, get_wrapper_path, get_entry
-from pywinauto import Desktop
+from pywinauto_recorder.backends import get_backend
 from win32api import GetSystemMetrics, GetCursorPos
 from time import sleep
 from multiprocessing import Process, Event, Array
@@ -19,10 +19,11 @@ ElementInfoTooltip.set_display).
 """
 
 
-def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id=None):
+def _display_info_tooltip(backend, info_overlay, screen_width, recorder_process_id=None):
 	"""
 	It displays the information of the element under the mouse cursor.
 
+	:param backend: The backend that finds the element under the mouse cursor (see backends)
 	:param recorder_process_id: The process id of Pywinauto Recorder: the information of its windows, like its Settings
 		window, is not displayed
 	"""
@@ -32,7 +33,7 @@ def _display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_
 	tooltip_height = 25
 	
 	x, y = GetCursorPos()
-	wrapper = desktop.from_point(x, y)
+	wrapper = backend.from_point(x, y)
 	
 	if wrapper is None:
 		return
@@ -243,13 +244,13 @@ def task(info_mode_event, info_mode_quit_event, recorder_process_id=None, displa
 	global common_path_info_tip
 	screen_width = GetSystemMetrics(0)
 	info_overlay = oaam.Overlay(transparency=DEFAULT_TRANSPARENCIES['information'] / 100.0)
-	desktop = Desktop(backend='uia', allow_magic_lookup=False)
+	backend = get_backend()
 	display_version = None
 	while not info_mode_quit_event.is_set():
 		try:
 			display_version = _apply_display(display, display_version, info_overlay)
 			if info_mode_event.is_set():
-					_display_info_tooltip(desktop, info_overlay, screen_width, recorder_process_id)
+					_display_info_tooltip(backend, info_overlay, screen_width, recorder_process_id)
 			else:
 				info_overlay.clear_all()
 				info_overlay.refresh()
