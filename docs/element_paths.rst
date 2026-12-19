@@ -167,6 +167,35 @@ elements, their names and their types differ from one backend to the other.
 - In the messages of the player, the paths of another backend than ``"uia"`` begin with its name, like
   ``win32::Device Manager||MMCMainFrame->*->||TreeView``: this is how the player keeps the backend of a path.
 
+The items of a tree view
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+With the backend ``"win32"``, the items of a tree view are not elements: they are not windows. The argument ``item``
+designates an item of the tree view designated by the path, in :func:`~pywinauto_recorder.player.find`,
+:func:`~pywinauto_recorder.player.exists`, :func:`~pywinauto_recorder.player.move` and
+:func:`~pywinauto_recorder.player.click`, with its variants like ``right_click`` or ``double_click``:
+
+.. code-block:: python
+
+    from pywinauto_recorder.player import UIPath, click, right_click
+
+    with UIPath("Device Manager||MMCMainFrame", backend="win32"):
+        click("*->||TreeView", item=r"*\Network adapters")
+        right_click("*->||TreeView", item=r"*\Network adapters\Intel(R) Ethernet Connection I219-LM")
+
+- The path of an item gives the texts of the item and of its ancestors, from the root, separated by ``\``: write it in
+  a raw string, ``r"..."``.
+- ``*`` replaces the text of an item: at the beginning, it designates the root whatever its text, like the name of the
+  computer, the root of the Device Manager.
+- A level that begins with ``RegEx:`` and a space is a regular expression, as in the entries of the paths.
+- ``#[n]`` at the end of a level designates the n-th item, from 0, among the items of this level that match it, when
+  several items have the same text: ``item=r"*\Monitors\Generic PnP Monitor#[1]"``.
+- The items of the path are expanded to read their children, and the tree view scrolls to show the item before the
+  mouse moves to it. The texts of the items are read in the memory of the application: a 64-bit application needs a
+  64-bit Python.
+- The functions return the item: its methods ``text()``, ``expand()``, ``collapse()``, ``select()``,
+  ``is_expanded()``... are the ones of Pywinauto.
+
 Other ways to identify an element
 ---------------------------------
 

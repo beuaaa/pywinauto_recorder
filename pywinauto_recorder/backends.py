@@ -19,20 +19,25 @@ Two backends are implemented:
 
 The wrappers given by a backend have the interface of the wrappers of pywinauto (rectangle, parent, top_level_parent,
 element_info...), and their rectangles are in pixels of the screen.
+
+The items of a tree view of win32 are not windows, so not elements of the paths: the argument item= of the Player
+designates them with an item path (see parse_item_path), and Backend.find_items gives them as TreeItem objects.
 """
 
 import ctypes
 from ctypes import wintypes
+import re
 import pywinauto
 from pywinauto import findwindows
 from pywinauto.controls.uiawrapper import UIAWrapper
 from pywinauto.controls.hwndwrapper import HwndWrapper
 from pywinauto.win32_element_info import HwndElementInfo
+from pywinauto.win32structures import RECT
 import win32gui
 
 
-__all__ = ['DEFAULT_BACKEND', 'Backend', 'UIABackend', 'Win32Backend', 'Win32ElementInfo', 'get_backend', 'backend_of',
-           'backend_names']
+__all__ = ['DEFAULT_BACKEND', 'Backend', 'UIABackend', 'Win32Backend', 'Win32ElementInfo', 'TreeItem', 'get_backend',
+           'backend_of', 'backend_names', 'parse_item_path']
 
 DEFAULT_BACKEND = 'uia'
 """The name of the backend used when no backend is given."""
@@ -83,6 +88,123 @@ class Win32ElementInfo(HwndElementInfo):
 		if handle and handle != self.handle:
 			return Win32ElementInfo(handle)
 		return None
+
+
+ITEM_SEPARATOR = "\\"
+"""The separator of the levels of an item path, like r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"."""
+
+_ITEM_INDEX = re.compile(r"^(.*)#\[(\d+)\]$")
+_REGEX_PREFIX = "RegEx: "
+
+
+def parse_item_path(item):
+	"""
+	Returns the levels of an item path: the path of an item of a tree view, like
+	r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM".
+
+	The levels are the texts of the item and of its ancestors, from the root, separated by ITEM_SEPARATOR:
+
+	* '*' designates any item: as the first level, it designates the root whatever its text, like the name of the
+	  computer, the root of the Device Manager;
+	* a level that begins with 'RegEx: ' is a regular expression that must match the beginning of the text, as in the
+	  entries of the paths;
+	* any other level is the text of the item, compared exactly;
+	* #[n] at the end of a level designates the n-th item, from 0, among the items of the level that match it.
+
+	:param item: The item path
+	:return: The list of the levels: (text of the level, compiled regular expression or None, index or None)
+	:raises ValueError: if the item path is empty, or if a regular expression is not valid
+	"""
+	if not isinstance(item, str) or not item:
+		raise ValueError("The item path " + repr(item) + " is not a non-empty string.")
+	levels = []
+	for level in item.split(ITEM_SEPARATOR):
+		index = None
+		match = _ITEM_INDEX.match(level)
+		if match:
+			level, index = match.group(1), int(match.group(2))
+		if level.startswith(_REGEX_PREFIX):
+			try:
+				pattern = re.compile(level[len(_REGEX_PREFIX):])
+			except re.error as e:
+				raise ValueError("The regular expression of the level '" + level + "' of the item path '" + item +
+				                 "' is not valid: " + str(e)) from None
+		else:
+			pattern = None
+		levels.append((level, pattern, index))
+	return levels
+
+
+def _item_level_matches(level, text):
+	"""Returns True if the text of an item matches a level returned by parse_item_path."""
+	level_text, pattern, _ = level
+	if pattern is not None:
+		return pattern.match(text) is not None
+	return level_text == '*' or text == level_text
+
+
+class TreeItem(object):
+	"""
+	An item of a tree view of win32, found with an item path (see parse_item_path and Backend.find_items).
+
+	The items of a tree view are not windows, so not elements of the paths. A TreeItem has the interface of a wrapper
+	that the Player uses: rectangle() in pixels of the screen, is_enabled(), is_visible(), click(), parent(),
+	top_level_parent(), and the backend, the element_info and the handle of its tree view. The other attributes are the
+	ones of the item of pywinauto: text(), expand(), collapse(), select(), is_expanded(), children()...
+	"""
+
+	def __init__(self, tree, item, path):
+		self.tree = tree
+		"""The wrapper of the tree view."""
+		self.item = item
+		"""The item of pywinauto (common_controls._treeview_element)."""
+		self.path = path
+		"""The texts of the item and of its ancestors, from the root, separated by ITEM_SEPARATOR."""
+		self.backend = tree.backend
+		self.element_info = tree.element_info
+		self.handle = tree.handle
+
+	def __getattr__(self, name):
+		# Called only for the attributes that a TreeItem does not have: those of the item of pywinauto
+		if name in ('tree', 'item') or name.startswith('__'):
+			raise AttributeError(name)
+		return getattr(self.item, name)
+
+	def __repr__(self):
+		return "<TreeItem " + repr(self.path) + ">"
+
+	def rectangle(self):
+		"""
+		Returns the rectangle of the text of the item, in pixels of the screen. The tree view first scrolls to show the
+		item, and expands its ancestors.
+
+		:raises RuntimeError: if the item is not visible after that
+		"""
+		self.item.ensure_visible()
+		rect = self.item.client_rect()  # in the coordinates of the client area of the tree view
+		if rect is None:
+			raise RuntimeError("The item '" + self.path + "' is not visible in its tree view.")
+		left, top = win32gui.ClientToScreen(self.handle, (rect.left, rect.top))
+		right, bottom = win32gui.ClientToScreen(self.handle, (rect.right, rect.bottom))
+		return RECT(left, top, right, bottom)
+
+	def is_enabled(self):
+		return self.tree.is_enabled()
+
+	def is_visible(self):
+		return self.tree.is_visible()
+
+	def click(self, button="left", double=False):
+		"""Clicks on the item with messages, without moving the mouse cursor."""
+		self.item.click(button=button, double=double)
+		return self
+
+	def parent(self):
+		"""Returns the wrapper of the parent of the tree view: the item is in the tree view, not in its parent."""
+		return self.tree.parent()
+
+	def top_level_parent(self):
+		return self.tree.top_level_parent()
 
 
 class Backend(object):
@@ -156,6 +278,19 @@ class Backend(object):
 		core.get_element_info_path), False to compute it again.
 		"""
 		raise NotImplementedError()
+
+	def find_items(self, wrapper, item):
+		"""
+		Returns the items of an element, like a tree view, that match an item path (see parse_item_path).
+
+		:param wrapper: The wrapper of the element
+		:param item: The item path
+		:return: The TreeItem objects of the items, in the order of the tree
+		:raises ValueError: if the backend, or the element, has no items, or if the item path is not valid
+		"""
+		raise ValueError(
+			"item= designates the items of the tree views of the backend win32. With the backend '" + self.name +
+			"', the items of a tree are elements, designated by their path, like '*->Network adapters||TreeItem'.")
 
 	def process_id(self, element_info):
 		"""Returns the id of the process of an element."""
@@ -286,6 +421,41 @@ class Win32Backend(Backend):
 		# The names and the classes of the windows are read again: they are read without UI Automation, and the title of
 		# a window may have changed since the last path
 		return False
+
+	def find_items(self, wrapper, item):
+		"""
+		Returns the items of a tree view that match an item path (see parse_item_path).
+
+		The items of the path are expanded to read their children, as TreeViewWrapper.get_item of pywinauto does: some
+		tree views create the children of an item when it is expanded. The texts of the items are read with a block of
+		memory in the application: a 64-bit application needs a 64-bit Python.
+		"""
+		if not callable(getattr(wrapper, 'roots', None)):
+			element_type = getattr(wrapper, 'friendly_class_name', lambda: type(wrapper).__name__)()
+			raise ValueError(
+				"item= designates an item of a tree view, but the element is a '" + element_type + "', not a 'TreeView'.")
+		levels = parse_item_path(item)
+		found = []
+
+		def search(candidates, depth, texts):
+			level = levels[depth]
+			matches = []
+			for candidate in candidates:
+				text = candidate.text()
+				if _item_level_matches(level, text):
+					matches.append((candidate, text))
+			index = level[2]
+			if index is not None:
+				matches = matches[index:index + 1]
+			for candidate, text in matches:
+				if depth == len(levels) - 1:
+					found.append(TreeItem(wrapper, candidate, ITEM_SEPARATOR.join(texts + [text])))
+				else:
+					candidate.expand()
+					search(candidate.children(), depth + 1, texts + [text])
+
+		search(wrapper.roots(), 0, [])
+		return found
 
 
 _backends = {backend.name: backend for backend in (UIABackend(), Win32Backend())}
