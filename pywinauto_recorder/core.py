@@ -96,23 +96,29 @@ class Strategy(Enum):
 	array_2D = 3
 
 
-def get_element_entry(element_info, backend):
+def get_element_entry(element_info, backend, recorded=False):
 	"""
 	Returns the entry of an element in the paths: its name and its type, as its backend gives them (see backends).
 
 	:param element_info: The element_info of the element
 	:param backend: The backend of the element (see backends.get_backend and backends.backend_of)
+	:param recorded: True for the entry written by the Recorder: a name that is a content that changes, like the text of
+		an edit box of win32, is replaced by a regular expression that matches any name (see
+		backends.Backend.recorded_entry_name)
 	:return: The entry, like "OK||Button"
 	"""
-	return backend.entry_name(element_info) + type_separator + backend.entry_type(element_info)
+	name = backend.recorded_entry_name(element_info) if recorded else backend.entry_name(element_info)
+	return name + type_separator + backend.entry_type(element_info)
 
 
-def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
+def get_wrapper_path(wrapper, wrapper_top_level_parent=None, recorded=False):
 	"""
 	Returns the full path of an element, from its window, with the prefix of its backend (see add_backend_prefix): the
 	Player finds the element again with this path.
 
 	:param wrapper: The wrapper of the element
+	:param recorded: True for the path written by the Recorder (see get_element_entry): it may match other elements,
+		which the Recorder distinguishes with their positions, #[y,x]
 	:return: The path, or '' if it cannot be read (the element has vanished, for example)
 	"""
 	try:
@@ -120,9 +126,9 @@ def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
 		path = ''
 		wrapper_top_level_parent = wrapper.top_level_parent()
 		while wrapper != wrapper_top_level_parent:
-			path = path_separator + get_element_entry(wrapper.element_info, backend) + path
+			path = path_separator + get_element_entry(wrapper.element_info, backend, recorded) + path
 			wrapper = wrapper.parent()
-		return add_backend_prefix(get_element_entry(wrapper.element_info, backend) + path, backend.name)
+		return add_backend_prefix(get_element_entry(wrapper.element_info, backend, recorded) + path, backend.name)
 	except Exception as e:
 		traceback.print_exc()
 		print(e)

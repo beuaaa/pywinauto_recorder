@@ -1534,6 +1534,316 @@ def test_win32_click_on_an_item(win32_desktop, monkeypatch):
 		player.find("Gestionnaire de périphériques||MMCMainFrame->*->||TreeView", backend="win32", item=r"*\Caché").rectangle()
 
 
+# ------------------------------------ backend win32 in the Recorder ------------------------------------
+
+def test_stable_class_name():
+	"""Tests the classes of windows without the parts that change from one run of the application to the next."""
+	assert backends.stable_class_name("Afx:00400000:8:00010003:00000000:00000000") == "Afx"
+	assert backends.stable_class_name("ATL:00007FF8A1B2C3D0") == "ATL"
+	assert backends.stable_class_name("HwndWrapper[App.exe;;5ae1b6c4-0c8e-4d8a-9f0e-0123456789ab]") == "HwndWrapper"
+	assert backends.stable_class_name("WindowsForms10.Window.8.app.0.141b42a_r6_ad1") == "WindowsForms10.Window.8"
+	assert backends.stable_class_name("WindowsForms10.BUTTON.app.0.2bf8098_r9_ad1") == "WindowsForms10.BUTTON"
+	for class_name in ("MMCMainFrame", "TreeView", "AfxFrameOrView140u", "ATLAS", "#32770", ""):
+		assert backends.stable_class_name(class_name) == class_name
+
+
+def test_win32_classes_that_change_from_one_run_to_the_next(win32_desktop):
+	"""Tests that a window of a dynamic class of MFC is found again by the path written before a new run."""
+	afx = "Afx:00400000:8:00010003:00000000:00000000"
+	win32_desktop.add(105, "", afx, afx, 100, (100, 680, 900, 700))  # pywinauto does not know this class
+	path = core.get_wrapper_path(_wrap_win32(105), recorded=True)
+	assert path == "win32::Gestionnaire de périphériques||MMCMainFrame->||Afx"
+	win32_desktop.windows[105].class_name = win32_desktop.windows[105].friendly_class = \
+		"Afx:00400000:8:00010005:00000006:00000000"  # the next run of the application
+	assert _handles(core.find_elements(path)) == [105]
+
+
+def test_win32_recorded_paths_of_the_edit_boxes(win32_desktop):
+	"""
+	Tests the paths written by the Recorder: the name of an edit box of win32 is its content, which changes, so the
+	Recorder writes a regular expression that matches any name, and the edit boxes of the same parent are distinguished
+	by their positions. The Player still gives the content in the paths of its messages.
+	"""
+	assert core.get_wrapper_path(_wrap_win32(203), recorded=True) == "win32::Propriétés||Dialog->RegEx: .*||Edit"
+	assert core.get_wrapper_path(_wrap_win32(201), recorded=True) == "win32::Propriétés||Dialog->OK||Button"
+	assert core.get_wrapper_path(_wrap_win32(203)) == "win32::Propriétés||Dialog->texte tapé||Edit"
+	assert core.get_wrapper_path(_wrap_win32(301), recorded=True) == \
+		"win32::Sans titre - Bloc-notes||Notepad->RegEx: .*||Edit"
+	assert _handles(core.find_elements("win32::Propriétés||Dialog->RegEx: .*||Edit")) == [203]
+	win32_desktop.add(207, "autre texte", "Edit", "Edit", 200, (320, 500, 680, 520))
+	assert _handles(core.find_elements("win32::Propriétés||Dialog->RegEx: .*||Edit")) == [203, 207]
+	with UIPath("Propriétés||Dialog", backend="win32"):
+		assert player.find("RegEx: .*||Edit#[1,0]").handle == 207
+
+
+class _FakeTreeViewMessages:
+	"""
+	Replaces backends._Win32TreeView for the tree view 103 of _FakeWin32Desktop: the handle of an item is its row + 1.
+	"""
+
+	def __init__(self, desktop, handle=103):
+		self.desktop, self.handle = desktop, handle
+
+	def _item(self, handle):
+		return self.desktop.tree_rows[handle - 1]
+
+	def handle_of(self, item):
+		return self.desktop.tree_rows.index(item) + 1
+
+	def children(self, handle):
+		items = self.desktop.windows[self.handle].tree_roots if not handle else self._item(handle).children()
+		return [self.handle_of(item) for item in items]
+
+	def parent(self, handle):
+		for item in self.desktop.tree_rows:
+			if self._item(handle) in item.children():
+				return self.handle_of(item)
+		return 0
+
+	def text(self, handle):
+		return self._item(handle).text()
+
+
+def test_recorded_item_paths_are_found_again(win32_desktop, monkeypatch):
+	"""
+	Tests the item paths written by the Recorder: '*' for the single root, the texts of the items, and #[n] for the
+	items of the same text. The Player finds each item again with its item path.
+	"""
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	tree = _FakeTreeViewMessages(win32_desktop)
+	items = {item.text() + "#" + str(i): item for i, item in enumerate(win32_desktop.tree_rows)}
+	items["Processeurs#7"].expanded = True  # its child is displayed, so created
+	expected = {
+		"Intel(R) Ethernet Connection I219-LM#0": r"*\Cartes réseau\Intel(R) Ethernet Connection I219-LM",
+		"WAN Miniport (IP)#1": r"*\Cartes réseau\WAN Miniport (IP)",
+		"Cartes réseau#2": r"*\Cartes réseau",
+		"Moniteur PnP générique#3": r"*\Moniteurs\Moniteur PnP générique#[0]",
+		"Moniteur PnP générique#4": r"*\Moniteurs\Moniteur PnP générique#[1]",
+		"Moniteurs#5": r"*\Moniteurs",
+		"Intel(R) Core(TM) i7-8650U#6": r"*\Processeurs\Intel(R) Core(TM) i7-8650U",
+		"Processeurs#7": r"*\Processeurs",
+		"Caché#8": r"*\Caché",
+		"PC-DE-TEST#9": "*"}
+	assert {key: backends.recorded_item_path(tree, tree.handle_of(item)) for key, item in items.items()} == expected
+	with UIPath("Gestionnaire de périphériques||MMCMainFrame", backend="win32"):
+		for key, item_path in expected.items():
+			assert player.find("*->||TreeView", item=item_path).item is items[key], item_path
+
+
+def test_recorded_item_paths_of_texts_read_otherwise(win32_desktop, monkeypatch):
+	"""
+	Tests the item paths of the texts that a level would read otherwise: '*', a text with '\\', a text that begins with
+	'RegEx: ' or ends with #[n], an empty text. They are written as regular expressions without backslash, the
+	separator of the levels. The other texts are compared exactly, even with the special characters of the regular
+	expressions. The roots of a tree view that has several roots are designated by their texts.
+	"""
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	texts = ["*", "C:\\Données (D:)", "RegEx: x", "Disque#[2]", "a.b", "a.b", "a+b", "", "^[x]", "^[x]\\y"]
+	roots = [win32_desktop.tree_item(text) for text in texts]
+	win32_desktop.windows[103].tree_roots = roots
+	tree = _FakeTreeViewMessages(win32_desktop)
+	paths = [backends.recorded_item_path(tree, tree.handle_of(root)) for root in roots]
+	assert paths == [
+		"RegEx: [*]$", "RegEx: C:.Données [(]D:[)]$", "RegEx: RegEx: x$", "RegEx: Disque#.2[]]$", "a.b#[0]", "a.b#[1]",
+		"a+b", "RegEx: $", "^[x]", "RegEx: ..x[]].y$"]
+	assert all("\\" not in path for path in paths)
+	with UIPath("Gestionnaire de périphériques||MMCMainFrame", backend="win32"):
+		for root, path in zip(roots, paths):
+			assert player.find("*->||TreeView", item=path).item is root, path
+
+
+def test_win32_tree_view_structures():
+	"""Tests the layouts of the structures of the messages of a tree view, for 64-bit and 32-bit applications."""
+	assert (ctypes.sizeof(backends._TVHITTESTINFO64), backends._TVHITTESTINFO64.item.offset) == (24, 16)
+	assert (ctypes.sizeof(backends._TVHITTESTINFO32), backends._TVHITTESTINFO32.item.offset) == (16, 12)
+	assert (ctypes.sizeof(backends._TVITEMW64), backends._TVITEMW64.text.offset, backends._TVITEMW64.param.offset) == \
+		(56, 24, 48)
+	assert (ctypes.sizeof(backends._TVITEMW32), backends._TVITEMW32.text.offset, backends._TVITEMW32.param.offset) == \
+		(40, 16, 36)
+
+
+class _FakeTreeViewProcess:
+	"""
+	Replaces the application of a tree view for backends._Win32TreeView: its memory, where RemoteMemoryBlock writes the
+	structures, and the answers of its tree view 77 to the messages sent with SendMessageTimeout. The items are given by
+	handle: (text, parent, rectangle of the text in the client area of the tree view). The client area begins at the
+	point (100, 50) of the screen.
+	"""
+	ADDRESS = 0x2A0000
+
+	def __init__(self, monkeypatch, is_64_bit, items, python_is_64_bit=True):
+		self.is_64_bit, self.items = is_64_bit, items
+		self.memory = bytearray(0x4000)
+		self.messages, self.blocks = [], []
+		monkeypatch.setattr(backends, "RemoteMemoryBlock", self.remote_memory_block)
+		monkeypatch.setattr(backends, "_send_message_timeout", self.send)
+		monkeypatch.setattr(backends, "is64bitprocess", lambda process_id: is_64_bit)
+		monkeypatch.setattr(backends, "is_x64_Python", lambda: python_is_64_bit)
+		monkeypatch.setattr(backends, "win32process", types.SimpleNamespace(
+			GetWindowThreadProcessId=lambda handle: (1, 4321)))
+		monkeypatch.setattr(backends, "win32gui", types.SimpleNamespace(
+			ScreenToClient=lambda handle, point: (point[0] - 100, point[1] - 50),
+			ClientToScreen=lambda handle, point: (point[0] + 100, point[1] + 50)))
+
+	def remote_memory_block(self, window, size=4096):
+		assert window.handle == 77 and size >= 4096
+		process = self
+
+		class Block:
+			cleaned = False
+
+			def Address(self):
+				return process.ADDRESS
+
+			def Write(self, data, address=None, size=None):
+				offset = (address or process.ADDRESS) - process.ADDRESS
+				process.memory[offset:offset + ctypes.sizeof(data)] = bytes(data)
+
+			def Read(self, data, address=None, size=None):
+				offset = (address or process.ADDRESS) - process.ADDRESS
+				ctypes.memmove(ctypes.addressof(data), bytes(process.memory[offset:offset + ctypes.sizeof(data)]),
+				               ctypes.sizeof(data))
+
+			def CleanUp(self):
+				self.cleaned = True
+
+		block = Block()
+		self.blocks.append(block)
+		return block
+
+	def _structure(self, structure_64, structure_32, address):
+		"""Returns the structure at an address of the memory of the application: a view on its memory."""
+		return (structure_64 if self.is_64_bit else structure_32).from_buffer(self.memory, address - self.ADDRESS)
+
+	def _result(self, value):
+		"""The result of a message: the handles of a 32-bit application are sign-extended above 2 GB."""
+		return value | 0xFFFFFFFF00000000 if not self.is_64_bit and value & 0x80000000 else value
+
+	def _children(self, parent):
+		return [handle for handle, (_, item_parent, _) in self.items.items() if item_parent == parent]
+
+	def send(self, handle, message, wparam, lparam):
+		assert handle == 77
+		self.messages.append(message)
+		if message == backends._TVM_HITTEST:
+			info = self._structure(backends._TVHITTESTINFO64, backends._TVHITTESTINFO32, lparam)
+			info.item, info.flags = 0, 0x01  # TVHT_NOWHERE
+			for item, (_, _, (left, top, right, bottom)) in self.items.items():
+				if top <= info.y < bottom:
+					info.item = item
+					info.flags = 0x04 if left <= info.x < right else 0x10 if info.x < left else 0x20
+			return self._result(info.item)
+		if message == backends._TVM_GETNEXTITEM:
+			if wparam == backends._TVGN_ROOT:
+				return self._result(self._children(0)[0])
+			if wparam == backends._TVGN_PARENT:
+				return self._result(self.items[lparam][1])
+			if wparam == backends._TVGN_CHILD:
+				children = self._children(lparam)
+				return self._result(children[0] if children else 0)
+			siblings = self._children(self.items[lparam][1])  # TVGN_NEXT
+			index = siblings.index(lparam) + 1
+			return self._result(siblings[index] if index < len(siblings) else 0)
+		if message == backends._TVM_GETITEMW:
+			info = self._structure(backends._TVITEMW64, backends._TVITEMW32, lparam)
+			assert (info.mask, info.text_max) == (0x11, 1024)
+			encoding = "utf-16-le" if ctypes.sizeof(ctypes.c_wchar) == 2 else "utf-32-le"
+			text = (self.items[info.item][0] + "\0").encode(encoding)
+			self.memory[info.text - self.ADDRESS:info.text - self.ADDRESS + len(text)] = text
+			return 1
+		assert (message, wparam) == (backends._TVM_GETITEMRECT, 1)  # the rectangle of the text
+		offset = lparam - self.ADDRESS
+		item = int.from_bytes(self.memory[offset:offset + (8 if self.is_64_bit else 4)], "little")
+		(ctypes.c_int32 * 4).from_buffer(self.memory, offset)[:] = self.items[item][2]
+		return 1
+
+
+_TREE_VIEW_ITEMS = {
+	0x80001000: ("PC-DE-TEST", 0, (20, 0, 100, 16)),
+	0x80002000: ("Claviers", 0x80001000, (40, 18, 110, 34)),
+	0x80003000: ("Clavier PS/2 standard", 0x80002000, (60, 36, 200, 52)),
+	0x80004000: ("Clavier PS/2 standard", 0x80002000, (60, 54, 200, 70))}
+"""The items of the tree view of _FakeTreeViewProcess: handles above 2 GB."""
+
+
+@pytest.mark.parametrize("is_64_bit", [True, False])
+def test_win32_tree_view_messages(monkeypatch, is_64_bit):
+	"""
+	Tests the messages sent by the Recorder to a tree view of win32: the structures written in the memory of the
+	application have the layout of its bitness, the handles of a 32-bit application have 32 bits, and the block of
+	memory is freed at the end.
+	"""
+	process = _FakeTreeViewProcess(monkeypatch, is_64_bit, _TREE_VIEW_ITEMS)
+	with backends._Win32TreeView(77) as tree:
+		assert tree.item_at(200, 110) == (0x80004000, 0x04)  # on the text of the second keyboard
+		assert tree.item_at(130, 110) == (0x80004000, 0x10)  # on its button
+		assert tree.item_at(200, 500) == (0, 0x01)  # under the last item
+		assert tree.children(0) == [0x80001000]
+		assert tree.children(0x80002000) == [0x80003000, 0x80004000]
+		assert (tree.parent(0x80004000), tree.parent(0x80001000)) == (0x80002000, 0)
+		assert tree.text(0x80003000) == "Clavier PS/2 standard"
+		rectangle = tree.rectangle(0x80004000)
+		assert (rectangle.left, rectangle.top, rectangle.right, rectangle.bottom) == (160, 104, 300, 120)
+		assert backends.recorded_item_path(tree, 0x80004000) == r"*\Claviers\Clavier PS/2 standard#[1]"
+	assert [block.cleaned for block in process.blocks] == [True]
+
+
+def test_win32_item_from_point(monkeypatch):
+	"""
+	Tests the item under the mouse cursor given to the Recorder: its item path, the rectangle of its text, exact on the
+	button of the item, nothing outside the items or outside a tree view, and the item path read again after a second.
+	"""
+	process = _FakeTreeViewProcess(monkeypatch, True, _TREE_VIEW_ITEMS)
+	win32 = backends.get_backend("win32")
+	monkeypatch.setattr(win32, "_item_path_cache", None)
+	clock = [100.0]
+	monkeypatch.setattr(backends, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+	tree_view = types.SimpleNamespace(handle=77, friendly_class_name=lambda: "TreeView")
+	item = win32.item_from_point(tree_view, 200, 110)
+	assert (item.path, item.exact) == (r"*\Claviers\Clavier PS/2 standard#[1]", False)
+	assert (item.rectangle.left, item.rectangle.top, item.rectangle.right, item.rectangle.bottom) == (160, 104, 300, 120)
+	texts_read = process.messages.count(backends._TVM_GETITEMW)
+	assert win32.item_from_point(tree_view, 130, 110).exact  # on the button: the Recorder writes the position
+	assert process.messages.count(backends._TVM_GETITEMW) == texts_read  # the item path is kept
+	clock[0] += 1.5
+	assert win32.item_from_point(tree_view, 300, 110).path == r"*\Claviers\Clavier PS/2 standard#[1]"
+	assert process.messages.count(backends._TVM_GETITEMW) > texts_read  # read again after a second
+	assert win32.item_from_point(tree_view, 200, 500) is None  # under the last item
+	assert win32.item_from_point(types.SimpleNamespace(handle=77, friendly_class_name=lambda: "ListView"), 200, 110) \
+		is None
+	assert backends.get_backend("uia").item_from_point(tree_view, 200, 110) is None
+	monkeypatch.setattr(backends, "is_x64_Python", lambda: False)
+	assert win32.item_from_point(tree_view, 200, 110) is None  # a 64-bit application with a 32-bit Python
+	monkeypatch.setattr(backends, "is_x64_Python", lambda: True)
+
+	def hangs(*args):
+		raise RuntimeError("The window 77 does not answer the message 0x1111.")
+
+	monkeypatch.setattr(backends, "_send_message_timeout", hangs)
+	assert win32.item_from_point(tree_view, 200, 110) is None
+
+
+def test_win32_properties_of_the_tooltip():
+	"""Tests the properties of a window of win32 displayed by the tooltip: its class and its control id."""
+	element_info = types.SimpleNamespace(class_name="SysTreeView32", control_id=0x3E8)
+	assert backends.get_backend("win32").properties(element_info) == [
+		("class name", "SysTreeView32"), ("control id", 1000)]
+	assert backends.get_backend("uia").properties(element_info) == []
+
+
+def test_tree_item_draw_outline():
+	"""Tests that the outline of an item, drawn by the code copied by the Recorder, is drawn around its text."""
+	outlines = []
+	tree = types.SimpleNamespace(
+		backend=None, element_info=None, handle=77, draw_outline=lambda **options: outlines.append(options))
+	item = backends.TreeItem(tree, None, "Claviers")
+	item.rectangle = lambda: (1, 2, 3, 4)
+	item.draw_outline()
+	item.draw_outline(colour="red", thickness=4, fill=1, rect=(5, 6, 7, 8))
+	assert outlines == [
+		dict(colour="green", thickness=2, rect=(1, 2, 3, 4)), dict(colour="red", thickness=4, fill=1, rect=(5, 6, 7, 8))]
+
+
 ################################################################################################
 #                           Tests of the other functions of the player                         #
 ################################################################################################
@@ -2654,11 +2964,12 @@ _SHORTCUT_KEYS = {
 	"record": recorder._ShortcutKey(19, 0x52, False, frozenset({"ctrl", "alt"})),
 	"smart_mode": recorder._ShortcutKey(31, 0x53, False, frozenset({"ctrl", "alt"})),
 	"element_info": recorder._ShortcutKey(32, 0x44, False, frozenset({"ctrl", "shift"})),
-	"copy_code": recorder._ShortcutKey(33, 0x46, False, frozenset({"ctrl", "shift"}))}
-"""The keys of the default keyboard shortcuts, with the scan codes of R, S, D and F (see recorder._shortcut_keys)."""
+	"copy_code": recorder._ShortcutKey(33, 0x46, False, frozenset({"ctrl", "shift"})),
+	"backend": recorder._ShortcutKey(17, 0x57, False, frozenset({"ctrl", "alt"}))}
+"""The keys of the default keyboard shortcuts, with the scan codes of R, S, D, F and W (see recorder._shortcut_keys)."""
 
-_SCAN_CODES = {0x52: 19, 0x53: 31, 0x44: 32, 0x46: 33, 0x41: 30, 0x78: 67, 0x24: 71, 0x67: 71}
-"""The scan codes of some virtual-key codes: R, S, D, F, A, F9, HOME and NUM 7 (see win32api.MapVirtualKey)."""
+_SCAN_CODES = {0x52: 19, 0x53: 31, 0x44: 32, 0x46: 33, 0x57: 17, 0x41: 30, 0x78: 67, 0x24: 71, 0x67: 71}
+"""The scan codes of some virtual-key codes: R, S, D, F, W, A, F9, HOME and NUM 7 (see win32api.MapVirtualKey)."""
 
 _KEYBOARD_CASES = [
 	pytest.param(_typed("2"), ['"2"'], id="key alone (issue #60)"),
@@ -2781,6 +3092,16 @@ def test_send_keys_strings_are_parsed_by_pywinauto(monkeypatch):
 #                            Tests of the searches of the recorder                             #
 ################################################################################################
 
+def test_the_tray_menu_has_the_backend_after_the_smart_mode():
+	"""Tests that the tray menu has "Start backend win32", with the icon monitor.ico, just after "Start Smart mode"."""
+	launcher_path = pathlib.Path(__file__).resolve().parents[1] / "pywinauto_recorder.py"
+	entries = re.findall(r"\['([^']+)', (\w+), (\w+)\]", launcher_path.read_text(encoding="utf-8"))
+	labels = [label for label, icon, action in entries]
+	assert labels.index("Start backend win32") == labels.index("Start Smart mode") + 1 == 4
+	assert ("Start backend win32", "icon_monitor", "action_switch_backend") in entries
+	assert 'icon_monitor = str(path_icons / Path("monitor.ico"))' in launcher_path.read_text(encoding="utf-8")
+
+
 def test_recorder_searches_in_the_window_under_the_mouse_cursor(monkeypatch):
 	"""
 	Tests that the recorder searches the elements in the given window, and again in another window of the same title.
@@ -2818,7 +3139,7 @@ def test_recorder_loop_does_not_restrict_the_searches_of_the_player(monkeypatch)
 		monkeypatch.setattr(recorder.mouse, name, lambda *args: None)
 	monkeypatch.setattr(recorder.win32api, "keybd_event", lambda *args: None)
 	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (1, 2))
-	monkeypatch.setattr(recorder, "get_wrapper_path", lambda wrapper: "")  # no path: the loop goes on at once
+	monkeypatch.setattr(recorder, "get_wrapper_path", lambda wrapper, **options: "")  # no path: the loop goes on at once
 	monkeypatch.setattr(time, "sleep", lambda seconds: None)
 	fake_recorder = types.SimpleNamespace(
 		mode="Initializing", event_list=[], _Recorder__key_on=None, _Recorder__mouse_on=None,
@@ -2851,7 +3172,7 @@ def test_recorder_does_not_search_in_the_windows_of_pywinauto_recorder(monkeypat
 	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (1, 2))
 	monkeypatch.setattr(recorder, "_is_window_of_this_process", lambda window_handle: window_handle == 7)
 	searched_paths = []
-	monkeypatch.setattr(recorder, "get_wrapper_path", lambda wrapper: searched_paths.append(wrapper) or "")
+	monkeypatch.setattr(recorder, "get_wrapper_path", lambda wrapper, **options: searched_paths.append(wrapper) or "")
 	monkeypatch.setattr(time, "sleep", lambda seconds: None)
 	refreshes = []
 	fake_recorder = types.SimpleNamespace(
@@ -3003,7 +3324,8 @@ class _FakeRecorderForShortcuts(types.SimpleNamespace):
 			mode=mode, event_list=[], actions=actions, _shortcut_keys=recorder._shortcut_keys(shortcuts),
 			_Recorder__start_stop_recording_by_key=lambda: actions.append("record"),
 			_Recorder__display_found_element_by_key=lambda: actions.append("copy_code"),
-			_Recorder__start_stop_displaying_info_by_key=lambda: actions.append("element_info"))
+			_Recorder__start_stop_displaying_info_by_key=lambda: actions.append("element_info"),
+			switch_backend=lambda: actions.append("backend"))
 		self._smart_mode = False
 
 	@property
@@ -3051,7 +3373,8 @@ def test_default_keyboard_shortcuts_start_the_actions(fake_hooks, pressed_keys):
 	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "s", 31)
 	_shortcut(fake_recorder, pressed_keys, ["ctrl", "shift"], "D", 32)
 	_shortcut(fake_recorder, pressed_keys, ["ctrl", "shift"], "F", 33)
-	assert fake_recorder.actions == ["record", "smart_mode", "element_info", "copy_code"]
+	_shortcut(fake_recorder, pressed_keys, ["ctrl", "alt"], "w", 17)
+	assert fake_recorder.actions == ["record", "smart_mode", "element_info", "copy_code", "backend"]
 
 
 def test_keyboard_shortcuts_need_their_modifier_keys_only(fake_hooks, pressed_keys):
@@ -3133,6 +3456,169 @@ def test_the_keys_of_the_keyboard_shortcuts_are_not_written():
 		'"{VK_CONTROL down}{VK_SHIFT down}F{VK_SHIFT up}{VK_CONTROL up}'
 		'{VK_CONTROL down}{VK_MENU down}{VK_SHIFT down}R{VK_SHIFT up}{VK_MENU up}{VK_CONTROL up}"'),
 		recorder.SendKeysEvent('"a"')]
+
+
+# ------------------------------------------ backend win32 ------------------------------------------
+
+_TREE_VIEW_PATH = "win32::Gestionnaire de périphériques||MMCMainFrame->||MDIClient->||MMCChildFrm->||TreeView"
+"""The path of the tree view of the Device Manager, recorded with the backend win32."""
+
+_KEYBOARD = backends.ItemAtPoint(r"*\Claviers\Clavier PS/2 standard", _Rectangle((150, 200, 270, 216)), False)
+"""An item of the tree view of the Device Manager under the mouse cursor, on its text."""
+
+
+def test_recorder_switches_its_backend():
+	"""Tests that the recorder switches its backend between uia and win32, and gives it to the tooltip."""
+	fake_recorder = recorder.Recorder.__new__(recorder.Recorder)  # without its thread and its overlays
+	tooltip_backends = []
+	fake_recorder.backend = backends.get_backend()
+	fake_recorder.element_info_tooltip = types.SimpleNamespace(set_backend=tooltip_backends.append)
+	assert fake_recorder.backend_name == "uia"
+	fake_recorder.switch_backend()
+	assert (fake_recorder.backend_name, fake_recorder.backend) == ("win32", backends.get_backend("win32"))
+	fake_recorder.switch_backend()
+	assert fake_recorder.backend_name == "uia"
+	assert tooltip_backends == ["win32", "uia"]
+	with pytest.raises(ValueError, match="The backend 'qt' does not exist"):
+		fake_recorder.backend_name = "qt"
+	assert fake_recorder.backend_name == "uia"
+
+
+@pytest.fixture
+def fake_loop(monkeypatch):
+	"""Replaces the hooks of the keyboard and of the mouse, and the pauses, of the loop of the recorder."""
+	comtypes_client = types.SimpleNamespace(_code_cache=types.SimpleNamespace(_find_gen_dir=lambda: "gen"))
+	monkeypatch.setitem(sys.modules, "comtypes", types.SimpleNamespace(client=comtypes_client))
+	monkeypatch.setitem(sys.modules, "comtypes.client", comtypes_client)
+	for name in ("hook", "start_recording", "unhook_all"):
+		monkeypatch.setattr(recorder.keyboard, name, lambda *args: None)
+	monkeypatch.setattr(recorder.keyboard, "stop_recording", lambda: ["event"])  # the keyboard hook works
+	for name in ("hook", "unhook_all"):
+		monkeypatch.setattr(recorder.mouse, name, lambda *args: None)
+	monkeypatch.setattr(recorder.win32api, "keybd_event", lambda *args: None)
+	monkeypatch.setattr(recorder, "_is_window_of_this_process", lambda window_handle: False)
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+
+
+def test_recorder_loop_frames_and_records_the_item_under_the_mouse_cursor(monkeypatch, fake_loop):
+	"""
+	Tests the loop of the recorder with the backend win32: the item of the tree view under the mouse cursor is framed,
+	and kept in the event of the element. The name of the backend is drawn next to the icons of the modes.
+	"""
+	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (200, 208))
+	monkeypatch.setattr(recorder, "get_wrapper_path", lambda wrapper, recorded: _TREE_VIEW_PATH if recorded else "")
+	tree_view = types.SimpleNamespace(
+		handle=103, parent=lambda: None, rectangle=lambda: _Rectangle((120, 160, 880, 680)),
+		backend=types.SimpleNamespace(name="win32"))
+	monkeypatch.setattr(recorder, "find_elements", lambda path, window_handle: [tree_view])
+	monkeypatch.setattr(backends.get_backend("win32"), "item_from_point", lambda wrapper, x, y: _KEYBOARD if (
+		wrapper, x, y) == (tree_view, 200, 208) else None)
+	drawn = []
+	fake_recorder = types.SimpleNamespace(
+		mode="Initializing", event_list=[], _Recorder__key_on=None, _Recorder__mouse_on=None, smart_mode=False,
+		_copy_count=0, _window_filtering_version=0, _colors=dict(recorder_colors.DEFAULT_COLORS),
+		main_overlay=types.SimpleNamespace(
+			clear_all=lambda: None, add=lambda **kwargs: drawn.append(kwargs), refresh=lambda: None, quit=lambda: None))
+	fake_recorder._frame_color = lambda name: recorder.Recorder._frame_color(fake_recorder, name)
+	fake_recorder._Recorder__overlay_add_bold_rectangle = lambda rectangle, color: drawn.append(("frame", rectangle))
+	fake_recorder._Recorder__overlay_add_item_rectangle = lambda rectangle, color: recorder.Recorder.\
+		_Recorder__overlay_add_item_rectangle(fake_recorder, rectangle, color)
+
+	def from_point(x, y):
+		fake_recorder.mode = "Quit"  # this loop is the last one
+		return tree_view
+
+	fake_recorder.backend = types.SimpleNamespace(from_point=from_point, name="win32")
+	recorder.Recorder.run(fake_recorder)
+	assert fake_recorder.last_element_event == recorder.ElementEvent(
+		core.Strategy.unique_path, (120, 160, 880, 680), _TREE_VIEW_PATH, _KEYBOARD)
+	assert ("frame", (120, 160, 880, 680)) in drawn
+	shapes = [shape for shape in drawn if isinstance(shape, dict)]
+	assert [(shape["x"], shape["y"], shape["width"], shape["height"], shape["color"]) for shape in shapes
+	        if shape.get("thickness") == 2] == [(150, 200, 120, 16, recorder_colors.DEFAULT_COLORS["unique_element"])]
+	assert [(shape["text"], shape["x"], shape["y"]) for shape in shapes if "text" in shape] == [("win32", 10, 10)]
+
+
+def test_process_events_click_on_an_item():
+	"""Tests that a click on an item keeps its item, and that the position of the click is in the item."""
+	events = [
+		_move(200, 208), recorder.ElementEvent(None, _Rectangle((120, 160, 880, 680)), _TREE_VIEW_PATH, _KEYBOARD),
+		_button("down"), _button("up", 1.1)]
+	recorder._process_events(events)
+	assert [e for e in events if isinstance(e, recorder.ClickEvent)] == [
+		recorder.ClickEvent("left", 1, _TREE_VIEW_PATH, (200 - 210) / 59, 0.0, 1.1, _KEYBOARD)]
+
+
+def test_script_of_a_recording_with_the_backend_win32(default_output_folder, tmp_path):
+	"""
+	Tests the script of a recording with the backend win32: the UIPath block of its window has backend="win32", the
+	clicks on the items of a tree view have item=, and the position of a click on the button of an item is written.
+	The elements of uia are in a block of their own.
+	"""
+	button_of_the_monitors = backends.ItemAtPoint(r"*\Moniteurs", _Rectangle((150, 100, 210, 116)), True)
+	events = [
+		recorder.ClickEvent("left", 1, _TREE_VIEW_PATH, 0.1, 0.2, 1.0, _KEYBOARD),
+		recorder.ClickEvent("right", 1, _TREE_VIEW_PATH, 0.0, 0.0, 2.0, _KEYBOARD),
+		recorder.ClickEvent("left", 1, _TREE_VIEW_PATH, -1.3, 0.0, 3.0, button_of_the_monitors),
+		recorder.ClickEvent("left", 1, "Sans titre - Bloc-notes||Window->Éditeur de texte||Document", 0.0, 0.0, 4.0)]
+	script = recorder._write_in_file(events, output_folder=tmp_path).read_text(encoding=sys.getdefaultencoding())
+	assert script.endswith(
+		'\n\nwith UIPath(u"Gestionnaire de périphériques||MMCMainFrame", backend="win32"):\n'
+		'\twith UIPath(u"||MDIClient->||MMCChildFrm"):\n'
+		'\t\tclick(u"||TreeView", item=r"*\\Claviers\\Clavier PS/2 standard")\n'
+		'\t\tright_click(u"||TreeView", item=r"*\\Claviers\\Clavier PS/2 standard")\n'
+		'\t\tclick(u"||TreeView%(-130.00,0.00)", item=r"*\\Moniteurs")\n'
+		'\nwith UIPath(u"Sans titre - Bloc-notes||Window"):\n'
+		'\tclick(u"Éditeur de texte||Document")\n')
+
+
+def test_script_of_items_in_relative_coordinate_mode(default_output_folder, tmp_path):
+	"""
+	Tests the script of the actions on items in relative coordinate mode: the position in the item, and an item path
+	that cannot be written in a raw string.
+	"""
+	disk = backends.ItemAtPoint('*\\Lecteurs de disque\\Disque "USB"', _Rectangle((150, 200, 270, 216)), False)
+	events = [
+		recorder.ClickEvent("left", 2, _TREE_VIEW_PATH, 0.25, -0.5, 1.0, disk),
+		recorder.FindEvent(_TREE_VIEW_PATH, 0.0, 0.0, 2.0, _KEYBOARD)]
+	script = recorder._write_in_file(events, relative_coordinate_mode=True, output_folder=tmp_path).read_text(
+		encoding=sys.getdefaultencoding())
+	assert script.endswith(
+		'\t\tdouble_click(u"||TreeView%(25.00,-50.00)", item=u"*\\\\Lecteurs de disque\\\\Disque \\"USB\\"")\n'
+		'\t\twrapper = find(u"||TreeView", item=r"*\\Claviers\\Clavier PS/2 standard")\n')
+
+
+def test_copy_the_code_that_finds_an_item_of_win32(monkeypatch):
+	"""Tests the code copied for an item of win32 under the mouse cursor: the backend of its window, and item=."""
+	copied = []
+	monkeypatch.setattr(recorder.pyperclip, "copy", copied.append)
+	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (200, 208))
+	fake_recorder = types.SimpleNamespace(
+		last_element_event=recorder.ElementEvent(None, _Rectangle((120, 160, 880, 680)), _TREE_VIEW_PATH, _KEYBOARD),
+		relative_coordinate_mode=False, event_list=[_move(1, 1)], mode="Record", _copy_count=0)
+	recorder.Recorder._Recorder__display_found_element_by_key(fake_recorder)
+	assert copied == [
+		'with UIPath(u"Gestionnaire de périphériques||MMCMainFrame", backend="win32"):\n'
+		'\twrapper = find(u"||MDIClient->||MMCChildFrm->||TreeView", item=r"*\\Claviers\\Clavier PS/2 standard")\n'
+		'\twrapper.draw_outline()\n']
+	find_event = fake_recorder.event_list[-1]
+	assert (find_event.path, find_event.dx, find_event.dy, find_event.item) == (
+		_TREE_VIEW_PATH, (200 - 210) / 59, 0.0, _KEYBOARD)
+
+
+def test_relative_path_of_an_element_of_an_array_with_a_reference():
+	"""
+	Tests the relative path of an element of a row given by a reference element: a regular expression keeps 'RegEx: ',
+	like the name of an edit box of win32, and a single entry is not written after a path separator.
+	"""
+	assert recorder._get_relative_path(
+		"win32::Propriétés||Dialog",
+		"win32::Propriétés||Dialog->RegEx: .*||Edit#[win32::Propriétés||Dialog->Nom :||Static,0]"
+	) == "RegEx: .*||Edit#[Nom :||Static,0]"
+	assert recorder._get_relative_path("W||Window", "W||Window->||Pane->||Edit#[W||Window->||Pane->Nom :||Text,1]") == \
+		"||Pane->||Edit#[||Pane->Nom :||Text,1]"
+	assert recorder._get_relative_path("W||Window", "W||Window->||Edit#[W||Window->Nom :||Text,1]") == \
+		"||Edit#[Nom :||Text,1]"
 
 
 ################################################################################################
@@ -3242,7 +3728,8 @@ def test_save_settings_keeps_the_other_lines(tmp_path):
 		"relative_coordinates = yes", "", "[my_section]", "my_option = 1", "",
 		"[output]", "# Folder of the recorded scripts (empty: the folder of this file)", "folder =", "",
 		"[keyboard_shortcuts]", "# Keyboard shortcuts, like CTRL+ALT+R (empty: no keyboard shortcut)",
-		"record = CTRL+ALT+R", "smart_mode = CTRL+ALT+S", "element_info = CTRL+SHIFT+D", "copy_code = CTRL+SHIFT+F", "",
+		"record = CTRL+ALT+R", "smart_mode = CTRL+ALT+S", "element_info = CTRL+SHIFT+D", "copy_code = CTRL+SHIFT+F",
+		"backend = CTRL+ALT+W", "",
 		"[colors]",
 		"# Colors of the frames around the elements and of the outlines of the element information, like #00FF00 (red,",
 		"# green and blue), and transparencies in % (0: opaque, 100: invisible)",
@@ -3283,10 +3770,10 @@ def test_keyboard_shortcuts_are_saved_and_loaded(tmp_path):
 	save_settings(settings, config_file)
 	assert (
 		"[keyboard_shortcuts]\n# Keyboard shortcuts, like CTRL+ALT+R (empty: no keyboard shortcut)\nrecord = F9\n"
-		"smart_mode =\nelement_info = CTRL+SHIFT+D\ncopy_code = CTRL+ALT+C\n"
+		"smart_mode =\nelement_info = CTRL+SHIFT+D\ncopy_code = CTRL+ALT+C\nbackend = CTRL+ALT+W\n"
 	) in config_file.read_text(encoding="utf-8")
 	assert load_settings(config_file).keyboard_shortcuts == dict(
-		record="F9", smart_mode="", element_info="CTRL+SHIFT+D", copy_code="CTRL+ALT+C")
+		record="F9", smart_mode="", element_info="CTRL+SHIFT+D", copy_code="CTRL+ALT+C", backend="CTRL+ALT+W")
 	assert Settings().keyboard_shortcuts == DEFAULT_SHORTCUTS  # the default keyboard shortcuts are not changed
 
 
@@ -3833,6 +4320,33 @@ def test_menu_labels_with_the_keyboard_shortcuts(launcher):
 	assert launcher.menu_label("Start Smart mode", "", "\t\t") == "Start Smart mode"
 
 
+def test_tray_menu_label_of_the_backend(launcher, monkeypatch):
+	"""Tests the label of the backend in the tray menu: "Start backend win32" with uia, else "Stop backend win32"."""
+	fake_recorder = types.SimpleNamespace(
+		mode="Info", smart_mode=False, backend_name="uia", keyboard_shortcuts=dict(DEFAULT_SHORTCUTS))
+	monkeypatch.setattr(launcher, "recorder", fake_recorder, raising=False)
+	for name in ("icon_record", "icon_stop", "icon_play", "icon_search", "icon_light_on", "icon_monitor", "action_replay",
+	             "action_replay_file"):
+		monkeypatch.setattr(launcher, name, name, raising=False)  # defined when pywinauto_recorder.py is run
+	monkeypatch.setattr(launcher, "is_replaying", lambda recorder_: False)
+	monkeypatch.setattr(launcher, "win32gui_struct", types.SimpleNamespace(PackMENUITEMINFO=lambda **item: (item, None)))
+	inserted = []
+	monkeypatch.setattr(launcher, "win32gui", types.SimpleNamespace(
+		InsertMenuItem=lambda menu, position, by_position, item: inserted.append(item["text"]),
+		InsertMenu=lambda *args: inserted.append("separator")))
+	labels = ["r", "c", "i", "s", "b", "- - - - - -", "o", "f", "S", "- - - - - -", "h", "Quit"]
+	menu_options = [[label, None, None, 1023 + i] for i, label in enumerate(labels)]
+	tray = object.__new__(launcher.SysTrayIcon)
+	tray.menu_actions_by_id = {option[3]: None for option in menu_options}
+	tray.prep_menu_icon = lambda icon: icon
+	tray.create_menu("menu", menu_options)
+	assert menu_options[4][:2] == ["Start backend win32\t\tCTRL+ALT+W", "icon_monitor"]
+	assert inserted[-5] == "Start backend win32\t\tCTRL+ALT+W"  # the items are inserted from the last one
+	fake_recorder.backend_name = "win32"
+	tray.create_menu("menu", menu_options)
+	assert menu_options[4][:2] == ["Stop backend win32\t\tCTRL+ALT+W", "icon_stop"]
+
+
 def test_splash_screen_displays_the_keyboard_shortcuts(launcher):
 	"""Tests that the splash screen displays the keyboard shortcuts under the titles of their actions."""
 	assert launcher.splash_screen_columns() == [
@@ -4306,7 +4820,7 @@ def test_info_tooltip_draws_the_outlines_with_their_colors(monkeypatch):
 	for element in (window, button, edit):
 		element.rectangle = lambda element=element: element.rect
 		element.element_info = types.SimpleNamespace(process_id=7, handle=None)
-	monkeypatch.setattr(element_observer, "get_wrapper_path", lambda element: element.path)
+	monkeypatch.setattr(element_observer, "get_wrapper_path", lambda element, recorded: element.path)
 	monkeypatch.setattr(element_observer, "GetCursorPos", lambda: (1, 2))
 	monkeypatch.setattr(element_observer, "wrapper_old_info_tip", None)
 	monkeypatch.setattr(
@@ -4319,10 +4833,74 @@ def test_info_tooltip_draws_the_outlines_with_their_colors(monkeypatch):
 
 	overlay = types.SimpleNamespace(clear_all=lambda: None, refresh=lambda: None, add=add)
 	for element in (button, edit):
-		desktop = types.SimpleNamespace(from_point=lambda x, y, element=element: element)
-		element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
+		backend = types.SimpleNamespace(
+			from_point=lambda x, y, element=element: element, item_from_point=lambda wrapper, x, y: None,
+			properties=lambda element_info: [])
+		element_observer._display_info_tooltip(backend, overlay, 1920, recorder_process_id=42)
 	# The button, then the edit box and its common parent with the button, the window: pure white is drawn as #FFFFFE
 	assert outlines == [(10, 10, 4, (1, 2, 3)), (0, 0, 1, (255, 255, 254)), (10, 40, 4, (1, 2, 3))]
+
+
+def test_info_tooltip_displays_the_item_and_the_class_of_a_window_of_win32(monkeypatch):
+	"""
+	Tests the tooltip of a tree view of win32: it outlines the item under the mouse cursor and writes its item path under
+	the path of the element, with the class and the control id of the window. It is drawn again when the mouse cursor
+	goes to another item of the same element, and only then.
+	"""
+	from pywinauto_recorder import element_observer
+	tree_view = types.SimpleNamespace(
+		path=_TREE_VIEW_PATH, rectangle=lambda: _Rectangle((120, 160, 880, 680)), parent=lambda: None,
+		element_info=types.SimpleNamespace(process_id=7, handle=103, class_name="SysTreeView32", control_id=0))
+	items = [_KEYBOARD]
+	backend = types.SimpleNamespace(
+		from_point=lambda x, y: tree_view, item_from_point=lambda wrapper, x, y: items[0],
+		properties=backends.get_backend("win32").properties)
+	monkeypatch.setattr(element_observer, "get_wrapper_path", lambda element, recorded: element.path)
+	monkeypatch.setattr(element_observer, "GetCursorPos", lambda: (200, 208))
+	monkeypatch.setattr(element_observer, "wrapper_old_info_tip", None)
+	monkeypatch.setattr(element_observer, "item_old_info_tip", None)
+	drawn = []
+	overlay = types.SimpleNamespace(
+		clear_all=drawn.clear, refresh=lambda: None, add=lambda **shape: drawn.append(shape))
+	element_observer._display_info_tooltip(backend, overlay, 1920, recorder_process_id=42)
+	outlines = [(shape["x"], shape["y"], shape["width"], shape["height"], shape["thickness"]) for shape in drawn
+	            if shape.get("geometry") is element_observer.oaam.Shape.rectangle and shape.get("brush") is None]
+	assert outlines == [(120, 160, 760, 520, 4), (150, 200, 120, 16, 2)]
+	texts = [shape["text"] for shape in drawn if "text" in shape]
+	assert texts[1] == _TREE_VIEW_PATH + "\nitem: *\\Claviers\\Clavier PS/2 standard"
+	assert "class name: SysTreeView32\ncontrol id: 0\n" in texts[2]
+	items[0] = backends.ItemAtPoint(r"*\Claviers", _Rectangle((140, 180, 200, 196)), False)
+	element_observer._display_info_tooltip(backend, overlay, 1920, recorder_process_id=42)
+	assert [shape["text"] for shape in drawn if "text" in shape][1] == "->||TreeView\nitem: *\\Claviers"
+	drawn.clear()
+	element_observer._display_info_tooltip(backend, overlay, 1920, recorder_process_id=42)
+	assert drawn == []  # the same element and the same item: the tooltip is not drawn again
+
+
+def test_info_tooltip_follows_the_backend_of_the_recorder(monkeypatch):
+	"""
+	Tests that the process of the tooltip finds the elements with the backend of the recorder: its index in
+	backend_names() is shared with the process.
+	"""
+	from pywinauto_recorder import element_observer
+	tooltip = types.SimpleNamespace(backend_index=types.SimpleNamespace(value=0))
+	element_observer.ElementInfoTooltip.set_backend(tooltip, "win32")
+	assert tooltip.backend_index.value == backends.backend_names().index("win32")
+	displayed = []
+	quit_event, info_mode = threading.Event(), threading.Event()
+	info_mode.set()
+
+	def display_info_tooltip(backend, overlay, screen_width, recorder_process_id):
+		displayed.append(backend.name)
+		quit_event.set()
+
+	monkeypatch.setattr(element_observer, "_display_info_tooltip", display_info_tooltip)
+	monkeypatch.setattr(element_observer, "GetSystemMetrics", lambda index: 1920)
+	monkeypatch.setattr(element_observer, "sleep", lambda seconds: None)
+	overlay = types.SimpleNamespace(clear_all=lambda: None, refresh=lambda: None, quit=lambda: None)
+	monkeypatch.setattr(element_observer, "oaam", types.SimpleNamespace(Overlay=lambda transparency: overlay))
+	element_observer.task(info_mode, quit_event, 42, None, tooltip.backend_index)
+	assert displayed == ["win32"]
 
 
 def test_open_output_folder(launcher, monkeypatch, tmp_path, capsys):
@@ -4738,10 +5316,10 @@ def test_settings_window_displays_the_keyboard_shortcuts(tmp_path):
 	settings.keyboard_shortcuts.update(record="F9", smart_mode="", copy_code="CTRL+NUM 5")
 	window = _DisplayedSettingsWindow(settings)
 	assert [window.shortcut(action.name) for action in keyboard_shortcuts.ACTIONS] == [
-		"F9", "", "CTRL+SHIFT+D", "CTRL+NUM 5"]
+		"F9", "", "CTRL+SHIFT+D", "CTRL+NUM 5", "CTRL+ALT+W"]
 	window.click(window.module.IDC_SHORTCUTS_DEFAULT)
 	assert [window.shortcut(action.name) for action in keyboard_shortcuts.ACTIONS] == [
-		"CTRL+ALT+R", "CTRL+ALT+S", "CTRL+SHIFT+D", "CTRL+SHIFT+F"]
+		"CTRL+ALT+R", "CTRL+ALT+S", "CTRL+SHIFT+D", "CTRL+SHIFT+F", "CTRL+ALT+W"]
 	assert window.close(1).keyboard_shortcuts == DEFAULT_SHORTCUTS  # IDOK
 
 
@@ -4756,7 +5334,8 @@ def test_settings_window_ok_gives_the_new_keyboard_shortcuts(tmp_path):
 	window.type_shortcut("copy_code", parse_shortcut("SHIFT+F2"))
 	new_settings = window.close(1)  # IDOK
 	assert new_settings.keyboard_shortcuts == dict(
-		record="CTRL+ALT+PAGE UP", smart_mode="", element_info="CTRL+SHIFT+D", copy_code="SHIFT+F2")
+		record="CTRL+ALT+PAGE UP", smart_mode="", element_info="CTRL+SHIFT+D", copy_code="SHIFT+F2",
+		backend="CTRL+ALT+W")
 	assert given_settings == [new_settings]
 
 

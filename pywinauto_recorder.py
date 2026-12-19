@@ -252,6 +252,12 @@ class SysTrayIcon(object):
 			else:
 				menu_options[3][0] = menu_label("Stop Smart mode", shortcuts['smart_mode'], "\t\t")
 				menu_options[3][1] = icon_stop
+			if recorder.backend_name != 'win32':
+				menu_options[4][0] = menu_label("Start backend win32", shortcuts['backend'], "\t\t")
+				menu_options[4][1] = icon_monitor
+			else:
+				menu_options[4][0] = menu_label("Stop backend win32", shortcuts['backend'], "\t\t")
+				menu_options[4][1] = icon_stop
 		for option_text, option_icon, option_action, option_id in menu_options[::-1]:
 			if option_icon:
 				option_icon = self.prep_menu_icon(option_icon)
@@ -739,6 +745,7 @@ if __name__ == '__main__':
 		icon_folder_with_contents = str(path_icons / Path("folder-with-contents.ico"))
 		icon_search = str(path_icons / Path("search.ico"))
 		icon_light_on = str(path_icons / Path("light-on.ico"))
+		icon_monitor = str(path_icons / Path("monitor.ico"))
 		icon_settings = str(path_icons / Path("settings.ico"))
 		icon_check = str(path_icons / Path("check.ico"))
 		icon_cross = str(path_icons / Path("cross.ico"))
@@ -769,6 +776,9 @@ if __name__ == '__main__':
 		def action_smart_mode(sys_tray_icon):
 			recorder.smart_mode = not recorder.smart_mode
 
+		def action_switch_backend(sys_tray_icon):
+			recorder.switch_backend()
+
 		def action_settings(sys_tray_icon):
 			open_settings(recorder, path_icons)
 
@@ -790,6 +800,7 @@ if __name__ == '__main__':
 		                ['Replay clipboard', icon_pywinauto_recorder, action_replay],
 		                ['Start displaying element info', icon_play, action_display_element_info],
 		                ['Start Smart mode', icon_stop, action_smart_mode],
+		                ['Start backend win32', icon_monitor, action_switch_backend],
 		                ['- - - - - -', None, hello],
 		                ['Open output folder', icon_folder_with_contents, action_open_explorer],
 		                ['Start replaying a file', icon_play, action_replay_file],

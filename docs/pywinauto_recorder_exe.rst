@@ -81,6 +81,7 @@ Start / stop recording                     CTRL+ALT+R
 Smart mode on / off                        CTRL+ALT+S
 Display / hide element information         CTRL+SHIFT+D
 Copy the code that finds the element       CTRL+SHIFT+F
+Backend win32 on / off                     CTRL+ALT+W
 =========================================  ============
 
 - To change a keyboard shortcut, click in its field, then press the new keyboard shortcut. Backspace removes it: the
@@ -92,8 +93,8 @@ Copy the code that finds the element       CTRL+SHIFT+F
   layout.
 - A keyboard shortcut is pressed with its modifier keys only: CTRL+ALT+SHIFT+R is not CTRL+ALT+R, and ALT GR+R is not
   CTRL+ALT+R.
-- The keyboard shortcuts are written in the tray menu and on the splash screen. They do nothing while the Settings
-  window is in the foreground: you can type them in its fields.
+- The keyboard shortcuts are written in the tray menu, and the main ones on the splash screen. They do nothing while
+  the Settings window is in the foreground: you can type them in its fields.
 
 In "config.ini", the keyboard shortcuts are written like ``record = CTRL+ALT+R``, and an empty value removes a keyboard
 shortcut.
@@ -154,12 +155,49 @@ windows of ``admit_windows`` only). A wrong value is replaced by its default val
 console.
 
 
+Backend win32
+-------------
+The recorder finds the elements with UI Automation, the backend ``"uia"`` of Pywinauto. Some classic applications show
+more with the backend ``"win32"``, which reads the windows of Windows: the tree of the Device Manager, for example (see
+:doc:`element_paths`). Click on "Start backend win32" in the tray menu, or press CTRL+ALT+W, to find and record the
+elements with the backend ``"win32"``: a square "win32" is drawn next to the icons, and the paths of the tooltip begin
+with ``win32::``. "Stop backend win32", or CTRL+ALT+W again, comes back to UI Automation. Pywinauto Recorder always
+starts with UI Automation.
+
+- The recorded script gives ``backend="win32"`` to the ``UIPath`` block of the window:
+
+  .. code-block:: python
+
+      with UIPath(u"Device Manager||MMCMainFrame", backend="win32"):
+          with UIPath(u"||MDIClient->||MMCChildFrm"):
+              click(u"||TreeView", item=r"*\Keyboards\Standard PS/2 Keyboard")
+
+- The items of a tree view are not windows: the recorder frames the item under the mouse cursor, and records it with
+  the argument ``item``. The root of a tree view that has a single root, like the name of the computer in the Device
+  Manager, is written ``*``: the script works on the other computers. ``#[n]`` distinguishes the items of the same
+  text. A click on the button that expands an item, or on its check box, is written with its position in the item.
+- The name of an edit box, of a combo box, of a date and time picker, of an IP address or of a status bar is its
+  content, which changes: the recorder writes ``RegEx: .*`` instead, and distinguishes the edit boxes of the same
+  window by their positions, ``#[y,x]``.
+- The classes of windows whose name changes from one run of the application to the next are written without the part
+  that changes: ``Afx`` for ``Afx:00400000:8:00010003:00000000:00000000`` (MFC), ``ATL`` for ``ATL:00007FF8A1B2C3D0``,
+  ``HwndWrapper`` for the windows of WPF, and ``WindowsForms10.Window.8`` for
+  ``WindowsForms10.Window.8.app.0.141b42a_r6_ad1``.
+- The tooltip gives the class and the control id of the window under the mouse cursor, and the path of the item under
+  the mouse cursor.
+- The menus are not windows: record them with UI Automation, which writes
+  :func:`~pywinauto_recorder.player.menu_click`.
+- The items are read in the memory of the application: a 64-bit application needs a 64-bit Python, like
+  pywinauto_recorder.exe.
+
+
 Icons
 -----
 Some transparent icons are displayed at the top left of the screen:
  - an icon corresponds to Record/Stop mode. Press CTRL+ALT+r to switch.
  - a magnifying glass icon corresponds to Display information mode.
  - a bulb icon corresponds to Smart mode. Press CTRL+ALT+S to activate it.
+ - a square "win32" is displayed when the backend win32 is on (see `Backend win32`_). Press CTRL+ALT+W to switch.
  - another icon displays a green bar at each iteration of the loop. It allows you to see how fast the loop is running.
 
 More explanations
