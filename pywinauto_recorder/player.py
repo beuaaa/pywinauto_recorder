@@ -28,7 +28,8 @@ from win32con import IDC_WAIT, MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE, MOUSEEVEN
 	WHEEL_DELTA, SW_RESTORE,HWND_NOTOPMOST, HWND_TOPMOST
 from .core import type_separator, path_separator, get_entry, get_entry_list, find_elements, find_elements_in, \
 	get_window_candidates, get_sorted_region, get_wrapper_path, is_int, is_absolute_path, set_native_window_handle, \
-	get_native_window_handle, find_window_candidates, SPECIAL_CHARACTERS
+	get_native_window_handle, find_window_candidates, SPECIAL_CHARACTERS, get_element_entry
+from .backends import backend_of
 from functools import partial, update_wrapper
 from cachetools import func
 import math
@@ -274,8 +275,7 @@ def wait_is_ready_try1(wrapper, timeout=120):
 		try:
 			h_wait_cursor = win32gui_LoadCursor(0, IDC_WAIT)
 			_, h_cursor, _ = win32gui_GetCursorInfo()
-			app = pywinauto.Application(backend='uia', allow_magic_lookup=False)
-			app.connect(pid=wrapper.element_info.process_id)
+			app = backend_of(wrapper).application_of(wrapper)  # an Application of the backend of the element
 			while h_cursor == h_wait_cursor:
 				app.wait_cpu_usage_lower()
 			spec = app.window(handle=wrapper.handle, top_level_only=False)
@@ -485,15 +485,13 @@ def _open_blocks(full_element_path):
 
 def _exists(element_info):
 	"""
-	Returns True if an element still exists: UI Automation gives None as the control type of an element that vanished.
+	Returns True if an element still exists, as its backend tells it (see backends.Backend.exists): UI Automation gives
+	None as the control type of an element that vanished.
 
 	It is checked before searching among the descendants of the element: Pywinauto would emit a warning, "Can't get
 	elements due to COM error", and find no element.
 	"""
-	try:
-		return element_info.control_type is not None
-	except Exception:
-		return False
+	return backend_of(element_info).exists(element_info)
 
 
 def _same_windows(windows, other_windows):
@@ -761,7 +759,8 @@ def _find_reference_element(full_element_path, full_smart_element_path):
 	elif len(ref_unique_element) > 12:
 		msg += f"{len(ref_unique_element)} elements found with the UIPath '{full_smart_element_path}'."
 	else:
-		elements_list = "\n".join(elem.element_info.name + '||' + elem.element_info.control_type for elem in ref_unique_element)
+		elements_list = "\n".join(
+			get_element_entry(elem.element_info, backend_of(elem)) for elem in ref_unique_element)
 		msg += f"{len(ref_unique_element) } elements found with the UIPath '{full_smart_element_path}': \n{elements_list}"
 	raise FailedSearch(msg)
 

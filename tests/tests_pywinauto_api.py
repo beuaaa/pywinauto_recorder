@@ -10,7 +10,7 @@ errors, so any old keyword (title, title_re, process, visible_only...) fails her
 import pytest
 import pywinauto
 from pywinauto import findwindows
-from pywinauto_recorder import core
+from pywinauto_recorder import backends, core
 from pywinauto_recorder.player import _translate_pywinauto_kwargs, find_main_windows
 
 UNLIKELY_NAME = "Pywinauto Recorder CI - no such window 9f3c2a"
@@ -61,15 +61,55 @@ def test_find_elements_not_found():
 
 
 def test_find_elements_keywords_accepted():
-	# Same keyword combinations as core.find_elements()
+	# Same keyword combinations as the backend uia (backends.UIABackend.find_elements), used by core.find_elements()
 	findwindows.find_elements(
 		name=UNLIKELY_NAME, control_type="Window", backend="uia", visible=True, parent=None, top_level_only=True)
 	findwindows.find_elements(
 		name_re=UNLIKELY_NAME, control_type="Window", backend="uia", visible=True, parent=None, top_level_only=True)
 
 
+@pytest.mark.parametrize("backend_name", backends.backend_names())
+def test_the_searches_of_the_backends_use_the_keywords_of_pywinauto_1_0(backend_name):
+	"""
+	Tests that the searches of the backends call pywinauto 1.0 with keywords it accepts: pywinauto raises an error for
+	an unknown keyword, and pytest.ini turns the "Keyword is renamed" warnings into errors.
+	"""
+	backend = backends.get_backend(backend_name)
+	assert backend.find_windows(name=UNLIKELY_NAME) == []
+	assert backend.find_windows(name_re=UNLIKELY_NAME + ".*", entry_type="Window") == []
+	assert isinstance(backend.find_windows(), list)
+	assert backend.find_elements(name=UNLIKELY_NAME, entry_type="Button") == []
+	assert backend.find_elements(name_re=UNLIKELY_NAME + ".*") == []
+
+
+def test_the_backend_win32_with_the_windows_of_the_session():
+	"""
+	Tests the backend win32 with the real windows: its wrappers, the entry of a window, the parent of a top level
+	window (the desktop, not its owner), and the search of the descendants of a window.
+	"""
+	backend = backends.get_backend("win32")
+	windows = backend.find_windows()
+	if not windows:
+		pytest.skip("No top level window in this session")
+	window = windows[0]
+	assert backends.backend_of(window) is backend
+	assert backends.backend_of(window.element_info) is backend
+	assert isinstance(window.element_info, backends.Win32ElementInfo)
+	assert backend.exists(window.element_info)
+	assert window.top_level_parent() == window
+	assert isinstance(backend.entry_name(window.element_info), str)
+	assert isinstance(backend.entry_type(window.element_info), str)
+	assert isinstance(core.get_wrapper_path(window), str)
+	assert backend.find_windows(handle=window.handle) == [window]
+	assert backend.find_elements(name=UNLIKELY_NAME, parent=window, top_level_only=False) == []
+	wrapper = backend.from_point(1, 1)
+	if wrapper is not None:
+		assert backends.backend_of(wrapper) is backend
+		assert isinstance(core.get_wrapper_path(wrapper), str)
+
+
 def test_element_info_properties_used_by_recorder():
-	windows = core.desktop.windows()
+	windows = backends.get_backend("uia").desktop.windows()
 	if not windows:
 		pytest.skip("No top level window in this session")
 	element_info = windows[0].element_info

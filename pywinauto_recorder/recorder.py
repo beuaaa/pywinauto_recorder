@@ -13,7 +13,6 @@ import win32con
 import win32gui
 import win32process
 from threading import Event, Thread
-import pywinauto
 import overlay_arrows_and_more as oaam
 import keyboard
 import mouse
@@ -26,6 +25,7 @@ from .core import path_separator, type_separator, Strategy, is_int, \
 	get_wrapper_path, get_entry_list, get_entry, get_sorted_rectangles, \
 	read_config_file, set_window_filtering, SPECIAL_CHARACTERS, ABSOLUTE_PATH_SUFFIX, COMError
 from .core import find_elements as not_ttl_cached_find_elements
+from .backends import get_backend
 from .player import playback, find_cache_clear
 from .settings import DEFAULT_OUTPUT_FOLDER
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, parse_shortcut
@@ -1442,7 +1442,8 @@ class Recorder(Thread):
 		self._window_filtering_version = 0
 		"""It changes with the window filtering: the elements under the mouse cursor are searched again."""
 		self.main_overlay = oaam.Overlay(transparency=DEFAULT_TRANSPARENCIES['frames'] / 100.0)
-		self.desktop = pywinauto.Desktop(backend='uia', allow_magic_lookup=False)
+		self.backend = get_backend()
+		"""The backend that finds the elements under the mouse cursor (see backends)."""
 		self.daemon = True
 		self.event_list = []
 		self._copy_count = 0
@@ -1517,7 +1518,7 @@ class Recorder(Thread):
 		previous_wrapper_path2 = None
 		while xx > 0:  # TODO: limiter la recherche à la fenêtre courante
 			xx = xx - 9
-			wrapper2 = self.desktop.from_point(xx, yy)
+			wrapper2 = self.backend.from_point(xx, yy)
 			if wrapper2 is None:
 				continue
 			wrapper2_rectangle = wrapper2.rectangle()
@@ -1731,7 +1732,7 @@ class Recorder(Thread):
 		if position is None:
 			time.sleep(0.1)  # same pace as a loop
 			return
-		wrapper = self.desktop.from_point(*position)
+		wrapper = self.backend.from_point(*position)
 		if wrapper is None:
 			time.sleep(0.01)
 			return

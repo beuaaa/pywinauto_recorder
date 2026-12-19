@@ -10,7 +10,7 @@ import warnings
 import pytest
 import pywinauto_recorder
 from pywinauto_recorder.core import get_entry_list, get_entry, match_entry_list, get_sorted_region
-from pywinauto_recorder import core, player
+from pywinauto_recorder import backends, core, player
 from pywinauto_recorder.player import UIPath, PlayerSettings, FailedSearch, click
 
 
@@ -892,7 +892,8 @@ def _tree_element_matches(element, name=None, name_re=None, control_type=None, v
 
 class _FakeDesktop:
 	"""
-	Replaces the desktop of Pywinauto and its searches, in the tests of the searches in the UIPath blocks.
+	Replaces the desktop of Pywinauto and its searches, in the tests of the searches in the UIPath blocks (backend
+	'uia').
 
 	It counts the searches of the windows of the desktop, and keeps the parents of the searches of elements.
 	"""
@@ -901,9 +902,9 @@ class _FakeDesktop:
 		self.root = _TreeElement("Desktop", "Pane")
 		self.window_searches = 0
 		self.parents_searched = []
-		monkeypatch.setattr(core, "desktop", self)
-		monkeypatch.setattr(core, "findwindows", self)
-		monkeypatch.setattr(core, "UIAWrapper", _TreeWrapper)
+		monkeypatch.setattr(backends.get_backend("uia"), "desktop", self)
+		monkeypatch.setattr(backends, "findwindows", self)
+		monkeypatch.setattr(backends, "UIAWrapper", _TreeWrapper)
 
 	def windows(self, active_only=False, handle=None, **criteria):
 		"""Replaces Desktop.windows: returns the windows that match the criteria."""
@@ -940,7 +941,8 @@ def desktop(monkeypatch):
 	monkeypatch.setattr(PlayerSettings, "use_cache", False)
 	monkeypatch.setattr(PlayerSettings, "keep_block_elements", True)
 	monkeypatch.setattr(core, "native_window_handle", None)
-	for name in ("last_parent_element_info", "last_parent_element_info_path", "last_top_level_parent"):
+	for name in (
+			"last_parent_element_info", "last_parent_element_info_path", "last_top_level_parent", "last_parent_backend"):
 		monkeypatch.setattr(core, name, None)
 	fake_desktop = _FakeDesktop(monkeypatch)
 	calculator = _TreeElement("Calculator", "Window", fake_desktop.root)

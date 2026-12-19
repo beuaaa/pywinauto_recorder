@@ -2207,7 +2207,7 @@ def test_element_info_tooltip_process_stopped_just_after_its_start(monkeypatch):
 			raise AssertionError("quit() never returns if the window of the overlay is not created yet")
 
 	monkeypatch.setattr(element_observer.oaam, "Overlay", FakeOverlay)
-	monkeypatch.setattr(element_observer, "Desktop", lambda **kwargs: None)
+	monkeypatch.setattr(element_observer, "get_backend", lambda *args: None)
 	monkeypatch.setattr(element_observer, "GetSystemMetrics", lambda index: 1920)
 	quit_event = threading.Event()
 	quit_event.set()
@@ -2824,7 +2824,7 @@ def _recorder_for_the_loop(wrapper, mode=recorder.RecorderMode.RECORD):
 	"""
 	Returns a Recorder whose thread and tooltip are not started, to test its loop.
 
-	:param wrapper: The element under the mouse cursor, given by its desktop
+	:param wrapper: The element under the mouse cursor, given by its backend
 	"""
 	fake_recorder = object.__new__(recorder.Recorder)
 	fake_recorder._mode = mode
@@ -2833,7 +2833,7 @@ def _recorder_for_the_loop(wrapper, mode=recorder.RecorderMode.RECORD):
 	fake_recorder._colors = dict(recorder_colors.DEFAULT_COLORS)
 	fake_recorder._window_filtering_version = 0
 	fake_recorder.main_overlay = _FakeOverlayForTheLoop()
-	fake_recorder.desktop = types.SimpleNamespace(from_point=lambda x, y: wrapper)
+	fake_recorder.backend = types.SimpleNamespace(from_point=lambda x, y: wrapper)
 	fake_recorder.event_list = [recorder.mouse.MoveEvent(0, 0, 0.0)]
 	fake_recorder.last_element_event = None
 	fake_recorder._window_handle = None
