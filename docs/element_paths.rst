@@ -162,7 +162,7 @@ elements, their names and their types differ from one backend to the other.
 - The classes of windows whose name changes from one run of the application to the next are written without the part
   that changes: ``Afx`` for the classes ``Afx:...`` of MFC, ``ATL`` for ``ATL:...``, ``HwndWrapper`` for the windows
   of WPF, and ``WindowsForms10.Window.8`` for ``WindowsForms10.Window.8.app.0...``.
-- The recorder records the elements of the backend ``"win32"`` when its backend win32 is on (see
+- The recorder records the elements of the backend ``"win32"`` when its backend is switched to ``"win32"`` (see
   :doc:`pywinauto_recorder_exe`).
 - The nested blocks, and the paths relative to the blocks, have the backend of the blocks: giving another backend
   raises a ``ValueError``. A path that ends with ``~Absolute_UIPath`` is searched with the backend of the function,

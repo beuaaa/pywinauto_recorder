@@ -252,12 +252,11 @@ class SysTrayIcon(object):
 			else:
 				menu_options[3][0] = menu_label("Stop Smart mode", shortcuts['smart_mode'], "\t\t")
 				menu_options[3][1] = icon_stop
-			if recorder.backend_name != 'win32':
-				menu_options[4][0] = menu_label("Start backend win32", shortcuts['backend'], "\t\t")
-				menu_options[4][1] = icon_monitor
-			else:
-				menu_options[4][0] = menu_label("Stop backend win32", shortcuts['backend'], "\t\t")
-				menu_options[4][1] = icon_stop
+			# The item selects the next backend, like "win32" when the backend is "uia": the name of the backend that
+			# finds the elements is drawn next to the icons of the modes
+			menu_options[4][0] = menu_label(
+				"Switch backend to " + recorder.next_backend_name, shortcuts['backend'], "\t\t")
+			menu_options[4][1] = icon_monitor
 		for option_text, option_icon, option_action, option_id in menu_options[::-1]:
 			if option_icon:
 				option_icon = self.prep_menu_icon(option_icon)
@@ -800,7 +799,7 @@ if __name__ == '__main__':
 		                ['Replay clipboard', icon_pywinauto_recorder, action_replay],
 		                ['Start displaying element info', icon_play, action_display_element_info],
 		                ['Start Smart mode', icon_stop, action_smart_mode],
-		                ['Start backend win32', icon_monitor, action_switch_backend],
+		                ['Switch backend to win32', icon_monitor, action_switch_backend],
 		                ['- - - - - -', None, hello],
 		                ['Open output folder', icon_folder_with_contents, action_open_explorer],
 		                ['Start replaying a file', icon_play, action_replay_file],

@@ -81,7 +81,7 @@ Start / stop recording                     CTRL+ALT+R
 Smart mode on / off                        CTRL+ALT+S
 Display / hide element information         CTRL+SHIFT+D
 Copy the code that finds the element       CTRL+SHIFT+F
-Backend win32 on / off                     CTRL+ALT+W
+Switch backend                             CTRL+ALT+W
 =========================================  ============
 
 - To change a keyboard shortcut, click in its field, then press the new keyboard shortcut. Backspace removes it: the
@@ -159,10 +159,10 @@ Backend win32
 -------------
 The recorder finds the elements with UI Automation, the backend ``"uia"`` of Pywinauto. Some classic applications show
 more with the backend ``"win32"``, which reads the windows of Windows: the tree of the Device Manager, for example (see
-:doc:`element_paths`). Click on "Start backend win32" in the tray menu, or press CTRL+ALT+W, to find and record the
-elements with the backend ``"win32"``: a square "win32" is drawn next to the icons, and the paths of the tooltip begin
-with ``win32::``. "Stop backend win32", or CTRL+ALT+W again, comes back to UI Automation. Pywinauto Recorder always
-starts with UI Automation.
+:doc:`element_paths`). Click on "Switch backend to win32" in the tray menu, or press CTRL+ALT+W, to find and record
+the elements with the backend ``"win32"``: the paths of the tooltip begin with ``win32::``. "Switch backend to uia", or
+CTRL+ALT+W again, comes back to UI Automation. The name of the backend, "uia" or "win32", is always written in bold
+next to the icons (see Icons_). Pywinauto Recorder always starts with UI Automation.
 
 - The recorded script gives ``backend="win32"`` to the ``UIPath`` block of the window:
 
@@ -197,7 +197,8 @@ Some transparent icons are displayed at the top left of the screen:
  - an icon corresponds to Record/Stop mode. Press CTRL+ALT+r to switch.
  - a magnifying glass icon corresponds to Display information mode.
  - a bulb icon corresponds to Smart mode. Press CTRL+ALT+S to activate it.
- - a square "win32" is displayed when the backend win32 is on (see `Backend win32`_). Press CTRL+ALT+W to switch.
+ - a square gives the name of the backend that finds the elements, "uia" or "win32" (see `Backend win32`_). Press
+   CTRL+ALT+W to switch.
  - another icon displays a green bar at each iteration of the loop. It allows you to see how fast the loop is running.
 
 More explanations

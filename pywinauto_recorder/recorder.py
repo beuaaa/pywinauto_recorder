@@ -28,6 +28,7 @@ from .player import playback, find_cache_clear
 from .settings import DEFAULT_OUTPUT_FOLDER
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, parse_shortcut
 from .colors import DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, check_color, check_transparency, overlay_color
+from .text_icon import text_icon
 from cachetools import func
 
 
@@ -668,7 +669,7 @@ Default keyboard shortcut that copies the Python code finding the element to the
 Recorder.keyboard_shortcuts).
 """
 HOTKEY_BACKEND = DEFAULT_SHORTCUTS['backend']
-"""Default keyboard shortcut that switches the backend between uia and win32 (see Recorder.keyboard_shortcuts)."""
+"""Default keyboard shortcut that switches the backend, from uia to win32 and back (see Recorder.keyboard_shortcuts)."""
 
 
 _ShortcutKey = namedtuple('_ShortcutKey', ['scan_code', 'virtual_key', 'is_keypad', 'modifiers'])
@@ -901,16 +902,45 @@ def _set_overlay_transparency(overlay, transparency):
 		win32gui.SetLayeredWindowAttributes(h_window, 0x00ffffff, alpha, win32con.LWA_COLORKEY | win32con.LWA_ALPHA)
 
 
+_BACKEND_NAME_COLOR = (0, 0, 160)
+"""The color of the name of the backend in its icon: dark blue."""
+
+_backend_icons = {}
+"""The icons of the names of the backends, by name: None when the icon cannot be created (see _backend_icon)."""
+
+
+def _backend_icon(backend_name):
+	"""
+	Returns the icon of the name of a backend, created once by name: its letters are bold, high and narrow (see
+	text_icon.text_icon). The texts of overlay_arrows_and_more have the normal weight and the width of their font.
+
+	:param backend_name: The name of the backend, like 'win32'
+	:return: The handle of the icon, or None if it cannot be created
+	"""
+	if backend_name not in _backend_icons:
+		try:
+			_backend_icons[backend_name] = text_icon(backend_name, _BACKEND_NAME_COLOR)
+		except Exception as error:  # an error of Windows
+			print("The icon of the backend '" + backend_name + "' cannot be created: " + repr(error))
+			_backend_icons[backend_name] = None
+	return _backend_icons[backend_name]
+
+
 def _overlay_add_backend_icon(main_overlay, backend_name, x, y):
 	"""
-	It draws the name of the backend of the Recorder in a square, next to the icons of the modes: it is drawn when the
-	backend is not the default one (see Recorder.backend_name).
+	It draws the name of the backend of the Recorder, like 'uia' or 'win32', in a square like the icons of the modes:
+	it is always drawn, next to them (see Recorder.backend_name).
 	"""
-	# The text is drawn in the rectangle: a text without shape would keep the pen of the overlay selected with the
-	# version 0.5 of overlay_arrows_and_more
+	hicon = _backend_icon(backend_name)
+	if hicon:
+		_overlay_add_mode_icon(main_overlay, hicon, x, y)
+		return
+	# Without its icon, the name is written with a font of overlay_arrows_and_more, in the rectangle: a text without
+	# shape would keep the pen of the overlay selected with the version 0.5 of overlay_arrows_and_more
 	main_overlay.add(
 		geometry=oaam.Shape.rectangle, x=x, y=y, width=52, height=52, color=(0, 0, 0), thickness=1,
-		brush=oaam.Brush.solid, brush_color=(255, 255, 254), text=backend_name, font_size=18, text_color=(0, 0, 160))
+		brush=oaam.Brush.solid, brush_color=(255, 255, 254), text=backend_name, font_size=18,
+		text_color=_BACKEND_NAME_COLOR)
 
 
 def _overlay_add_mode_icon(main_overlay, hicon, x, y):
@@ -1067,6 +1097,25 @@ class Recorder(Thread):
 				else:
 					self.__overlay_add_bold_rectangle(r, color=self._frame_color('same_path_elements'))
 		return unique_array_2d
+
+	def __wait_in_mode(self, mode, hicon, pause):
+		"""
+		It waits while the Recorder is in a mode where it does not search the elements, "Stop" or "Play": the icon of
+		the mode and the name of the backend are drawn, again when the backend is switched.
+
+		:param mode: The mode
+		:param hicon: The icon of the mode
+		:param pause: The time between two checks of the mode and of the backend, in seconds
+		"""
+		backend_name = None
+		while self.mode == mode:
+			if self.backend.name != backend_name:
+				backend_name = self.backend.name
+				self.main_overlay.clear_all()
+				_overlay_add_mode_icon(self.main_overlay, hicon, 10, 10)
+				_overlay_add_backend_icon(self.main_overlay, backend_name, 70, 10)
+				self.main_overlay.refresh()
+			time.sleep(pause)
 
 	def __mouse_on(self, mouse_event):
 		if self.mode == "Record":
@@ -1323,28 +1372,20 @@ class Recorder(Thread):
 					nb_icons += 1
 				elif self.mode == "Stop":
 					self.element_info_tooltip.hide()
-					self.main_overlay.clear_all()
-					_overlay_add_mode_icon(self.main_overlay, IconSet.hicon_stop, 10, 10)
-					self.main_overlay.refresh()
-					while self.mode == "Stop":
-						time.sleep(0.1)
+					self.__wait_in_mode("Stop", IconSet.hicon_stop, 0.1)
 				elif self.mode == "Play":
 					self.element_info_tooltip.hide()
-					self.main_overlay.clear_all()
-					_overlay_add_mode_icon(self.main_overlay, IconSet.hicon_play, 10, 10)
-					self.main_overlay.refresh()
-					while self.mode == "Play":
-						time.sleep(1.0)
+					self.__wait_in_mode("Play", IconSet.hicon_play, 1.0)
 				if self.mode in ("Record", "Info"):
 					_overlay_add_progress_icon(self.main_overlay, i, 10 + 60 * nb_icons, 10)
+					nb_icons += 1
+					# The name of the backend is always drawn, at the same place in a mode
+					_overlay_add_backend_icon(self.main_overlay, self.backend.name, 10 + 60 * nb_icons, 10)
 					nb_icons += 1
 				if self.mode == "Info":
 					self.element_info_tooltip.show()
 				if self.smart_mode:
 					_overlay_add_mode_icon(self.main_overlay, IconSet.hicon_light_on, 10 + 60 * nb_icons, 10)
-					nb_icons += 1
-				if self.backend.name != DEFAULT_BACKEND:
-					_overlay_add_backend_icon(self.main_overlay, self.backend.name, 10 + 60 * nb_icons, 10)
 					nb_icons += 1
 				if self._copy_count > 0:
 					_overlay_add_mode_icon(self.main_overlay, IconSet.hicon_clipboard, 10 + 60 * nb_icons, 10)
@@ -1468,8 +1509,9 @@ class Recorder(Thread):
 	def backend_name(self):
 		"""
 		The name of the backend that finds the elements under the mouse cursor: 'uia', the default backend, or 'win32'
-		(see backends). The recorded paths of win32 begin with "win32::", and the script gives backend="win32" to their
-		UIPath blocks. The keyboard shortcut of the action 'backend', and the tray menu, switch it (see switch_backend).
+		(see backends). It is drawn next to the icons of the modes. The recorded paths of win32 begin with "win32::",
+		and the script gives backend="win32" to their UIPath blocks. The keyboard shortcut of the action 'backend', and
+		the tray menu, switch it (see switch_backend).
 
 		:raises ValueError: if there is no backend of this name
 		"""
@@ -1480,10 +1522,15 @@ class Recorder(Thread):
 		self.backend = get_backend(value)
 		self.element_info_tooltip.set_backend(self.backend.name)  # the tooltip displays the elements of this backend
 
+	@property
+	def next_backend_name(self):
+		"""The name of the backend that switch_backend selects: the next one in backends.backend_names(), or the first."""
+		names = backend_names()
+		return names[(names.index(self.backend_name) + 1) % len(names)]
+
 	def switch_backend(self):
 		"""It switches the backend that finds the elements under the mouse cursor: from 'uia' to 'win32', and back."""
-		names = backend_names()
-		self.backend_name = names[(names.index(self.backend_name) + 1) % len(names)]
+		self.backend_name = self.next_backend_name
 
 	@property
 	def process_menu_click_mode(self):

@@ -24,7 +24,7 @@ ACTIONS = (
 	Action('smart_mode', 'Smart mode on / off', 'CTRL+ALT+S'),
 	Action('element_info', 'Display / hide element information', 'CTRL+SHIFT+D'),
 	Action('copy_code', 'Copy the code that finds the element', 'CTRL+SHIFT+F'),
-	Action('backend', 'Backend win32 on / off', 'CTRL+ALT+W'),
+	Action('backend', 'Switch backend', 'CTRL+ALT+W'),
 )
 """The actions started by a keyboard shortcut, in the order of the Settings window."""
 

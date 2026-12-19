@@ -3093,12 +3093,12 @@ def test_send_keys_strings_are_parsed_by_pywinauto(monkeypatch):
 ################################################################################################
 
 def test_the_tray_menu_has_the_backend_after_the_smart_mode():
-	"""Tests that the tray menu has "Start backend win32", with the icon monitor.ico, just after "Start Smart mode"."""
+	"""Tests that the tray menu has "Switch backend to ...", with the icon monitor.ico, just after "Start Smart mode"."""
 	launcher_path = pathlib.Path(__file__).resolve().parents[1] / "pywinauto_recorder.py"
 	entries = re.findall(r"\['([^']+)', (\w+), (\w+)\]", launcher_path.read_text(encoding="utf-8"))
 	labels = [label for label, icon, action in entries]
-	assert labels.index("Start backend win32") == labels.index("Start Smart mode") + 1 == 4
-	assert ("Start backend win32", "icon_monitor", "action_switch_backend") in entries
+	assert labels.index("Switch backend to win32") == labels.index("Start Smart mode") + 1 == 4
+	assert ("Switch backend to win32", "icon_monitor", "action_switch_backend") in entries
 	assert 'icon_monitor = str(path_icons / Path("monitor.ico"))' in launcher_path.read_text(encoding="utf-8")
 
 
@@ -3473,9 +3473,10 @@ def test_recorder_switches_its_backend():
 	tooltip_backends = []
 	fake_recorder.backend = backends.get_backend()
 	fake_recorder.element_info_tooltip = types.SimpleNamespace(set_backend=tooltip_backends.append)
-	assert fake_recorder.backend_name == "uia"
+	assert (fake_recorder.backend_name, fake_recorder.next_backend_name) == ("uia", "win32")
 	fake_recorder.switch_backend()
 	assert (fake_recorder.backend_name, fake_recorder.backend) == ("win32", backends.get_backend("win32"))
+	assert fake_recorder.next_backend_name == "uia"
 	fake_recorder.switch_backend()
 	assert fake_recorder.backend_name == "uia"
 	assert tooltip_backends == ["win32", "uia"]
@@ -3503,7 +3504,8 @@ def fake_loop(monkeypatch):
 def test_recorder_loop_frames_and_records_the_item_under_the_mouse_cursor(monkeypatch, fake_loop):
 	"""
 	Tests the loop of the recorder with the backend win32: the item of the tree view under the mouse cursor is framed,
-	and kept in the event of the element. The name of the backend is drawn next to the icons of the modes.
+	and kept in the event of the element. The icon of the name of the backend is drawn after the icon of the speed of
+	the loop.
 	"""
 	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (200, 208))
 	monkeypatch.setattr(recorder, "get_wrapper_path", lambda wrapper, recorded: _TREE_VIEW_PATH if recorded else "")
@@ -3513,22 +3515,23 @@ def test_recorder_loop_frames_and_records_the_item_under_the_mouse_cursor(monkey
 	monkeypatch.setattr(recorder, "find_elements", lambda path, window_handle: [tree_view])
 	monkeypatch.setattr(backends.get_backend("win32"), "item_from_point", lambda wrapper, x, y: _KEYBOARD if (
 		wrapper, x, y) == (tree_view, 200, 208) else None)
+	monkeypatch.setattr(recorder, "_backend_icon", lambda backend_name: {"uia": 76, "win32": 77}[backend_name])
 	drawn = []
+
+	def refresh():
+		fake_recorder.mode = "Quit"  # the loop ends after its first drawing
+
 	fake_recorder = types.SimpleNamespace(
 		mode="Initializing", event_list=[], _Recorder__key_on=None, _Recorder__mouse_on=None, smart_mode=False,
 		_copy_count=0, _window_filtering_version=0, _colors=dict(recorder_colors.DEFAULT_COLORS),
+		element_info_tooltip=types.SimpleNamespace(show=lambda: None),
 		main_overlay=types.SimpleNamespace(
-			clear_all=lambda: None, add=lambda **kwargs: drawn.append(kwargs), refresh=lambda: None, quit=lambda: None))
+			clear_all=lambda: None, add=lambda **kwargs: drawn.append(kwargs), refresh=refresh, quit=lambda: None))
 	fake_recorder._frame_color = lambda name: recorder.Recorder._frame_color(fake_recorder, name)
 	fake_recorder._Recorder__overlay_add_bold_rectangle = lambda rectangle, color: drawn.append(("frame", rectangle))
 	fake_recorder._Recorder__overlay_add_item_rectangle = lambda rectangle, color: recorder.Recorder.\
 		_Recorder__overlay_add_item_rectangle(fake_recorder, rectangle, color)
-
-	def from_point(x, y):
-		fake_recorder.mode = "Quit"  # this loop is the last one
-		return tree_view
-
-	fake_recorder.backend = types.SimpleNamespace(from_point=from_point, name="win32")
+	fake_recorder.backend = types.SimpleNamespace(from_point=lambda x, y: tree_view, name="win32")
 	recorder.Recorder.run(fake_recorder)
 	assert fake_recorder.last_element_event == recorder.ElementEvent(
 		core.Strategy.unique_path, (120, 160, 880, 680), _TREE_VIEW_PATH, _KEYBOARD)
@@ -3536,7 +3539,113 @@ def test_recorder_loop_frames_and_records_the_item_under_the_mouse_cursor(monkey
 	shapes = [shape for shape in drawn if isinstance(shape, dict)]
 	assert [(shape["x"], shape["y"], shape["width"], shape["height"], shape["color"]) for shape in shapes
 	        if shape.get("thickness") == 2] == [(150, 200, 120, 16, recorder_colors.DEFAULT_COLORS["unique_element"])]
-	assert [(shape["text"], shape["x"], shape["y"]) for shape in shapes if "text" in shape] == [("win32", 10, 10)]
+	assert [(shape["hicon"], shape["x"], shape["y"]) for shape in shapes if "hicon" in shape] == [(77, 72, 12)]
+
+
+def test_letter_width():
+	"""
+	Tests the width of the letters given to CreateFont for the name of the backend: the text is narrowed to a ratio of
+	its natural width, and more when it is still too wide. The width of a text is proportional to the width of its
+	letters.
+	"""
+	from pywinauto_recorder import text_icon
+	natural_widths = {"uia": 40, "win32": 78}
+
+	def measure(text):
+		# 15: the natural width of the letters
+		return lambda width: natural_widths[text] if width == 0 else round(natural_widths[text] * width / 15)
+
+	assert text_icon.letter_width(measure("uia"), 0.6, 44) == 9  # 24 pixels: 60 % of 40
+	assert text_icon.letter_width(measure("win32"), 0.6, 44) == 8  # 42 pixels: 60 % would be 46.8 pixels
+	assert text_icon.letter_width(lambda width: 0, 0.6, 44) == 0  # an empty text
+
+
+def test_the_icon_of_the_backend_is_drawn_like_the_icons_of_the_modes(monkeypatch):
+	"""
+	Tests the icon of the name of the backend: it is created once by name, and drawn in a square like the icons of the
+	modes.
+	"""
+	created = []
+	monkeypatch.setattr(recorder, "_backend_icons", {})
+	monkeypatch.setattr(recorder, "text_icon", lambda text, color: created.append((text, color)) or 100 + len(created))
+	shapes = []
+	overlay = types.SimpleNamespace(add=lambda **shape: shapes.append(shape))
+	for backend_name in ("win32", "uia", "win32"):
+		recorder._overlay_add_backend_icon(overlay, backend_name, 70, 10)
+	assert created == [("win32", (0, 0, 160)), ("uia", (0, 0, 160))]
+	assert [(shape["hicon"], shape["x"], shape["y"]) for shape in shapes if "hicon" in shape] == [
+		(101, 72, 12), (102, 72, 12), (101, 72, 12)]
+	squares = [shape for shape in shapes if shape.get("geometry") is recorder.oaam.Shape.rectangle]
+	assert [(square["x"], square["y"], square["width"], square["height"]) for square in squares] == [
+		(70, 10, 52, 52)] * 3
+
+
+def test_the_name_of_the_backend_without_its_icon(monkeypatch, capsys):
+	"""
+	Tests that the name of the backend is written with a font of overlay_arrows_and_more when its icon cannot be
+	created: the error is printed once.
+	"""
+	def text_icon(text, color):
+		raise OSError("[WinError 8] Not enough memory resources are available to process this command.")
+
+	monkeypatch.setattr(recorder, "_backend_icons", {})
+	monkeypatch.setattr(recorder, "text_icon", text_icon)
+	shapes = []
+	overlay = types.SimpleNamespace(add=lambda **shape: shapes.append(shape))
+	recorder._overlay_add_backend_icon(overlay, "uia", 70, 10)
+	recorder._overlay_add_backend_icon(overlay, "uia", 70, 10)
+	assert [(shape["text"], shape["x"], shape["y"], shape["width"], shape["text_color"]) for shape in shapes] == [
+		("uia", 70, 10, 52, (0, 0, 160))] * 2
+	assert capsys.readouterr().out.count("The icon of the backend 'uia' cannot be created") == 1
+
+
+def test_recorder_waits_in_stop_mode_with_the_name_of_the_backend(monkeypatch):
+	"""
+	Tests the Stop mode: the icon of the mode and the name of the backend are drawn, again when the backend is switched,
+	until the mode changes.
+	"""
+	monkeypatch.setattr(recorder, "_backend_icon", lambda backend_name: {"uia": 76, "win32": 77}[backend_name])
+	drawings, current, pauses = [], [], []
+	fake_recorder = types.SimpleNamespace(mode="Stop", backend=backends.get_backend("uia"), main_overlay=types.SimpleNamespace(
+		clear_all=current.clear, add=lambda **shape: current.append(shape.get("hicon")),
+		refresh=lambda: drawings.append([hicon for hicon in current if hicon is not None])))
+
+	def sleep(seconds):
+		pauses.append(seconds)
+		if len(pauses) == 2:
+			fake_recorder.backend = backends.get_backend("win32")  # CTRL+ALT+W in Stop mode
+		elif len(pauses) == 4:
+			fake_recorder.mode = "Info"
+
+	monkeypatch.setattr(time, "sleep", sleep)
+	recorder.Recorder._Recorder__wait_in_mode(fake_recorder, "Stop", "stop icon", 0.1)
+	assert drawings == [["stop icon", 76], ["stop icon", 77]]
+	assert pauses == [0.1] * 4
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the icons are drawn by Windows")
+def test_text_icon_draws_high_letters_narrowed_to_fit_in_the_icon():
+	"""
+	Tests the icons of the names of the backends, drawn by Windows: the letters are high, in the color of the text, and
+	narrowed to fit in the icon.
+	"""
+	from pywinauto_recorder import text_icon
+
+	def ink(text):
+		"""Returns the left, the right, the top and the bottom of the pixels covered by the letters."""
+		pixels = text_icon.text_pixels(text, (0, 0, 160))
+		assert len(pixels) == 48 * 48
+		assert {pixel & 0xFFFFFF for pixel in pixels if pixel} == {0x0000A0}
+		covered = [i for i, pixel in enumerate(pixels) if pixel >> 24 >= 128]
+		xs, ys = [i % 48 for i in covered], [i // 48 for i in covered]
+		return min(xs), max(xs), min(ys), max(ys)
+
+	left, right, top, bottom = ink("win32")
+	assert 2 <= left and right <= 45 and right - left >= 30  # narrowed to fit in the icon, without its margins
+	assert bottom - top >= 17  # the digits are 20 pixels high
+	left_uia, right_uia, _, _ = ink("uia")
+	assert right_uia - left_uia < right - left
+	assert text_icon.text_icon("uia", (0, 0, 160))
 
 
 def test_process_events_click_on_an_item():
@@ -4321,9 +4430,9 @@ def test_menu_labels_with_the_keyboard_shortcuts(launcher):
 
 
 def test_tray_menu_label_of_the_backend(launcher, monkeypatch):
-	"""Tests the label of the backend in the tray menu: "Start backend win32" with uia, else "Stop backend win32"."""
+	"""Tests the label of the backend in the tray menu: "Switch backend to win32" with uia, and "... to uia" with win32."""
 	fake_recorder = types.SimpleNamespace(
-		mode="Info", smart_mode=False, backend_name="uia", keyboard_shortcuts=dict(DEFAULT_SHORTCUTS))
+		mode="Info", smart_mode=False, next_backend_name="win32", keyboard_shortcuts=dict(DEFAULT_SHORTCUTS))
 	monkeypatch.setattr(launcher, "recorder", fake_recorder, raising=False)
 	for name in ("icon_record", "icon_stop", "icon_play", "icon_search", "icon_light_on", "icon_monitor", "action_replay",
 	             "action_replay_file"):
@@ -4340,11 +4449,11 @@ def test_tray_menu_label_of_the_backend(launcher, monkeypatch):
 	tray.menu_actions_by_id = {option[3]: None for option in menu_options}
 	tray.prep_menu_icon = lambda icon: icon
 	tray.create_menu("menu", menu_options)
-	assert menu_options[4][:2] == ["Start backend win32\t\tCTRL+ALT+W", "icon_monitor"]
-	assert inserted[-5] == "Start backend win32\t\tCTRL+ALT+W"  # the items are inserted from the last one
-	fake_recorder.backend_name = "win32"
+	assert menu_options[4][:2] == ["Switch backend to win32\t\tCTRL+ALT+W", "icon_monitor"]
+	assert inserted[-5] == "Switch backend to win32\t\tCTRL+ALT+W"  # the items are inserted from the last one
+	fake_recorder.next_backend_name = "uia"
 	tray.create_menu("menu", menu_options)
-	assert menu_options[4][:2] == ["Stop backend win32\t\tCTRL+ALT+W", "icon_stop"]
+	assert menu_options[4][:2] == ["Switch backend to uia\t\tCTRL+ALT+W", "icon_monitor"]
 
 
 def test_splash_screen_displays_the_keyboard_shortcuts(launcher):
