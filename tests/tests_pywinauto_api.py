@@ -9,14 +9,17 @@ errors, so any old keyword (title, title_re, process, visible_only...) fails her
 
 import ctypes
 from ctypes import wintypes
+import os
 import pytest
 import pywinauto
 from pywinauto import findwindows
 from pywinauto_recorder import backends, core
-from pywinauto_recorder.player import _translate_pywinauto_kwargs, find_main_windows, UIPath, find
+from pywinauto_recorder.player import _translate_pywinauto_kwargs, connect_application, find_main_windows, UIPath, find
 
 UNLIKELY_NAME = "Pywinauto Recorder CI - no such window 9f3c2a"
 TEST_WINDOW_NAME = "Pywinauto Recorder CI - win32 window 5d1e"
+FIRST_MAIN_WINDOW_NAME = "Pywinauto Recorder CI - first main window 7b2c"
+SECOND_MAIN_WINDOW_NAME = "Pywinauto Recorder CI - second main window 7b2c"
 
 
 def test_pywinauto_1_0_is_installed():
@@ -57,6 +60,61 @@ def test_find_window_candidates_exact_and_regex():
 
 def test_find_main_windows():
 	assert isinstance(find_main_windows(), list)
+
+
+@pytest.fixture
+def two_main_windows():
+	"""
+	Creates two top level windows, like the main windows of an application, in a thread that processes their
+	messages, and destroys them at the end of the test. The second window is created last: it is in front of the first
+	one.
+
+	:return: The handles of the two windows
+	"""
+	import threading
+	import win32api
+	import win32con
+	import win32gui
+	windows = []
+	thread_ids = []
+	created = threading.Event()
+
+	def create_the_windows_and_process_their_messages():
+		thread_ids.append(win32api.GetCurrentThreadId())
+		try:
+			for name, position in ((FIRST_MAIN_WINDOW_NAME, 100), (SECOND_MAIN_WINDOW_NAME, 150)):
+				windows.append(win32gui.CreateWindowEx(
+					0, "STATIC", name, win32con.WS_OVERLAPPEDWINDOW | win32con.WS_VISIBLE, position, position, 300,
+					200, 0, 0, 0, None))
+		finally:
+			created.set()
+		win32gui.PumpMessages()
+		for window in windows:
+			win32gui.DestroyWindow(window)
+
+	thread = threading.Thread(target=create_the_windows_and_process_their_messages, daemon=True)
+	thread.start()
+	assert created.wait(10) and len(windows) == 2
+	try:
+		yield windows
+	finally:
+		win32api.PostThreadMessage(thread_ids[0], win32con.WM_QUIT, 0, 0)
+		thread.join(10)
+
+
+def test_connect_application_keeps_the_main_window_given_by_the_keywords(two_main_windows):
+	"""
+	Tests connect_application with an application that has two main windows: the main window of the application
+	returned is the window given by the keywords, a name or a handle, even when the other one is in front of it.
+	With only the process, it is one of the windows of the application.
+	"""
+	import win32process
+	first, second = two_main_windows
+	assert connect_application(title=FIRST_MAIN_WINDOW_NAME).native_window_handle == first
+	assert connect_application(name=SECOND_MAIN_WINDOW_NAME, timeout=5).native_window_handle == second
+	assert connect_application(handle=first).native_window_handle == first
+	top_window = connect_application(pid=os.getpid()).native_window_handle
+	assert win32process.GetWindowThreadProcessId(top_window)[1] == os.getpid()
 
 
 def test_find_elements_not_found():
