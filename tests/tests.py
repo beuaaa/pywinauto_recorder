@@ -1457,6 +1457,7 @@ class _FakeWin32Window:
 		self.visible, self.enabled, self.transparent_to_the_mouse = visible, enabled, transparent_to_the_mouse
 		self.destroyed = False
 		self.children = []  # in the Z order
+		self.tree_roots = None  # the roots of a tree view: _FakeTreeViewItem objects
 
 
 class _FakeWindowInfo:
@@ -1561,6 +1562,8 @@ class _FakeHwndWrapper:
 			raise RuntimeError("Invalid window handle: " + str(element_info.handle))  # like InvalidWindowHandle
 		self.element_info = element_info
 		self.handle = element_info.handle
+		if window.tree_roots is not None:
+			self.roots = lambda: list(window.tree_roots)  # like TreeViewWrapper.roots
 
 	def friendly_class_name(self):
 		return self.desktop.windows[self.handle].friendly_class
@@ -1597,6 +1600,43 @@ class _FakeHwndWrapper:
 		return "<wrapper " + str(self.handle) + ">"
 
 
+class _FakeTreeViewItem:
+	"""An item of the tree view of _FakeWin32Desktop, like common_controls._treeview_element of pywinauto."""
+
+	def __init__(self, desktop, text, children=(), lazy=False, never_visible=False):
+		self.desktop, self._text, self._children = desktop, text, list(children)
+		self.lazy, self.never_visible = lazy, never_visible  # lazy: the children are created by expand()
+		self.expanded = False
+		self.shown = False
+
+	def text(self):
+		return self._text
+
+	def children(self):
+		return [] if self.lazy and not self.expanded else list(self._children)
+
+	def expand(self):
+		self.expanded = True
+		self.desktop.tree_events.append(("expand", self._text))
+		return self
+
+	def ensure_visible(self):
+		self.shown = not self.never_visible
+		self.desktop.tree_events.append(("ensure_visible", self._text))
+		return self
+
+	def client_rect(self):
+		"""The rectangle of the text, in the client area of the tree view: None until ensure_visible."""
+		self.desktop.tree_events.append(("client_rect", self._text))
+		if not self.shown:
+			return None
+		top = 18 * self.desktop.tree_rows.index(self)
+		return types.SimpleNamespace(left=20, top=top, right=20 + 8 * len(self._text), bottom=top + 16)
+
+	def click(self, button="left", double=False):
+		self.desktop.tree_events.append(("click", self._text, button, double))
+
+
 class _FakeWin32Desktop:
 	"""
 	Replaces the windows of Windows, and the classes of pywinauto that read them, in the tests of the backend win32.
@@ -1630,6 +1670,15 @@ class _FakeWin32Desktop:
 		self.add(301, "", "Edit", "Edit", 300, (0, 30, 400, 300), pid=777)
 		self.add(400, "Sans titre - Bloc-notes", "Notepad", "Notepad", _DESKTOP_HANDLE, (500, 0, 900, 300), pid=778)
 		self.add(401, "", "Edit", "Edit", 400, (500, 30, 900, 300), pid=778)
+		self.tree_events = []
+		self.tree_rows = []
+		self.windows[103].tree_roots = [self.tree_item("PC-DE-TEST", [
+			self.tree_item("Cartes réseau", [
+				self.tree_item("Intel(R) Ethernet Connection I219-LM"), self.tree_item("WAN Miniport (IP)")]),
+			self.tree_item("Moniteurs", [
+				self.tree_item("Moniteur PnP générique"), self.tree_item("Moniteur PnP générique")]),
+			self.tree_item("Processeurs", [self.tree_item("Intel(R) Core(TM) i7-8650U")], lazy=True),
+			self.tree_item("Caché", never_visible=True)])]
 		for cls in (_FakeWindowInfo, _FakeHwndWrapper):
 			monkeypatch.setattr(cls, "desktop", self)
 		monkeypatch.setattr(backends, "Win32ElementInfo", _FakeWin32ElementInfo)
@@ -1638,7 +1687,8 @@ class _FakeWin32Desktop:
 		monkeypatch.setattr(backends, "findwindows", self)
 		monkeypatch.setattr(backends, "win32gui", types.SimpleNamespace(
 			WindowFromPoint=self.window_from_point, ScreenToClient=self.screen_to_client,
-			ChildWindowFromPointEx=self.child_window_from_point_ex, IsWindow=self.is_window))
+			ChildWindowFromPointEx=self.child_window_from_point_ex, IsWindow=self.is_window,
+			ClientToScreen=self.client_to_screen))
 		monkeypatch.setattr(PlayerSettings, "use_cache", False)
 		monkeypatch.setattr(PlayerSettings, "keep_block_elements", True)
 		for name in ("last_parent_element_info", "last_parent_element_info_path", "last_top_level_parent",
@@ -1646,6 +1696,15 @@ class _FakeWin32Desktop:
 			monkeypatch.setattr(core, name, None)
 		monkeypatch.setattr(core, "native_window_handle", None)
 		monkeypatch.setattr(core, "core_settings", core.CoreSettings())
+
+	def tree_item(self, text, children=(), **options):
+		item = _FakeTreeViewItem(self, text, children, **options)
+		self.tree_rows.append(item)  # a row of its own for each item, which gives the top of its rectangle
+		return item
+
+	def client_to_screen(self, handle, point):
+		left, top, _, _ = self.windows[handle].rect
+		return point[0] + left, point[1] + top
 
 	def add(self, handle, text, class_name, friendly_class, parent, rect, **options):
 		self.windows[handle] = _FakeWin32Window(handle, text, class_name, friendly_class, parent, rect, **options)
@@ -1903,6 +1962,84 @@ def test_win32_application_of(win32_desktop, monkeypatch):
 	backends.get_backend("uia").application_of(types.SimpleNamespace(element_info=types.SimpleNamespace(process_id=55)))
 	assert [(a.backend, a.allow_magic_lookup, a.process) for a in applications] == \
 		[("win32", False, 4321), ("uia", False, 55)]
+
+
+def test_parse_item_path():
+	"""Tests the levels of an item path: the texts, '*', the regular expressions and the indices #[n]."""
+	levels = backends.parse_item_path(r"*\Cartes réseau\RegEx: Intel.*#[1]")
+	assert [(text, pattern is not None, index) for text, pattern, index in levels] == \
+		[("*", False, None), ("Cartes réseau", False, None), ("RegEx: Intel.*", True, 1)]
+	with pytest.raises(ValueError, match="is not a non-empty string"):
+		backends.parse_item_path("")
+	with pytest.raises(ValueError, match="is not valid"):
+		backends.parse_item_path(r"*\RegEx: (")
+
+
+def test_win32_find_items(win32_desktop):
+	"""
+	Tests the items of a tree view of win32: the root designated by its text or by '*', the regular expressions, #[n]
+	among items of the same text, and the children created when their parent is expanded.
+	"""
+	with UIPath("Gestionnaire de périphériques||MMCMainFrame", backend="win32"):
+		item = player.find("*->||TreeView", item=r"*\Cartes réseau")
+		assert isinstance(item, backends.TreeItem)
+		assert item.path == "PC-DE-TEST\\Cartes réseau"
+		assert item.text() == "Cartes réseau"  # a method of the item of pywinauto
+		assert item.tree.handle == item.handle == 103
+		assert player.find("*->||TreeView", item=r"PC-DE-TEST\Cartes réseau\Intel(R) Ethernet Connection I219-LM").path \
+			== "PC-DE-TEST\\Cartes réseau\\Intel(R) Ethernet Connection I219-LM"
+		assert player.find("*->||TreeView", item=r"*\RegEx: Cartes\RegEx: WAN").path == \
+			"PC-DE-TEST\\Cartes réseau\\WAN Miniport (IP)"
+		monitors = win32_desktop.windows[103].tree_roots[0].children()[1].children()
+		assert player.find("*->||TreeView", item=r"*\Moniteurs\Moniteur PnP générique#[1]").item is monitors[1]
+		assert player.find("*->||TreeView", item=r"*\*\Moniteur PnP générique#[0]").item is monitors[0]
+		assert player.find("*->||TreeView", item=r"*\Processeurs\Intel(R) Core(TM) i7-8650U").text() == \
+			"Intel(R) Core(TM) i7-8650U"
+		assert player.exists("*->||TreeView", item=r"*\Moniteurs").text() == "Moniteurs"
+	assert ("expand", "Processeurs") in win32_desktop.tree_events  # its children are created when it is expanded
+
+
+def test_win32_items_not_found(win32_desktop, monkeypatch):
+	"""Tests the errors of item=: several items, no item, an element that is not a tree view, and the backend uia."""
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	with UIPath("Gestionnaire de périphériques||MMCMainFrame", backend="win32"):
+		with pytest.raises(FailedSearch, match=r"There are 2 items that match the item path(.|\n)*Add #\[n\]"):
+			player.find("*->||TreeView", item=r"*\Moniteurs\Moniteur PnP générique")
+		with pytest.raises(FailedSearch, match=r"No item found with the item path '\*\\Imprimantes'"):
+			player.find("*->||TreeView", item=r"*\Imprimantes", timeout=0.01)
+		assert player.exists("*->||TreeView", item=r"*\Imprimantes", timeout=0.01) is None
+	with pytest.raises(ValueError, match="the element is a 'Button', not a 'TreeView'"):
+		player.find("Propriétés||Dialog->OK||Button", backend="win32", item="*")
+	with pytest.raises(ValueError, match="With the backend 'uia', the items of a tree are elements"):
+		backends.get_backend("uia").find_items(object(), "*")
+
+
+def test_win32_click_on_an_item(win32_desktop, monkeypatch):
+	"""
+	Tests the clicks on the items: the tree view scrolls to show the item, and the mouse moves to the middle of its
+	text, in pixels of the screen. With duration=-1, the item is clicked with messages.
+	"""
+	targets, clicks = [], []
+	monkeypatch.setattr(player, "win32api_GetCursorPos", lambda: (0, 0))
+	monkeypatch.setattr(player, "_move", lambda x, y, xd, yd, duration=1, refresh_rate=25: targets.append((xd, yd)))
+	monkeypatch.setattr(player, "_win32api_mouse_click", lambda button, click_count: clicks.append((button, click_count)))
+	tree = win32_desktop.windows[103]
+	with UIPath("Gestionnaire de périphériques||MMCMainFrame", backend="win32"):
+		item = player.click("*->||TreeView", item=r"*\Cartes réseau\Intel(R) Ethernet Connection I219-LM", duration=0)
+		row = win32_desktop.tree_rows.index(item.item)
+		text_width = 8 * len("Intel(R) Ethernet Connection I219-LM")
+		assert targets == [(tree.rect[0] + 20 + text_width // 2, tree.rect[1] + 18 * row + 8)]
+		assert win32_desktop.tree_events[-2:] == [
+			("ensure_visible", "Intel(R) Ethernet Connection I219-LM"), ("client_rect", "Intel(R) Ethernet Connection I219-LM")]
+		player.right_click("*->||TreeView", item=r"*\Moniteurs\Moniteur PnP générique#[1]", duration=0)
+		player.click(item, duration=0)  # a TreeItem replaces the path
+		assert targets[-1] == targets[0]
+		assert clicks == [(player.ButtonLocation.left, 1), (player.ButtonLocation.right, 1), (player.ButtonLocation.left, 1)]
+		player.click("*->||TreeView", item=r"*\Moniteurs", duration=-1)
+	assert win32_desktop.tree_events[-1] == ("click", "Moniteurs", "left", False)
+	assert len(targets) == 3  # the click with messages does not move the mouse
+	with pytest.raises(RuntimeError, match="is not visible in its tree view"):
+		player.find("Gestionnaire de périphériques||MMCMainFrame->*->||TreeView", backend="win32", item=r"*\Caché").rectangle()
 
 
 ################################################################################################

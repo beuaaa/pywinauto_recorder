@@ -7,6 +7,8 @@ pytest.ini turns pywinauto's "[pywinauto>=0.7.0] Keyword is renamed" warnings in
 errors, so any old keyword (title, title_re, process, visible_only...) fails here.
 """
 
+import ctypes
+from ctypes import wintypes
 import pytest
 import pywinauto
 from pywinauto import findwindows
@@ -149,6 +151,77 @@ def test_the_paths_of_win32_find_the_windows_again(win32_test_window):
 	with UIPath(TEST_WINDOW_NAME + "||Static", backend="win32"):
 		assert find("OK||Button", timeout=5).handle == button
 		assert find("OK||Button", timeout=5).handle == button
+
+
+class _TVITEMEXW(ctypes.Structure):
+	"""TVITEMEXW of Windows: an item to insert in a tree view (the largest member of TVINSERTSTRUCTW)."""
+	_fields_ = [
+		("mask", wintypes.UINT), ("hItem", ctypes.c_void_p), ("state", wintypes.UINT), ("stateMask", wintypes.UINT),
+		("pszText", wintypes.LPWSTR), ("cchTextMax", ctypes.c_int), ("iImage", ctypes.c_int),
+		("iSelectedImage", ctypes.c_int), ("cChildren", ctypes.c_int), ("lParam", wintypes.LPARAM),
+		("iIntegral", ctypes.c_int), ("uStateEx", wintypes.UINT), ("hwnd", wintypes.HWND),
+		("iExpandedImage", ctypes.c_int), ("iReserved", ctypes.c_int)]
+
+
+class _TVINSERTSTRUCTW(ctypes.Structure):
+	"""TVINSERTSTRUCTW of Windows: the message TVM_INSERTITEMW inserts this item under hParent."""
+	_fields_ = [("hParent", ctypes.c_void_p), ("hInsertAfter", ctypes.c_void_p), ("item", _TVITEMEXW)]
+
+
+class _INITCOMMONCONTROLSEX(ctypes.Structure):
+	_fields_ = [("dwSize", wintypes.DWORD), ("dwICC", wintypes.DWORD)]
+
+
+def _create_tree_view(parent, items):
+	"""
+	Creates a tree view of win32 (SysTreeView32) in a window of this process, with items.
+
+	:param parent: The handle of the window
+	:param items: The items: a list of (text, children), where children is a list of items too
+	:return: The handle of the tree view
+	"""
+	import win32con
+	import win32gui
+	icc = _INITCOMMONCONTROLSEX(ctypes.sizeof(_INITCOMMONCONTROLSEX), 0x0002)  # ICC_TREEVIEW_CLASSES
+	ctypes.WinDLL("comctl32").InitCommonControlsEx(ctypes.byref(icc))
+	tree = win32gui.CreateWindowEx(
+		0, "SysTreeView32", "", win32con.WS_CHILD | win32con.WS_VISIBLE | 0x0007, 10, 50, 270, 100, parent, 0, 0, None)
+	send_message = ctypes.WinDLL("user32").SendMessageW  # a library object of its own: argtypes of its own
+	send_message.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+	send_message.restype = ctypes.c_void_p
+	tvi_last = -0xFFFE & ((1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 1)
+
+	def insert(items, parent_item):
+		for text, children in items:
+			insert_struct = _TVINSERTSTRUCTW(hParent=parent_item, hInsertAfter=tvi_last)
+			insert_struct.item.mask = 0x0001 | 0x0040  # TVIF_TEXT | TVIF_CHILDREN
+			insert_struct.item.pszText = text
+			insert_struct.item.cChildren = 1 if children else 0
+			item = send_message(tree, 0x1100 + 50, 0, ctypes.addressof(insert_struct))  # TVM_INSERTITEMW
+			assert item, "the item '" + text + "' is not inserted"
+			insert(children, item)
+
+	insert(items, None)  # under the root of the tree view (hParent NULL)
+	return tree
+
+
+def test_the_items_of_a_tree_view_of_win32(win32_test_window):
+	"""
+	Tests item= with a real tree view of win32 and pywinauto 1.0: the items are found by their item path, with '*',
+	the regular expressions and #[n], and the rectangle of an item is in the tree view.
+	"""
+	import win32gui
+	window, _ = win32_test_window
+	tree = _create_tree_view(window, [("Root", [("Child A", []), ("Child B", [("Leaf", [])]), ("Child B", [])])])
+	with UIPath(TEST_WINDOW_NAME + "||Static", backend="win32"):
+		item = find("||TreeView", item=r"Root\Child A", timeout=5)
+		assert isinstance(item, backends.TreeItem)
+		assert (item.path, item.text(), item.handle) == ("Root\\Child A", "Child A", tree)
+		assert find("||TreeView", item=r"*\Child B#[0]\Leaf", timeout=5).path == "Root\\Child B\\Leaf"
+		assert find("||TreeView", item=r"*\RegEx: Child B#[1]", timeout=5).item.text() == "Child B"
+		rectangle = item.rectangle()
+		left, top, right, bottom = win32gui.GetWindowRect(tree)
+		assert left <= rectangle.left < rectangle.right <= right and top <= rectangle.top < rectangle.bottom <= bottom
 
 
 def test_element_info_properties_used_by_recorder():
