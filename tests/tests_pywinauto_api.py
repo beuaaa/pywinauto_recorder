@@ -7,13 +7,16 @@ pytest.ini turns pywinauto's "[pywinauto>=0.7.0] Keyword is renamed" warnings in
 errors, so any old keyword (title, title_re, process, visible_only...) fails here.
 """
 
+import ctypes
+from ctypes import wintypes
 import pytest
 import pywinauto
 from pywinauto import findwindows
-from pywinauto_recorder import core
-from pywinauto_recorder.player import _translate_pywinauto_kwargs, find_main_windows
+from pywinauto_recorder import backends, core
+from pywinauto_recorder.player import _translate_pywinauto_kwargs, find_main_windows, UIPath, find
 
 UNLIKELY_NAME = "Pywinauto Recorder CI - no such window 9f3c2a"
+TEST_WINDOW_NAME = "Pywinauto Recorder CI - win32 window 5d1e"
 
 
 def test_pywinauto_1_0_is_installed():
@@ -61,15 +64,191 @@ def test_find_elements_not_found():
 
 
 def test_find_elements_keywords_accepted():
-	# Same keyword combinations as core.find_elements()
+	# Same keyword combinations as the backend uia (backends.UIABackend.find_elements), used by core.find_elements()
 	findwindows.find_elements(
 		name=UNLIKELY_NAME, control_type="Window", backend="uia", visible=True, parent=None, top_level_only=True)
 	findwindows.find_elements(
 		name_re=UNLIKELY_NAME, control_type="Window", backend="uia", visible=True, parent=None, top_level_only=True)
 
 
+@pytest.mark.parametrize("backend_name", backends.backend_names())
+def test_the_searches_of_the_backends_use_the_keywords_of_pywinauto_1_0(backend_name):
+	"""
+	Tests that the searches of the backends call pywinauto 1.0 with keywords it accepts: pywinauto raises an error for
+	an unknown keyword, and pytest.ini turns the "Keyword is renamed" warnings into errors.
+	"""
+	backend = backends.get_backend(backend_name)
+	assert backend.find_windows(name=UNLIKELY_NAME) == []
+	assert backend.find_windows(name_re=UNLIKELY_NAME + ".*", entry_type="Window") == []
+	assert isinstance(backend.find_windows(), list)
+	assert backend.find_elements(name=UNLIKELY_NAME, entry_type="Button") == []
+	assert backend.find_elements(name_re=UNLIKELY_NAME + ".*") == []
+
+
+def test_the_backend_win32_with_the_windows_of_the_session():
+	"""
+	Tests the backend win32 with the real windows: its wrappers, the entry of a window, the parent of a top level
+	window (the desktop, not its owner), and the search of the descendants of a window.
+	"""
+	backend = backends.get_backend("win32")
+	windows = backend.find_windows()
+	if not windows:
+		pytest.skip("No top level window in this session")
+	window = windows[0]
+	assert backends.backend_of(window) is backend
+	assert backends.backend_of(window.element_info) is backend
+	assert isinstance(window.element_info, backends.Win32ElementInfo)
+	assert backend.exists(window.element_info)
+	assert window.top_level_parent() == window
+	assert isinstance(backend.entry_name(window.element_info), str)
+	assert isinstance(backend.entry_type(window.element_info), str)
+	assert isinstance(core.get_wrapper_path(window), str)
+	assert backend.find_windows(handle=window.handle) == [window]
+	assert backend.find_elements(name=UNLIKELY_NAME, parent=window, top_level_only=False) == []
+	wrapper = backend.from_point(1, 1)
+	if wrapper is not None:
+		assert backends.backend_of(wrapper) is backend
+		assert isinstance(core.get_wrapper_path(wrapper), str)
+
+
+@pytest.fixture
+def win32_test_window():
+	"""
+	Creates a window of win32 with a button, for the tests of the backend win32 with real windows, and destroys them at
+	the end of the test.
+
+	:return: The handles of the window and of the button
+	"""
+	import win32con
+	import win32gui
+	window = win32gui.CreateWindowEx(
+		0, "STATIC", TEST_WINDOW_NAME, win32con.WS_OVERLAPPEDWINDOW | win32con.WS_VISIBLE, 100, 100, 300, 200, 0, 0, 0,
+		None)
+	try:
+		button = win32gui.CreateWindowEx(
+			0, "BUTTON", "OK", win32con.WS_CHILD | win32con.WS_VISIBLE | win32con.BS_PUSHBUTTON, 10, 10, 150, 30, window,
+			0, 0, None)
+		yield window, button
+	finally:
+		win32gui.DestroyWindow(window)  # and its button
+
+
+def test_the_paths_of_win32_find_the_windows_again(win32_test_window):
+	"""
+	Tests the backend win32 of the Player with real windows: the paths of a window and of its button, given by
+	get_wrapper_path, find them again with core.find_elements and in a UIPath block of the backend win32.
+	"""
+	window, button = win32_test_window
+	win32 = backends.get_backend("win32")
+	window_path = core.get_wrapper_path(win32.wrap(backends.Win32ElementInfo(window)))
+	button_path = core.get_wrapper_path(win32.wrap(backends.Win32ElementInfo(button)))
+	assert window_path == "win32::" + TEST_WINDOW_NAME + "||Static"
+	assert button_path == window_path + "->OK||Button"
+	assert [wrapper.handle for wrapper in core.find_elements(window_path)] == [window]
+	assert [wrapper.handle for wrapper in core.find_elements(button_path)] == [button]
+	assert [wrapper.handle for wrapper in core.find_elements("win32::RegEx: " + TEST_WINDOW_NAME + "||Static->*")] == \
+		[button]
+	with UIPath(TEST_WINDOW_NAME + "||Static", backend="win32"):
+		assert find("OK||Button", timeout=5).handle == button
+		assert find("OK||Button", timeout=5).handle == button
+
+
+class _TVITEMEXW(ctypes.Structure):
+	"""TVITEMEXW of Windows: an item to insert in a tree view (the largest member of TVINSERTSTRUCTW)."""
+	_fields_ = [
+		("mask", wintypes.UINT), ("hItem", ctypes.c_void_p), ("state", wintypes.UINT), ("stateMask", wintypes.UINT),
+		("pszText", wintypes.LPWSTR), ("cchTextMax", ctypes.c_int), ("iImage", ctypes.c_int),
+		("iSelectedImage", ctypes.c_int), ("cChildren", ctypes.c_int), ("lParam", wintypes.LPARAM),
+		("iIntegral", ctypes.c_int), ("uStateEx", wintypes.UINT), ("hwnd", wintypes.HWND),
+		("iExpandedImage", ctypes.c_int), ("iReserved", ctypes.c_int)]
+
+
+class _TVINSERTSTRUCTW(ctypes.Structure):
+	"""TVINSERTSTRUCTW of Windows: the message TVM_INSERTITEMW inserts this item under hParent."""
+	_fields_ = [("hParent", ctypes.c_void_p), ("hInsertAfter", ctypes.c_void_p), ("item", _TVITEMEXW)]
+
+
+class _INITCOMMONCONTROLSEX(ctypes.Structure):
+	_fields_ = [("dwSize", wintypes.DWORD), ("dwICC", wintypes.DWORD)]
+
+
+def _create_tree_view(parent, items):
+	"""
+	Creates a tree view of win32 (SysTreeView32) in a window of this process, with items.
+
+	:param parent: The handle of the window
+	:param items: The items: a list of (text, children), where children is a list of items too
+	:return: The handle of the tree view
+	"""
+	import win32con
+	import win32gui
+	icc = _INITCOMMONCONTROLSEX(ctypes.sizeof(_INITCOMMONCONTROLSEX), 0x0002)  # ICC_TREEVIEW_CLASSES
+	ctypes.WinDLL("comctl32").InitCommonControlsEx(ctypes.byref(icc))
+	tree = win32gui.CreateWindowEx(
+		0, "SysTreeView32", "", win32con.WS_CHILD | win32con.WS_VISIBLE | 0x0007, 10, 50, 270, 100, parent, 0, 0, None)
+	send_message = ctypes.WinDLL("user32").SendMessageW  # a library object of its own: argtypes of its own
+	send_message.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+	send_message.restype = ctypes.c_void_p
+	tvi_last = -0xFFFE & ((1 << (8 * ctypes.sizeof(ctypes.c_void_p))) - 1)
+
+	def insert(items, parent_item):
+		for text, children in items:
+			insert_struct = _TVINSERTSTRUCTW(hParent=parent_item, hInsertAfter=tvi_last)
+			insert_struct.item.mask = 0x0001 | 0x0040  # TVIF_TEXT | TVIF_CHILDREN
+			insert_struct.item.pszText = text
+			insert_struct.item.cChildren = 1 if children else 0
+			item = send_message(tree, 0x1100 + 50, 0, ctypes.addressof(insert_struct))  # TVM_INSERTITEMW
+			assert item, "the item '" + text + "' is not inserted"
+			insert(children, item)
+
+	insert(items, None)  # under the root of the tree view (hParent NULL)
+	return tree
+
+
+def test_the_items_of_a_tree_view_of_win32(win32_test_window):
+	"""
+	Tests item= with a real tree view of win32 and pywinauto 1.0: the items are found by their item path, with '*',
+	the regular expressions and #[n], and the rectangle of an item is in the tree view.
+	"""
+	import win32gui
+	window, _ = win32_test_window
+	tree = _create_tree_view(window, [("Root", [("Child A", []), ("Child B", [("Leaf", [])]), ("Child B", [])])])
+	with UIPath(TEST_WINDOW_NAME + "||Static", backend="win32"):
+		item = find("||TreeView", item=r"Root\Child A", timeout=5)
+		assert isinstance(item, backends.TreeItem)
+		assert (item.path, item.text(), item.handle) == ("Root\\Child A", "Child A", tree)
+		assert find("||TreeView", item=r"*\Child B#[0]\Leaf", timeout=5).path == "Root\\Child B\\Leaf"
+		assert find("||TreeView", item=r"*\RegEx: Child B#[1]", timeout=5).item.text() == "Child B"
+		# The window of the test belongs to this thread, which does not process its messages: Windows would take it
+		# for a window that does not respond (IsHungAppWindow), and ensure_visible would refuse to wait for it
+		win32gui.PumpWaitingMessages()
+		rectangle = item.rectangle()
+		left, top, right, bottom = win32gui.GetWindowRect(tree)
+		assert left <= rectangle.left < rectangle.right <= right and top <= rectangle.top < rectangle.bottom <= bottom
+
+
+def test_the_item_of_a_tree_view_of_win32_at_a_point(win32_test_window):
+	"""
+	Tests the item of a real tree view of win32 at a point, read by the Recorder with the messages of the tree view
+	(TVM_HITTEST, TVM_GETITEMW...): its item path, as the Recorder writes it, and the rectangle of its text.
+	"""
+	import win32gui
+	window, _ = win32_test_window
+	tree = _create_tree_view(window, [("Root", [("Child A", []), ("Child B", []), ("Child B", [])])])
+	win32 = backends.get_backend("win32")
+	tree_view = win32.wrap(backends.Win32ElementInfo(tree))
+	with UIPath(TEST_WINDOW_NAME + "||Static", backend="win32"):
+		second_child_b = find("||TreeView", item=r"*\Child B#[1]", timeout=5)  # Root is expanded
+	win32gui.PumpWaitingMessages()  # see test_the_items_of_a_tree_view_of_win32
+	rectangle = second_child_b.rectangle()
+	item = win32.item_from_point(tree_view, *rectangle.mid_point())
+	assert (item.path, item.exact) == (r"*\Child B#[1]", False)
+	assert (item.rectangle.left, item.rectangle.top, item.rectangle.right, item.rectangle.bottom) == (
+		rectangle.left, rectangle.top, rectangle.right, rectangle.bottom)
+
+
 def test_element_info_properties_used_by_recorder():
-	windows = core.desktop.windows()
+	windows = backends.get_backend("uia").desktop.windows()
 	if not windows:
 		pytest.skip("No top level window in this session")
 	element_info = windows[0].element_info

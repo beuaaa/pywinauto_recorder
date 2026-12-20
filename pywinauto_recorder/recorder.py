@@ -13,7 +13,6 @@ import win32con
 import win32gui
 import win32process
 from threading import Event, Thread
-import pywinauto
 import overlay_arrows_and_more as oaam
 import keyboard
 import mouse
@@ -24,12 +23,15 @@ import codecs
 from pathlib import Path
 from .core import path_separator, type_separator, Strategy, is_int, \
 	get_wrapper_path, get_entry_list, get_entry, get_sorted_rectangles, \
-	read_config_file, set_window_filtering, SPECIAL_CHARACTERS, ABSOLUTE_PATH_SUFFIX, COMError
+	read_config_file, set_window_filtering, SPECIAL_CHARACTERS, ABSOLUTE_PATH_SUFFIX, COMError, split_backend_prefix, \
+	is_regex_entry
 from .core import find_elements as not_ttl_cached_find_elements
+from .backends import DEFAULT_BACKEND, get_backend, backend_of, backend_names
 from .player import playback, find_cache_clear
 from .settings import DEFAULT_OUTPUT_FOLDER
 from .keyboard_shortcuts import ACTIONS, DEFAULT_SHORTCUTS, parse_shortcut
 from .colors import DEFAULT_COLORS, DEFAULT_TRANSPARENCIES, check_color, check_transparency, overlay_color
+from .text_icon import text_icon
 from cachetools import func
 
 
@@ -46,12 +48,15 @@ def find_elements(full_element_path=None, window_handle=None):
 
 __all__ = ['Recorder']
 
-ElementEvent = namedtuple('ElementEvent', ['strategy', 'rectangle', 'path'])
+# The item of an event is the item of the element under the mouse cursor, like the item of a tree view of win32 (see
+# backends.ItemAtPoint), or None: the script gives its item path to the argument item= of the Player, and the position
+# of a click is in the rectangle of the item.
+ElementEvent = namedtuple('ElementEvent', ['strategy', 'rectangle', 'path', 'item'], defaults=(None,))
 SendKeysEvent = namedtuple('SendKeysEvent', ['line'])
 MouseWheelEvent = namedtuple('MouseWheelEvent', ['delta'])
 DragAndDropEvent = namedtuple('DragAndDropEvent', ['path', 'dx1', 'dy1', 'path2', 'dx2', 'dy2'])
-ClickEvent = namedtuple('ClickEvent', ['button', 'click_count', 'path', 'dx', 'dy', 'time'])
-FindEvent = namedtuple('FindEvent', ['path', 'dx', 'dy', 'time'])
+ClickEvent = namedtuple('ClickEvent', ['button', 'click_count', 'path', 'dx', 'dy', 'time', 'item'], defaults=(None,))
+FindEvent = namedtuple('FindEvent', ['path', 'dx', 'dy', 'time', 'item'], defaults=(None,))
 MenuEvent = namedtuple('MenuEvent', ['path', 'menu_path'])
 
 
@@ -113,6 +118,82 @@ def _relative_coordinates(dx, dy, relative_coordinate_mode):
 	if relative_coordinate_mode and float(str_dx) != 0 and float(str_dy) != 0:
 		return '%(' + str_dx + ',' + str_dy + ')'
 	return ''
+
+
+def _ui_path_line(window_entry):
+	"""
+	Returns the line of the UIPath block of a window in a script: a window of another backend than the default one has
+	the prefix of its backend in the recorded paths, like "win32::Device Manager||MMCMainFrame" (see
+	core.add_backend_prefix), and the argument backend= in the script.
+
+	:param window_entry: The first entry of a recorded path, with the prefix of its backend
+	:return: The line, like 'with UIPath(u"Device Manager||MMCMainFrame", backend="win32"):\\n'
+	"""
+	backend_name, window_entry = split_backend_prefix(window_entry)
+	line = 'with UIPath(u"' + _escape_special_char(window_entry) + '"'
+	if backend_name != DEFAULT_BACKEND:
+		line += ', backend="' + backend_name + '"'
+	return line + '):\n'
+
+
+def _item_argument(item):
+	"""
+	Returns the argument item= of a function of the Player in a script, for the item of an event (see
+	backends.ItemAtPoint), or '' if the event has no item. The item path is written in a raw string, like in the
+	documentation, unless it cannot be: r"*\\Keyboards\\Standard PS/2 Keyboard".
+	"""
+	if item is None:
+		return ''
+	path = item.path
+	if '"' in path or path.endswith('\\') or any(character < ' ' for character in path):
+		return ', item=u"' + _escape_special_char(path) + '"'
+	return ', item=r"' + path + '"'
+
+
+def _position_in_item(item, dx, dy):
+	"""
+	Returns the position of a click in an item written after the path of its element, like '%(-130.00,0.00)', when it
+	is required: a click on the button that expands an item, or on its check box, does not do what a click on its text
+	does (see backends.ItemAtPoint). Otherwise, '' is returned: the position is written in relative coordinate mode
+	only.
+	"""
+	if item is None or not item.exact:
+		return ''
+	str_dx, str_dy = "{:.2f}".format(round(dx * 100, 2)), "{:.2f}".format(round(dy * 100, 2))
+	if float(str_dx) == 0 and float(str_dy) == 0:
+		return ''
+	return '%(' + str_dx + ',' + str_dy + ')'
+
+
+def _backend_of_the_call(paths, common_path):
+	"""
+	Returns the backend given to the function of the Player that replays an event, with the argument backend=, or None.
+
+	The paths relative to the UIPath blocks have the backend of the blocks. The other paths, written as full paths or as
+	absolute paths (see _get_element_argument), have their own backend: when they all have the same backend, which is
+	not the default one, and the relative paths have it too, the function gets this backend, and these paths are written
+	without its prefix. Otherwise, these paths keep the prefix of their backend, like "win32::" (see
+	core.add_backend_prefix): the backend of the recorder may be switched during a drag and drop.
+
+	:param paths: The full paths of the event
+	:param common_path: The common path of the UIPath blocks, or ''
+	:return: The name of the backend, or None
+	"""
+	relative_paths = [path for path in paths if common_path and _is_under(path, common_path)]
+	backend_names_of_the_others = {split_backend_prefix(path)[0] for path in paths if path not in relative_paths}
+	if len(backend_names_of_the_others) != 1:
+		return None
+	backend_name = backend_names_of_the_others.pop()
+	if backend_name == DEFAULT_BACKEND:
+		return None
+	if relative_paths and split_backend_prefix(common_path)[0] != backend_name:
+		return None
+	return backend_name
+
+
+def _backend_argument(backend_name):
+	"""Returns the argument backend= of a function of the Player in a script (see _backend_of_the_call), or ''."""
+	return '' if backend_name is None else ', backend="' + backend_name + '"'
 
 
 _USER_EVENT_TYPES = (DragAndDropEvent, ClickEvent, FindEvent, MenuEvent)
@@ -210,7 +291,7 @@ def _get_uipath_lines(common_path, common_window, common_region):
 	entry_list = get_entry_list(common_path)
 	if entry_list[0] != common_window:
 		common_window = entry_list[0]
-		lines += '\nwith UIPath(u"' + _escape_special_char(common_window) + '"):\n'
+		lines += '\n' + _ui_path_line(common_window)
 	region = path_separator.join(entry_list[1:])
 	if region != common_region and region:
 		common_region = region
@@ -220,7 +301,7 @@ def _get_uipath_lines(common_path, common_window, common_region):
 	return lines, common_window, common_region
 
 
-def _get_element_argument(path, dx, dy, common_path, relative_coordinate_mode):
+def _get_element_argument(path, dx, dy, common_path, relative_coordinate_mode, item=None, backend_name=None):
 	"""
 	Returns the path of an element written in the script: relative to common_path, followed by the relative coordinates.
 
@@ -233,13 +314,19 @@ def _get_element_argument(path, dx, dy, common_path, relative_coordinate_mode):
 	:param dy: The vertical relative coordinate of the click (see _relative_coordinates)
 	:param common_path: The common path of the UIPath blocks, or ''
 	:param relative_coordinate_mode: True if the relative coordinates are written
+	:param item: The item of a click (see backends.ItemAtPoint), or None: the position of a click on the button of an
+		item, or on its check box, is always written (see _position_in_item)
+	:param backend_name: The backend given to the function of the Player (see _backend_of_the_call), or None: a full
+		path or an absolute path of this backend is written without the prefix of its backend
 	:return: The text written between the quotes of the argument
 	"""
-	coordinates = _relative_coordinates(dx, dy, relative_coordinate_mode)
+	coordinates = _position_in_item(item, dx, dy) or _relative_coordinates(dx, dy, relative_coordinate_mode)
+	if common_path and _is_under(path, common_path):
+		return _escape_special_char(_get_relative_path(common_path, path)) + coordinates
+	if backend_name is not None:
+		path = _without_backend_prefix(path)
 	if not common_path:
 		return _escape_special_char(path) + coordinates
-	if _is_under(path, common_path):
-		return _escape_special_char(_get_relative_path(common_path, path)) + coordinates
 	return _escape_special_char(_get_absolute_path(path)) + coordinates + ABSOLUTE_PATH_SUFFIX
 
 
@@ -259,14 +346,22 @@ def _get_script_line(event, common_path, relative_coordinate_mode):
 	if isinstance(event, MenuEvent):
 		return 'menu_click(u"' + _escape_special_char(event.menu_path) + '")\n'
 	if isinstance(event, DragAndDropEvent):
-		return 'drag_and_drop(u"' + \
-			_get_element_argument(event.path, event.dx1, event.dy1, common_path, relative_coordinate_mode) + '", u"' + \
-			_get_element_argument(event.path2, event.dx2, event.dy2, common_path, relative_coordinate_mode) + '")\n'
-	argument = _get_element_argument(event.path, event.dx, event.dy, common_path, relative_coordinate_mode)
+		backend_name = _backend_of_the_call([event.path, event.path2], common_path)
+		return 'drag_and_drop(u"' + _get_element_argument(
+			event.path, event.dx1, event.dy1, common_path, relative_coordinate_mode, backend_name=backend_name) + \
+			'", u"' + _get_element_argument(
+				event.path2, event.dx2, event.dy2, common_path, relative_coordinate_mode, backend_name=backend_name) + \
+			'"' + _backend_argument(backend_name) + ')\n'
+	backend_name = _backend_of_the_call([event.path], common_path)
+	arguments = '"' + _item_argument(event.item) + _backend_argument(backend_name) + ')\n'
 	if isinstance(event, ClickEvent):
+		argument = _get_element_argument(
+			event.path, event.dx, event.dy, common_path, relative_coordinate_mode, event.item, backend_name)
 		button = '' if event.button == 'left' else event.button + '_'
-		return ['', '', 'double_', 'triple_'][event.click_count] + button + 'click(u"' + argument + '")\n'
-	return 'wrapper = find(u"' + argument + '")\n'  # FindEvent
+		return ['', '', 'double_', 'triple_'][event.click_count] + button + 'click(u"' + argument + arguments
+	argument = _get_element_argument(
+		event.path, event.dx, event.dy, common_path, relative_coordinate_mode, backend_name=backend_name)
+	return 'wrapper = find(u"' + argument + arguments  # FindEvent
 
 
 def _clean_events(events, released_modifiers=()):
@@ -441,6 +536,19 @@ def _contains(rectangle, position):
 	return rectangle is not None and rectangle.left <= x < rectangle.right and rectangle.top <= y < rectangle.bottom
 
 
+def _is_at(element_event, position):
+	"""
+	Returns True if the element of an element event is at a position: its rectangle contains the position and, if the
+	event has an item, like an item of a tree view of win32, the position is on the line of the item. When the mouse
+	moves quickly from an item to another one, the last element event before a click may be the one of the previous
+	item.
+	"""
+	if not _contains(element_event.rectangle, position):
+		return False
+	item = element_event.item
+	return item is None or item.rectangle.top <= position[1] < item.rectangle.bottom
+
+
 def _is_descendant(path, ancestor_path):
 	"""
 	Returns True if a path is the path of a descendant of the element of ancestor_path.
@@ -596,9 +704,9 @@ def _find_element_event_at(element_events_before, element_events_after, position
 	:param position: The position of the mouse cursor
 	:return: The element event, or None if none contains the position
 	"""
-	element_event = next((e for e in element_events_before if _contains(e.rectangle, position)), None)
+	element_event = next((e for e in element_events_before if _is_at(e, position)), None)
 	for e in element_events_after:
-		if _contains(e.rectangle, position) and (element_event is None or _is_descendant(e.path, element_event.path)):
+		if _is_at(e, position) and (element_event is None or _is_descendant(e.path, element_event.path)):
 			element_event = e
 	return element_event
 
@@ -644,10 +752,13 @@ def _click_event(events, i_press, i, click_count, threshold):
 	if element_event is None:
 		return None
 	x, y = _position_at(events, i_press)
-	dx, dy = _compute_dx_dy(x, y, element_event.rectangle)
+	item = element_event.item
+	# The position of a click on an item is in the item: the Player clicks in the item given by item=
+	dx, dy = _compute_dx_dy(x, y, element_event.rectangle if item is None else item.rectangle)
 	release = events[i]
 	return ClickEvent(
-		button=release.button, click_count=click_count, path=element_event.path, dx=dx, dy=dy, time=release.time)
+		button=release.button, click_count=click_count, path=element_event.path, dx=dx, dy=dy, time=release.time,
+		item=item)
 
 
 def _drag_and_drop_event(events, i_press, i, threshold):
@@ -725,7 +836,22 @@ def _split_reference_path(path):
 	str_name, str_type, y_x, _ = get_entry(entry_list[-1])
 	if y_x is None or is_int(y_x[0]):
 		return path, None, None
+	if is_regex_entry(entry_list[-1]):
+		str_name = "RegEx: " + str_name  # removed by get_entry, like "RegEx: .*" for an edit box of win32
 	return path_separator.join(entry_list[:-1] + [str_name + type_separator + str_type]), y_x[0], y_x[1]
+
+
+def _without_backend_prefix(path):
+	"""
+	Returns a full path without the prefix of its backend, like "win32::" (see core.add_backend_prefix), nor the one of
+	the path of its reference element (Strategy.array_1d): the argument backend= of the function of the Player gives
+	the backend (see _backend_of_the_call).
+	"""
+	element_path, reference_path, x = _split_reference_path(path)
+	element_path = split_backend_prefix(element_path)[1]
+	if reference_path is None:
+		return element_path
+	return element_path + "#[" + split_backend_prefix(reference_path)[1] + "," + str(x) + "]"
 
 
 def _is_under(path, common_path):
@@ -1202,6 +1328,46 @@ def _overlay_add_mode_icon(main_overlay, hicon, x, y):
 		geometry=oaam.Shape.image, hicon=hicon, x=int(x+2), y=int(y+2))
 
 
+_BACKEND_NAME_COLOR = (0, 0, 160)
+"""The color of the name of the backend in its icon: dark blue."""
+
+_backend_icons = {}
+"""The icons of the names of the backends, by name: None when the icon cannot be created (see _backend_icon)."""
+
+
+def _backend_icon(backend_name):
+	"""
+	Returns the icon of the name of a backend, created once by name: its letters are bold, high and narrow (see
+	text_icon.text_icon). The texts of overlay_arrows_and_more have the normal weight and the width of their font.
+
+	:param backend_name: The name of the backend, like 'win32'
+	:return: The handle of the icon, or None if it cannot be created
+	"""
+	if backend_name not in _backend_icons:
+		try:
+			_backend_icons[backend_name] = text_icon(backend_name, _BACKEND_NAME_COLOR)
+		except Exception as error:  # an error of Windows
+			print("The icon of the backend '" + backend_name + "' cannot be created: " + repr(error))
+			_backend_icons[backend_name] = None
+	return _backend_icons[backend_name]
+
+
+def _overlay_add_backend_icon(main_overlay, backend_name, x, y):
+	"""
+	It draws the name of the backend of the Recorder, like 'uia' or 'win32', in a square like the icons of the modes:
+	it is always drawn, next to them (see Recorder.backend_name).
+	"""
+	hicon = _backend_icon(backend_name)
+	if hicon:
+		_overlay_add_mode_icon(main_overlay, hicon, x, y)
+		return
+	# Without its icon, the name is written with a font of overlay_arrows_and_more, in a square like the icons
+	main_overlay.add(
+		geometry=oaam.Shape.rectangle, x=x, y=y, width=52, height=52, color=(0, 0, 0), thickness=1,
+		brush=oaam.Brush.solid, brush_color=(255, 255, 254), text=backend_name, font_size=18,
+		text_color=_BACKEND_NAME_COLOR)
+
+
 HOTKEY_RECORD = DEFAULT_SHORTCUTS['record']
 """Default keyboard shortcut that starts or stops the recording (see Recorder.keyboard_shortcuts)."""
 HOTKEY_SMART_MODE = DEFAULT_SHORTCUTS['smart_mode']
@@ -1213,6 +1379,9 @@ HOTKEY_COPY_CODE = DEFAULT_SHORTCUTS['copy_code']
 Default keyboard shortcut that copies the Python code finding the element to the clipboard (see
 Recorder.keyboard_shortcuts).
 """
+HOTKEY_BACKEND = DEFAULT_SHORTCUTS['backend']
+"""Default keyboard shortcut that switches the backend, from uia to win32 and back (see Recorder.keyboard_shortcuts)."""
+
 
 QUIT_TIMEOUT = 10
 """Maximum duration, in seconds, of the wait for the end of the loop of the recorder when it quits."""
@@ -1442,7 +1611,8 @@ class Recorder(Thread):
 		self._window_filtering_version = 0
 		"""It changes with the window filtering: the elements under the mouse cursor are searched again."""
 		self.main_overlay = oaam.Overlay(transparency=DEFAULT_TRANSPARENCIES['frames'] / 100.0)
-		self.desktop = pywinauto.Desktop(backend='uia', allow_magic_lookup=False)
+		self.backend = get_backend()
+		"""The backend that finds the elements under the mouse cursor (see backends)."""
 		self.daemon = True
 		self.event_list = []
 		self._copy_count = 0
@@ -1488,6 +1658,13 @@ class Recorder(Thread):
 				geometry=oaam.Shape.rectangle, x=x, y=y, width=width, height=height,
 				thickness=0, color=(0, 128, 0), brush=oaam.Brush.solid, brush_color=color)
 		
+	def __overlay_add_item_rectangle(self, item_rectangle, color):
+		"""It draws a thin frame around the item of an element, like the item of a tree view under the mouse cursor."""
+		r = item_rectangle
+		self.main_overlay.add(
+			geometry=oaam.Shape.rectangle, x=r.left, y=r.top, width=r.width(), height=r.height(), thickness=2,
+			color=color)
+
 	def __find_unique_element_array_1d(self, wrapper_rectangle, elements, wrapper_path):
 		"""
 		Searches a reference element for the element under the mouse cursor (Strategy.array_1d, used in Smart mode).
@@ -1517,13 +1694,13 @@ class Recorder(Thread):
 		previous_wrapper_path2 = None
 		while xx > 0:  # TODO: limiter la recherche à la fenêtre courante
 			xx = xx - 9
-			wrapper2 = self.desktop.from_point(xx, yy)
+			wrapper2 = self.backend.from_point(xx, yy)
 			if wrapper2 is None:
 				continue
 			wrapper2_rectangle = wrapper2.rectangle()
 			if wrapper2_rectangle.height() > wrapper_rectangle.height() * 2:
 				continue
-			wrapper_path2 = get_wrapper_path(wrapper2)
+			wrapper_path2 = get_wrapper_path(wrapper2, recorded=True)
 			if not wrapper_path2 or wrapper_path2 == previous_wrapper_path2 or get_entry_list(wrapper_path2)[0] != window_title:
 				continue
 			previous_wrapper_path2 = wrapper_path2
@@ -1611,18 +1788,20 @@ class Recorder(Thread):
 			self._copy_count = 2
 			x, y = win32api.GetCursorPos()
 			l_e_e = self.last_element_event
-			dx, dy = _compute_dx_dy(x, y, l_e_e.rectangle)
+			item = l_e_e.item  # the item under the mouse cursor, found with item=
+			dx, dy = _compute_dx_dy(x, y, l_e_e.rectangle if item is None else item.rectangle)
 			i = l_e_e.path.find(path_separator)
-			window_title = l_e_e.path[0:i]
+			# The window itself, like a window of win32 under the mouse cursor on its title bar, has no path separator
+			window_title = l_e_e.path if i == -1 else l_e_e.path[0:i]
 			p = _get_relative_path(window_title, l_e_e.path)
-			code = 'with UIPath(u"' + _escape_special_char(window_title) + '"):\n'
+			code = _ui_path_line(window_title)
 			code += '\twrapper = find(u"' + _escape_special_char(p)
 			code += _relative_coordinates(dx, dy, self.relative_coordinate_mode)
-			code += '")\n'
+			code += '"' + _item_argument(item) + ')\n'
 			code += '\twrapper.draw_outline()\n'
 			pyperclip.copy(code)
 			if self.event_list and self.mode == RecorderMode.RECORD:
-				self.event_list.append(FindEvent(path=l_e_e.path, dx=dx, dy=dy, time=time.time()))
+				self.event_list.append(FindEvent(path=l_e_e.path, dx=dx, dy=dy, time=time.time(), item=item))
 				
 	def __key_on(self, e):
 		if self.mode == RecorderMode.PLAY:
@@ -1644,6 +1823,8 @@ class Recorder(Thread):
 			self.__display_found_element_by_key()
 		elif action == 'element_info':
 			self.__start_stop_displaying_info_by_key()
+		elif action == 'backend':
+			self.switch_backend()
 		elif self.mode == RecorderMode.RECORD and not _is_window_of_this_process(foreground_window):
 			self.event_list.append(e)
 
@@ -1731,7 +1912,7 @@ class Recorder(Thread):
 		if position is None:
 			time.sleep(0.1)  # same pace as a loop
 			return
-		wrapper = self.desktop.from_point(*position)
+		wrapper = self.backend.from_point(*position)
 		if wrapper is None:
 			time.sleep(0.01)
 			return
@@ -1743,7 +1924,7 @@ class Recorder(Thread):
 			self.main_overlay.refresh()
 			time.sleep(0.1)  # same pace as a loop
 			return
-		wrapper_path = get_wrapper_path(wrapper)
+		wrapper_path = get_wrapper_path(wrapper, recorded=True)
 		if not wrapper_path:
 			time.sleep(0.01)
 			return
@@ -1761,7 +1942,13 @@ class Recorder(Thread):
 			return
 		search.unique_wrapper_path = unique_wrapper_path
 		if unique_wrapper_path is not None:
-			self.last_element_event = ElementEvent(strategy, wrapper_rectangle, unique_wrapper_path)
+			# The item of the element under the mouse cursor, like the item of a tree view of win32: it is not an
+			# element, the script designates it with item=. The backend may have been switched since from_point.
+			item = backend_of(wrapper).item_from_point(wrapper, *(self.__cursor_position() or position))
+			if item is not None:
+				frame_color = 'unique_element' if strategy is Strategy.unique_path else 'array_element'
+				self.__overlay_add_item_rectangle(item.rectangle, self._frame_color(frame_color))
+			self.last_element_event = ElementEvent(strategy, wrapper_rectangle, unique_wrapper_path, item)
 			if self.event_list and self.mode == RecorderMode.RECORD:
 				self.event_list.append(self.last_element_event)
 		self.__display_mode_icons(i)
@@ -1825,9 +2012,29 @@ class Recorder(Thread):
 			self.__overlay_add_bold_rectangle(rectangle, color=self._frame_color('same_path_elements'))
 		return Strategy.unique_path, None, wrapper_rectangle in rectangles
 
+	def __wait_in_mode(self, mode, hicon, pause):
+		"""
+		It waits while the Recorder is in a mode where it does not search the elements, "Stop" or "Play": the icon of
+		the mode and the name of the backend are drawn, again when the backend is switched.
+
+		:param mode: The mode
+		:param hicon: The icon of the mode
+		:param pause: The time between two checks of the mode and of the backend, in seconds
+		"""
+		backend_name = None
+		while self.mode == mode:
+			if self.backend.name != backend_name:
+				backend_name = self.backend.name
+				self.main_overlay.clear_all()
+				_overlay_add_mode_icon(self.main_overlay, hicon, 10, 10)
+				_overlay_add_backend_icon(self.main_overlay, backend_name, 70, 10)
+				self.main_overlay.refresh()
+			time.sleep(pause)
+
 	def __display_mode_icons(self, i):
 		"""
-		Displays the icons of the modes of the recorder, and waits while the recorder is stopped or replays a script.
+		Displays the icons of the modes of the recorder, and the name of its backend, and waits while the recorder is
+		stopped or replays a script.
 
 		:param i: The number of the loop, displayed by the progress icon
 		"""
@@ -1837,20 +2044,15 @@ class Recorder(Thread):
 			nb_icons += 1
 		elif self.mode == RecorderMode.STOP:
 			self.element_info_tooltip.hide()
-			self.main_overlay.clear_all()
-			_overlay_add_mode_icon(self.main_overlay, IconSet.hicon_stop, 10, 10)
-			self.main_overlay.refresh()
-			while self.mode == RecorderMode.STOP:
-				time.sleep(0.1)
+			self.__wait_in_mode(RecorderMode.STOP, IconSet.hicon_stop, 0.1)
 		elif self.mode == RecorderMode.PLAY:
 			self.element_info_tooltip.hide()
-			self.main_overlay.clear_all()
-			_overlay_add_mode_icon(self.main_overlay, IconSet.hicon_play, 10, 10)
-			self.main_overlay.refresh()
-			while self.mode == RecorderMode.PLAY:
-				time.sleep(1.0)
+			self.__wait_in_mode(RecorderMode.PLAY, IconSet.hicon_play, 1.0)
 		if self.mode in (RecorderMode.RECORD, RecorderMode.INFO):
 			_overlay_add_progress_icon(self.main_overlay, i, 10 + 60 * nb_icons, 10)
+			nb_icons += 1
+			# The name of the backend is always drawn, at the same place in a mode
+			_overlay_add_backend_icon(self.main_overlay, self.backend.name, 10 + 60 * nb_icons, 10)
 			nb_icons += 1
 		if self.mode == RecorderMode.INFO:
 			self.element_info_tooltip.show()
@@ -1949,6 +2151,33 @@ class Recorder(Thread):
 		find_elements.cache_clear()
 		find_cache_clear()
 		self._window_filtering_version += 1
+
+	@property
+	def backend_name(self):
+		"""
+		The name of the backend that finds the elements under the mouse cursor: 'uia', the default backend, or 'win32'
+		(see backends). It is drawn next to the icons of the modes. The recorded paths of win32 begin with "win32::",
+		and the script gives backend="win32" to their UIPath blocks. The keyboard shortcut of the action 'backend', and
+		the tray menu, switch it (see switch_backend).
+
+		:raises ValueError: if there is no backend of this name
+		"""
+		return self.backend.name
+
+	@backend_name.setter
+	def backend_name(self, value):
+		self.backend = get_backend(value)
+		self.element_info_tooltip.set_backend(self.backend.name)  # the tooltip displays the elements of this backend
+
+	@property
+	def next_backend_name(self):
+		"""The name of the backend that switch_backend selects: the next one in backends.backend_names(), or the first."""
+		names = backend_names()
+		return names[(names.index(self.backend_name) + 1) % len(names)]
+
+	def switch_backend(self):
+		"""It switches the backend that finds the elements under the mouse cursor: from 'uia' to 'win32', and back."""
+		self.backend_name = self.next_backend_name
 
 	@property
 	def process_menu_click_mode(self):

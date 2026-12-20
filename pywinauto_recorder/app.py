@@ -432,6 +432,7 @@ class TrayIcons(object):
 		self.folder_with_contents = str(folder / "folder-with-contents.ico")
 		self.search = str(folder / "search.ico")
 		self.light_on = str(folder / "light-on.ico")
+		self.monitor = str(folder / "monitor.ico")
 		self.settings = str(folder / "settings.ico")
 		self.check = str(folder / "check.ico")
 		self.cross = str(folder / "cross.ico")
@@ -670,6 +671,11 @@ def build_menu(recorder, replay, icons):
 				("Stop" if recorder.smart_mode else "Start") + " Smart mode", shortcut('smart_mode'), "\t\t"),
 			lambda: icons.stop if recorder.smart_mode else icons.light_on,
 			action=lambda tray: setattr(recorder, "smart_mode", not recorder.smart_mode), enabled=no_replay),
+		# The item selects the next backend, like "win32" when the backend is "uia": the name of the backend that finds
+		# the elements is drawn next to the icons of the modes
+		MenuItem(
+			lambda: menu_label("Switch backend to " + recorder.next_backend_name, shortcut('backend'), "\t\t"),
+			icons.monitor, action=lambda tray: recorder.switch_backend(), enabled=no_replay),
 		MENU_SEPARATOR,
 		MenuItem("Open output folder", icons.folder_with_contents, action=lambda tray: open_output_folder(recorder)),
 		MenuItem("Start replaying a file", icons.play, action=lambda tray: replay.start_file(), enabled=no_replay),
