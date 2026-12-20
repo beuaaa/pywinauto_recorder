@@ -1953,6 +1953,11 @@ _PYWINAUTO_RENAMED_KWARGS = {
 	'enabled_only': 'enabled',
 }
 
+# Keywords of connect_application() that do not designate a window: they find the process of the application or wait
+# for it, and the backend is the one of the application. The other keywords (name, name_re, handle...) designate its
+# main window.
+_CONNECT_ONLY_KWARGS = ('pid', 'path', 'timeout', 'retry_interval', 'backend')
+
 
 def _translate_pywinauto_kwargs(kwargs):
 	"""
@@ -1993,7 +1998,10 @@ def connect_application(**kwargs):
 	:param exclude_main_windows: A list of main windows to exclude from the search. This list could come from `find_main_windows`.
 		All windows in this list will be excluded to find the main window of the application to be connected.
 
-	:return: Returns a UIApplication object representing the connected application.
+	:return: Returns a UIApplication object representing the connected application. Its main window, which
+		focus_on_application brings to the foreground, is the window given by handle or by the search keywords (name,
+		name_re...): an application can have several main windows. With only pid or path, it is the top window of the
+		application.
 
 	.. seealso::
 		:func:`pywinauto.findwindows.find_elements` - the keyword arguments that
@@ -2026,9 +2034,13 @@ def connect_application(**kwargs):
 		
 	app = pywinauto.Application(backend="uia")
 	app.connect(**kwargs)
-	top_window = app.top_window().find()
-	native_window_handle = top_window.handle
-	return UIApplication(app, native_window_handle)
+	# The top window of the application can be another of its main windows than the one asked for
+	window_criteria = {key: value for key, value in kwargs.items() if key not in _CONNECT_ONLY_KWARGS}
+	if window_criteria:
+		main_window = app.window(**window_criteria).find()
+	else:
+		main_window = app.top_window().find()
+	return UIApplication(app, main_window.handle)
 
 
 def focus_on_application(application_or_window=None):

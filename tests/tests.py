@@ -2947,6 +2947,87 @@ def test_start_application_with_main_window_uipath_fails_when_no_window_appears(
 	_assert_message_is_a_sentence(exc_info.value)
 
 
+class _FakeApplicationWithTwoMainWindows:
+	"""
+	Replaces pywinauto.Application in the tests of 'connect_application': an application with two main windows, "First"
+	(handle 1) and "Second" (handle 2). Its top window is "Second".
+	"""
+
+	def __init__(self):
+		self.connect_kwargs = None
+		self.window_criteria = []
+
+	def connect(self, **kwargs):
+		self.connect_kwargs = kwargs
+
+	def window(self, **criteria):
+		self.window_criteria.append(criteria)
+		handles = [
+			handle for name, handle in (("First", 1), ("Second", 2))
+			if criteria.get('handle', handle) == handle and criteria.get('name', name) == name and
+			re.fullmatch(criteria.get('name_re', '.*'), name)]
+		return types.SimpleNamespace(find=lambda: types.SimpleNamespace(handle=handles[0]))
+
+	def top_window(self):
+		return types.SimpleNamespace(find=lambda: types.SimpleNamespace(handle=2))
+
+
+def _connect_to_the_fake_application(monkeypatch, **kwargs):
+	"""
+	Calls 'connect_application' with kwargs, on _FakeApplicationWithTwoMainWindows.
+
+	:return: The handle of the main window of the application returned by connect_application, and the fake application
+	"""
+	application = _FakeApplicationWithTwoMainWindows()
+	monkeypatch.setattr(player, "pywinauto", types.SimpleNamespace(Application=lambda backend: application))
+	return player.connect_application(**kwargs).native_window_handle, application
+
+
+@pytest.mark.parametrize("kwargs, window_criteria", [
+	({'title': "First"}, {'name': "First"}),
+	({'name': "First", 'timeout': 5, 'retry_interval': 0.5}, {'name': "First"}),
+	({'process': 42, 'title_re': "Fir.*"}, {'name_re': "Fir.*"}),
+	({'handle': 1}, {'handle': 1}),
+	({'name': "First", 'backend': "uia"}, {'name': "First"}),
+])
+def test_connect_application_keeps_the_main_window_given_by_the_keywords(monkeypatch, kwargs, window_criteria):
+	"""
+	Tests that the main window of the application returned by 'connect_application' is the window given by the
+	keywords, and not the top window of the application, which can be another of its main windows.
+
+	The keywords that do not designate a window are not given to pywinauto to find it: pywinauto refuses 'pid' with
+	the application, and 'path', 'timeout', 'retry_interval' and 'backend' are not search keywords.
+	"""
+	handle, application = _connect_to_the_fake_application(monkeypatch, **kwargs)
+	assert handle == 1
+	assert application.connect_kwargs == player._translate_pywinauto_kwargs(kwargs)
+	assert application.window_criteria == [window_criteria]
+
+
+@pytest.mark.parametrize("kwargs", [
+	{'process': 42},
+	{'pid': 42, 'timeout': 5},
+	{'path': "app.exe", 'timeout': 5, 'retry_interval': 0.5},
+])
+def test_connect_application_keeps_the_top_window_without_keywords_of_a_window(monkeypatch, kwargs):
+	"""Tests that with only a process, a path or a timeout, the main window is the top window of the application."""
+	handle, application = _connect_to_the_fake_application(monkeypatch, **kwargs)
+	assert handle == 2
+	assert application.window_criteria == []
+
+
+def test_connect_application_with_main_window_uipath_keeps_the_window_found(monkeypatch, no_sleep):
+	"""
+	Tests that the main window of the application returned by 'connect_application' with main_window_uipath is the
+	window found with this UIPath, and not the top window of the application, a splash screen for example.
+	"""
+	monkeypatch.setattr(player, "find_main_windows", lambda main_window_uipath="*": [_FakeWindow(1)])
+	handle, application = _connect_to_the_fake_application(monkeypatch, main_window_uipath="First||Window", timeout=5)
+	assert handle == 1
+	assert application.connect_kwargs == {'timeout': 5, 'handle': 1}
+	assert application.window_criteria == [{'handle': 1}]
+
+
 # ------------------------------------- messages of errors -------------------------------------
 
 def test_connect_application_fails_with_a_sentence_when_the_window_is_not_found(monkeypatch, no_sleep):
