@@ -31,7 +31,8 @@ def test_uipath_filtering_with_regex_and_index(start_kill_app):
 @pytest.mark.parametrize('start_kill_app', ["calc"], indirect=True)
 def test_dictionary(start_kill_app):
 	"""It opens the calculator, clicks 1, +, 2, and =, and then checks that the result is 3."""
-	load_dictionary("Calculator.key", "Calculator.def")
+	os.chdir(os.path.dirname(os.path.abspath(__file__)))
+	load_dictionary(r"Calculator.key", r"Calculator.def")
 	with UIPath(shortcut("Calculator")):
 		with UIPath(shortcut("Number pad")):
 			click(shortcut("1"))
@@ -147,7 +148,7 @@ def test_player_performance(start_kill_app):
 	result_wrapper = find("Calculator||Window->*->RegEx: Display is||Text")
 	calculator_1 = connect_application(title="Calculator")
 	focus_on_application(calculator_1)
-	for mouse_move_duration, expected_duration in [(0, 12), (-1, 1)]:
+	for mouse_move_duration, expected_duration in [(0, 10), (-1, 1)]:
 		PlayerSettings.mouse_move_duration = mouse_move_duration
 		start_time = time.time()
 		with UIPath("Calculator||Window->*"):
