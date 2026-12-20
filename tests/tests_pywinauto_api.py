@@ -11,9 +11,10 @@ import pytest
 import pywinauto
 from pywinauto import findwindows
 from pywinauto_recorder import backends, core
-from pywinauto_recorder.player import _translate_pywinauto_kwargs, find_main_windows
+from pywinauto_recorder.player import _translate_pywinauto_kwargs, find_main_windows, UIPath, find
 
 UNLIKELY_NAME = "Pywinauto Recorder CI - no such window 9f3c2a"
+TEST_WINDOW_NAME = "Pywinauto Recorder CI - win32 window 5d1e"
 
 
 def test_pywinauto_1_0_is_installed():
@@ -106,6 +107,48 @@ def test_the_backend_win32_with_the_windows_of_the_session():
 	if wrapper is not None:
 		assert backends.backend_of(wrapper) is backend
 		assert isinstance(core.get_wrapper_path(wrapper), str)
+
+
+@pytest.fixture
+def win32_test_window():
+	"""
+	Creates a window of win32 with a button, for the tests of the backend win32 with real windows, and destroys them at
+	the end of the test.
+
+	:return: The handles of the window and of the button
+	"""
+	import win32con
+	import win32gui
+	window = win32gui.CreateWindowEx(
+		0, "STATIC", TEST_WINDOW_NAME, win32con.WS_OVERLAPPEDWINDOW | win32con.WS_VISIBLE, 100, 100, 300, 200, 0, 0, 0,
+		None)
+	try:
+		button = win32gui.CreateWindowEx(
+			0, "BUTTON", "OK", win32con.WS_CHILD | win32con.WS_VISIBLE | win32con.BS_PUSHBUTTON, 10, 10, 150, 30, window,
+			0, 0, None)
+		yield window, button
+	finally:
+		win32gui.DestroyWindow(window)  # and its button
+
+
+def test_the_paths_of_win32_find_the_windows_again(win32_test_window):
+	"""
+	Tests the backend win32 of the Player with real windows: the paths of a window and of its button, given by
+	get_wrapper_path, find them again with core.find_elements and in a UIPath block of the backend win32.
+	"""
+	window, button = win32_test_window
+	win32 = backends.get_backend("win32")
+	window_path = core.get_wrapper_path(win32.wrap(backends.Win32ElementInfo(window)))
+	button_path = core.get_wrapper_path(win32.wrap(backends.Win32ElementInfo(button)))
+	assert window_path == "win32::" + TEST_WINDOW_NAME + "||Static"
+	assert button_path == window_path + "->OK||Button"
+	assert [wrapper.handle for wrapper in core.find_elements(window_path)] == [window]
+	assert [wrapper.handle for wrapper in core.find_elements(button_path)] == [button]
+	assert [wrapper.handle for wrapper in core.find_elements("win32::RegEx: " + TEST_WINDOW_NAME + "||Static->*")] == \
+		[button]
+	with UIPath(TEST_WINDOW_NAME + "||Static", backend="win32"):
+		assert find("OK||Button", timeout=5).handle == button
+		assert find("OK||Button", timeout=5).handle == button
 
 
 def test_element_info_properties_used_by_recorder():
