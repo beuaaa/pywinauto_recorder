@@ -30,11 +30,11 @@ DEFAULT_OUTPUT_FOLDER = Path.home() / 'Pywinauto recorder'
 CONFIG_FILE = DEFAULT_OUTPUT_FOLDER / 'config.ini'
 """The configuration file of Pywinauto Recorder."""
 
-DEFAULT_CONFIG_TEXT = '''[window_filtering]
-    mode = ignore_windows
-    admit_windows = []
-    ignore_windows = []
-    '''
+DEFAULT_CONFIG_TEXT = (
+	"[window_filtering]\n"
+	"mode = ignore_windows\n"
+	"admit_windows = []\n"
+	"ignore_windows = []\n")
 """The content of the configuration file when it does not exist."""
 
 _OUTPUT_SECTION = 'output'

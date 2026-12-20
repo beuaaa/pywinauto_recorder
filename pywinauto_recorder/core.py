@@ -5,20 +5,23 @@ import traceback
 import types
 from enum import Enum
 import configparser
-from pywinauto import Desktop as PywinautoDesktop
-from pywinauto.controls.uiawrapper import UIAWrapper
-from pywinauto import findwindows
-# from thefuzz import fuzz
-from .ocr_wrapper import find_all_ocr, OCRWrapper
+from .backends import DEFAULT_BACKEND, get_backend, backend_of, backend_names
 from .window_filtering import DEFAULT_MODE, check_mode, check_window_texts, format_window_texts, is_taken_into_account
 
+try:
+	from _ctypes import COMError  # raised by UI Automation, for example for an element that vanished
+except ImportError:  # not on Windows
+	class COMError(Exception):
+		pass
 
-__all__ = ['path_separator', 'type_separator', 'Strategy', 'is_int', 'is_absolute_path',
-           'get_wrapper_path', 'get_entry_list', 'get_entry', 'match_entry_list', 'get_sorted_region',
-           'find_elements', 'read_config_file', 'set_window_filtering', 'get_native_window_handle',
-           'set_native_window_handle']
 
-desktop = PywinautoDesktop(backend='uia', allow_magic_lookup=False)
+__all__ = [
+	'path_separator', 'type_separator', 'backend_separator', 'ABSOLUTE_PATH_SUFFIX', 'Strategy', 'is_int',
+	'is_absolute_path', 'get_wrapper_path', 'get_entry_list', 'get_entry', 'match_entry_list', 'get_sorted_region',
+	'get_sorted_rectangles', 'split_backend_prefix', 'add_backend_prefix', 'find_elements', 'find_elements_in',
+	'get_window_candidates', 'read_config_file', 'set_window_filtering', 'get_native_window_handle',
+	'set_native_window_handle']
+
 native_window_handle = None
 
 
@@ -43,23 +46,118 @@ class CoreSettings:
 
 path_separator = "->"
 type_separator = "||"
+backend_separator = "::"
+"""
+The separator of the prefix of the paths searched with another backend than the default one: the name of the backend
+and this separator begin the path, like "win32::Device Manager||MMCMainFrame->*->||TreeView". The paths of the default
+backend (uia) have no prefix. The prefix is written by the Player for the argument backend= of UIPath and of its
+functions: the full path of an element, and the caches indexed by it, then give its backend.
+"""
+
+ABSOLUTE_PATH_SUFFIX = "~Absolute_UIPath"
+"""The end of an absolute path: the path of the 'with UIPath' blocks is not added to it."""
+
+SPECIAL_CHARACTERS = (("\\", "\\\\"), ("\t", "\\t"), ("\n", "\\n"), ("\r", "\\r"), ("\v", "\\v"), ("\f", "\\f"), ('"', '\\"'))
+"""The special characters of the paths, and how they are escaped in the strings of the recorded scripts."""
+
+
+def split_backend_prefix(path):
+	"""
+	Returns the backend of a path, given by its prefix, and the path without its prefix.
+
+	:param path: The path, which begins with the name of a backend and backend_separator, like "win32::", or not
+	:return: (the name of the backend, the path without the prefix), with DEFAULT_BACKEND for a path without prefix
+	"""
+	if path:
+		for name in backend_names():
+			if name != DEFAULT_BACKEND and path.startswith(name + backend_separator):
+				return name, path[len(name) + len(backend_separator):]
+	return DEFAULT_BACKEND, path
+
+
+def add_backend_prefix(path, backend_name):
+	"""
+	Returns a path with the prefix of a backend: the name of the backend and backend_separator, except for the default
+	backend, whose paths have no prefix.
+
+	:param path: The path, with no prefix or with the prefix of the same backend
+	:param backend_name: The name of the backend, or None to keep the backend of the path (its prefix, or the default
+		backend)
+	:return: The path with the prefix of the backend
+	:raises ValueError: if the backend does not exist, or if the path has the prefix of another backend
+	"""
+	if backend_name is None:
+		return path
+	get_backend(backend_name)  # raises ValueError if the backend does not exist
+	path_backend, _ = split_backend_prefix(path)
+	if path_backend != DEFAULT_BACKEND:
+		if path_backend != backend_name:
+			raise ValueError(
+				"The path '" + path + "' of the backend '" + path_backend + "' is used with the backend '" +
+				backend_name + "'.")
+		return path
+	if backend_name == DEFAULT_BACKEND:
+		return path
+	return backend_name + backend_separator + path
 
 
 # > The `Strategy` class is an enumeration of the different strategies that can be used to solve the problem
 class Strategy(Enum):
 	unique_path = 1
-	array_1D = 2
-	array_2D = 3
+	array_1d = 2
+	array_2d = 3
 
 
-def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
+def get_element_entry(element_info, backend, recorded=False):
+	"""
+	Returns the entry of an element in the paths: its name and its type, as its backend gives them (see backends).
+
+	:param element_info: The element_info of the element
+	:param backend: The backend of the element (see backends.get_backend and backends.backend_of)
+	:param recorded: True for the entry written by the Recorder: a name that is a content that changes, like the text of
+		an edit box of win32, is replaced by a regular expression that matches any name (see
+		backends.Backend.recorded_entry_name)
+	:return: The entry, like "OK||Button"
+	"""
+	name = backend.recorded_entry_name(element_info) if recorded else backend.entry_name(element_info)
+	return name + type_separator + backend.entry_type(element_info)
+
+
+def get_wrapper_path(wrapper, wrapper_top_level_parent=None, recorded=False):
+	"""
+	Returns the full path of an element, for example "Calculator||Window->Number pad||Group->One||Button", with the
+	prefix of its backend (see add_backend_prefix): the Player finds the element again with this path.
+
+	The path gives the names and the types of the element and of its ancestors, from its top level window, as the
+	backend of the element gives them (see backends): with UI Automation, the type is the control type.
+
+	It returns '' if the element vanished, for example a menu that was closed: UI Automation then gives None as its name
+	or control type, or raises a COMError. Before, a traceback was printed, and comparing the vanished element with its
+	top level window made Pywinauto print the warning "Can't compare elements due to error".
+
+	:param wrapper: The wrapper of the element
+	:param recorded: True for the path written by the Recorder (see get_element_entry): it may match other elements,
+		which the Recorder distinguishes with their positions, #[y,x]
+	:return: The path, or '' if it cannot be read
+	"""
 	try:
+		backend = backend_of(wrapper)
 		path = ''
 		wrapper_top_level_parent = wrapper.top_level_parent()
-		while wrapper != wrapper_top_level_parent:
-			path = path_separator + wrapper.element_info.name + type_separator + wrapper.element_info.control_type + path
+		while True:
+			if recorded:
+				name = backend.recorded_entry_name(wrapper.element_info)
+			else:
+				name = backend.entry_name(wrapper.element_info)
+			entry_type = backend.entry_type(wrapper.element_info)
+			if name is None or entry_type is None:
+				return ''  # the element vanished
+			if wrapper == wrapper_top_level_parent:
+				return add_backend_prefix(name + type_separator + entry_type + path, backend.name)
+			path = path_separator + name + type_separator + entry_type + path
 			wrapper = wrapper.parent()
-		return wrapper.element_info.name + type_separator + wrapper.element_info.control_type + path
+	except COMError:
+		return ''  # the element vanished
 	except Exception as e:
 		traceback.print_exc()
 		print(e)
@@ -68,7 +166,8 @@ def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
 
 def get_entry_list(path):
 	"""
-	It splits the path into a list of entries
+	It splits the path into a list of entries.
+
 	It only handles one #[y,x] at the end. It does not handle the #[y,x] in the middle.
 	
 	:param path: the path to the element
@@ -88,11 +187,11 @@ def get_entry_list(path):
 
 def is_int(s):
 	"""
-	"If the string can be converted to an integer, return True, otherwise return False."
+	Returns True if the string can be converted to an integer, otherwise False.
 
 	The try statement is used to catch exceptions. In this case, if the string can be converted to an integer, the int()
 	function will return the integer. If the string cannot be converted to an integer, the int() function will raise a
-	ValueError exception
+	ValueError exception.
 
 	:param s: the string to check
 	:return: True or False
@@ -105,18 +204,19 @@ def is_int(s):
 
 
 def is_absolute_path(entry):
-	return entry[-16:] == '~Absolute_UIPath'
+	"""Returns True if a path, or its last entry, ends with ABSOLUTE_PATH_SUFFIX."""
+	return entry.endswith(ABSOLUTE_PATH_SUFFIX)
 
 
 def get_entry(entry):
 	"""
-	It takes a string of the form "name"#["y",x]%(dx,dy)~Absolute_UIPath and returns a tuple of the form (name, type, [y,x], (dx,dy))
+	It takes a string of the form "name"#["y",x]%(dx,dy)~Absolute_UIPath and returns a tuple (name, type, [y,x], (dx,dy)).
 	
 	:param entry: the string that is the entry in the listbox
 	:return: The name of the entry, the type of the entry, the size of the entry, and the dx and dy of the entry.
 	"""
 	if is_absolute_path(entry):
-		entry = entry[:-16]
+		entry = entry[:-len(ABSOLUTE_PATH_SUFFIX)]
 	if entry[0:7] == "RegEx: ":
 		entry = entry[7:]
 	i = entry.find(type_separator)
@@ -166,7 +266,7 @@ def get_entry(entry):
 
 def is_regex_entry(entry):
 	"""
-	It returns True if the first seven characters of the string entry are "RegEx: " and False otherwise
+	It returns True if the first seven characters of the string entry are "RegEx: " and False otherwise.
 	
 	:param entry: The entry to check
 	:return: A boolean value.
@@ -176,7 +276,7 @@ def is_regex_entry(entry):
 
 def match_entry(entry, template):
 	"""
-	It returns true if the entry matches the template, and false otherwise
+	It returns True if the entry matches the template, and False otherwise.
 	
 	:param entry: the entry to be matched
 	:param template: the template to match against
@@ -193,7 +293,7 @@ def match_entry(entry, template):
 
 def match_entry_list(l1, l2):
 	"""
-	It takes an entry list and a template list, and returns True if the entry list matches the template list
+	It takes an entry list and a template list, and returns True if the entry list matches the template list.
 
 	A '*' entry of the template list matches any number of entries, zero included. The entries of the element are
 	always compared with the entries of the template in this order: before, they were compared in the reverse order
@@ -214,24 +314,14 @@ def match_entry_list(l1, l2):
 
 def is_filter_criteria_ok(child, min_height=8, max_height=200, min_width=8, max_width=800):
 	"""
-	"Return True if the child is visible and its height and width are within the specified ranges."
-	
-	The function is_filter_criteria_ok() takes four arguments:
-	
-	child: the child to check
-	min_height: the minimum height of the child
-	max_height: the maximum height of the child
-	min_width: the minimum width of the child
-	max_width: the maximum width of the child
-	The function returns True if the child is visible and its height and width are within the specified ranges. Otherwise,
-	it returns False
+	Returns True if the child is visible and its height and width are within the specified ranges.
 	
 	:param child: the child element to check
 	:param min_height: The minimum height of the element, defaults to 8 (optional)
 	:param max_height: The maximum height of the element, defaults to 200 (optional)
 	:param min_width: The minimum width of the element, defaults to 8 (optional)
 	:param max_width: The maximum width of the element, defaults to 800 (optional)
-	:return: A list of all the visible elements that meet the filter criteria.
+	:return: True if the element meets the filter criteria.
 	"""
 	if child.is_visible():
 		r = child.rectangle()
@@ -244,7 +334,7 @@ def is_filter_criteria_ok(child, min_height=8, max_height=200, min_width=8, max_
 
 def all_height_equal(iterator):
 	"""
-	It returns True if all the elements in the iterator have the same height, and False otherwise
+	It returns True if all the elements in the iterator have the same height, and False otherwise.
 	
 	:param iterator: an iterable object
 	:return: A boolean value.
@@ -261,11 +351,56 @@ def all_height_equal(iterator):
 	return True
 
 
+def get_sorted_rectangles(elements, min_height=8, max_height=9999, min_width=8, max_width=9999, line_tolerance=20):
+	"""
+	Sorts the elements in rows, like get_sorted_region, and gives the rectangles of the elements.
+
+	The rectangle of each element is read once: it is a request to the application, like is_visible(). Before, it was read
+	up to 8 times by get_sorted_region, at each loop of the recorder: the requests could make an application
+	unresponsive (issue #68).
+
+	:param elements: the list of elements to be sorted
+	:param min_height: The minimum height of the elements to be considered, defaults to 8 (optional)
+	:param max_height: The maximum height of the elements in the region, defaults to 9999 (optional)
+	:param min_width: The minimum width of the elements to be considered, defaults to 8 (optional)
+	:param max_width: The maximum width of the elements in the region, defaults to 9999 (optional)
+	:param line_tolerance: This is the maximum distance between two elements in the same row, defaults to 20 (optional)
+	:return: The number of rows, the number of columns, and the rows: lists of (rectangle, element)
+	"""
+	candidates = []
+	for element in elements:
+		if element.is_visible():
+			rectangle = element.rectangle()
+			if (min_height <= rectangle.height() <= max_height) and (min_width <= rectangle.width() <= max_width):
+				candidates.append((rectangle, element))
+	if not candidates:
+		return 0, 0, []
+	candidates.sort(key=lambda candidate: (candidate[0].top, candidate[0].left))
+	if len({rectangle.height() for rectangle, _ in candidates}) == 1:
+		line_tolerance = candidates[0][0].height()
+	rows = [[]]
+	nb_x = -1
+	y = candidates[0][0].top
+	for candidate in candidates:
+		if (candidate[0].top - y) < line_tolerance:
+			rows[-1].append(candidate)
+			nb_x = max(nb_x, len(rows[-1]))
+		else:
+			rows.append([candidate])
+			y = candidate[0].top
+	for row in rows:
+		row.sort(key=lambda candidate: (candidate[0].left, -candidate[0].width()))
+	return len(rows), nb_x, rows
+
+
 def get_sorted_region(elements, min_height=8, max_height=9999, min_width=8, max_width=9999, line_tolerance=20):
 	"""
-	It takes a list of elements, filters them based on the given criteria, sorts them by top and left, and then returns a
-	list of lists of elements, where each list is a row of elements
-	
+	Sorts the elements in rows: a list of lists of elements, where each list is a row of elements.
+
+	The elements are filtered with the given criteria (see is_filter_criteria_ok), then sorted by top and left.
+	The rows and the columns give the indices of the [] operator of the paths: "#[row,column]" (see
+	get_sorted_rectangles).
+
 	:param elements: the list of elements to be sorted
 	:param min_height: The minimum height of the elements to be considered, defaults to 8 (optional)
 	:param max_height: The maximum height of the elements in the region, defaults to 9999 (optional)
@@ -274,58 +409,34 @@ def get_sorted_region(elements, min_height=8, max_height=9999, min_width=8, max_
 	:param line_tolerance: This is the maximum distance between two elements in the same row, defaults to 20 (optional)
 	:return: The number of rows, the number of columns, and the sorted elements.
 	"""
-	filtered_elements = list(filter(
-		lambda e: is_filter_criteria_ok(e, min_height, max_height, min_width, max_width), elements))
-	filtered_elements.sort(key=lambda widget: (widget.rectangle().top, widget.rectangle().left))
-	arrays = [[]]
-	
-	if filtered_elements and all_height_equal(filtered_elements):
-		line_tolerance = filtered_elements[0].rectangle().height()
-	
-	h = 0
-	w = -1
-	if len(filtered_elements) > 0:
-		y = filtered_elements[0].rectangle().top
-		for e in filtered_elements:
-			if (e.rectangle().top - y) < line_tolerance:
-				arrays[h].append(e)
-				if len(arrays[h]) > w:
-					w = len(arrays[h])
-			else:
-				if w > -1:
-					arrays[h].sort(key=lambda widget: (widget.rectangle().left, -widget.rectangle().width()))
-				arrays.append([])
-				h = h + 1
-				arrays[h].append(e)
-				y = e.rectangle().top
-		arrays[h].sort(key=lambda widget: (widget.rectangle().left, -widget.rectangle().width()))
-	else:
-		return 0, 0, []
-	return h + 1, w, arrays
+	nb_y, nb_x, rows = get_sorted_rectangles(elements, min_height, max_height, min_width, max_width, line_tolerance)
+	return nb_y, nb_x, [[element for _, element in row] for row in rows]
 
 
 def find_window_candidates(root_entry, handle=None):
 	"""
-	It returns a list of windows that match the given root entry
+	It returns a list of windows that match the given root entry.
 	
+	:param root_entry: The first entry of a path, with the prefix of its backend (see add_backend_prefix)
+	:param handle: The handle of the window, or None: when it is given, the window of this handle is returned
 	:return: A list of window candidates.
 	"""
+	backend_name, root_entry = split_backend_prefix(root_entry)
 	title, control_type, _, _ = get_entry(root_entry)
 	if root_entry == "*":
 		title = None
 		control_type = None
+	backend = get_backend(backend_name)
 	if is_regex_entry(root_entry):
-		window_candidates = desktop.windows(title_re=title, control_type=control_type,
-		                                    visible_only=False, enabled_only=False, active_only=False, handle=handle)
+		window_candidates = backend.find_windows(name_re=title, entry_type=control_type, handle=handle)
 	else:
-		window_candidates = desktop.windows(title=title, control_type=control_type,
-		                                    visible_only=False, enabled_only=False, active_only=False, handle=handle)
+		window_candidates = backend.find_windows(name=title, entry_type=control_type, handle=handle)
 	return window_candidates
 
 
 def filter_window_candidates(window_candidates):
 	"""
-	It filters out windows that are not in the list of admitted windows, or that are in the list of ignored windows
+	It filters out windows that are not in the list of admitted windows, or that are in the list of ignored windows.
 	
 	:param window_candidates: a list of Window objects
 	:return: A list of window candidates that have been filtered.
@@ -338,28 +449,8 @@ def filter_window_candidates(window_candidates):
 
 
 def find_ocr_elements(ocr_text, window, entry_list):
+	"""Returns the OCR_Text elements found with the path: none, because the OCR is disabled (see ocr_wrapper.py)."""
 	return []
-	'''
-	entry_list = entry_list[:-1]
-	title, control_type, _, _ = get_entry(entry_list[-1])
-	while entry_list[-1] == '*':
-		entry_list = entry_list[:-1]
-		title, control_type, _, _ = get_entry(entry_list[-1])
-	descendants = window.descendants(title=title, control_type=control_type)
-	candidates = list(filter(lambda e: match_entry_list(get_entry_list(get_wrapper_path(e, window)), entry_list), descendants))
-	ocr_candidates = []
-	if not candidates:
-		candidates = [window]
-	for wrapper in candidates:
-		results = find_all_ocr(wrapper)
-		for r in results:
-			if fuzz.partial_ratio(ocr_text, r[1]) > 90:
-				ocr_candidates.append(OCRWrapper(r))
-	perfect_candidate = [ocr_candidate for ocr_candidate in ocr_candidates if ocr_candidate.result[1] == ocr_text]
-	if len(perfect_candidate) == 1:
-		return perfect_candidate
-	return ocr_candidates
-	'''
 
 
 last_parent_element_info, last_parent_element_info_path = None, None
@@ -368,39 +459,49 @@ last_parent_element_info, last_parent_element_info_path = None, None
 last_top_level_parent = None
 """
 The element from which last_parent_element_info_path begins: the path of the parent is used only for the paths computed
-from the same element.
+from the same element. A path computed from a window must not be used for a path computed from an element of the window
+(see find_elements_in), and the reverse.
 """
 
+last_parent_backend = None
+"""The backend of last_parent_element_info: the path of the parent is used only for the paths of the same backend."""
 
-def get_element_info_path(element_info, element_info_top_level_parent=None):
+
+def get_element_info_path(element_info, element_info_top_level_parent=None, backend=None):
 	"""
 	Returns the path of an element_info object, from its top level parent to the element.
 
 	The path of the parent of the last element is kept: the path of the next element that has the same parent is
-	computed without reading the names and the control types of their ancestors again.
+	computed without reading the names and the types of their ancestors again, when the backend allows it (see
+	backends.Backend.keeps_parent_path).
 
-	:param element_info: The UI Automation element_info object
-	:param element_info_top_level_parent: The element_info of the top level parent of the element, if it is known
+	:param element_info: The element_info object
+	:param element_info_top_level_parent: The element_info of the top level parent of the element, if it is known, or
+		of the element of a 'with UIPath' block where the path begins
+	:param backend: The backend of the element, or None for the default backend (see backends.get_backend)
 	:return: The path of the element from its top level parent.
 	"""
-	global last_parent_element_info, last_parent_element_info_path, last_top_level_parent
+	global last_parent_element_info, last_parent_element_info_path, last_top_level_parent, last_parent_backend
+	if backend is None:
+		backend = get_backend()
 	first_parent, element_entry = None, ''
 	try:
 		path = ''
 		if element_info_top_level_parent is None:
-			element_info_top_level_parent = UIAWrapper(element_info).top_level_parent()
+			element_info_top_level_parent = backend.wrap(element_info).top_level_parent()
 		while element_info != element_info_top_level_parent:
-			path = path_separator + element_info.name + type_separator + element_info.control_type + path
+			path = path_separator + get_element_entry(element_info, backend) + path
 			element_info = element_info.parent
 			if first_parent is None:
 				first_parent, element_entry = element_info, path
-				if last_parent_element_info and last_parent_element_info.automation_id in [None, '']:
+				if last_parent_element_info and (
+						last_parent_backend is not backend or not backend.keeps_parent_path(last_parent_element_info)):
 					last_parent_element_info, last_parent_element_info_path = None, None
 				if element_info == last_parent_element_info and (
 						last_top_level_parent is element_info_top_level_parent
 						or last_top_level_parent == element_info_top_level_parent):
 					return last_parent_element_info_path + path
-		element_path = element_info.name + type_separator + element_info.control_type + path
+		element_path = get_element_entry(element_info, backend) + path
 		if first_parent is not None:
 			# The path of the parent is kept only when it is complete, and it is the path without the entry of the
 			# element. Before, the parent was kept even when an exception stopped the computation of its path, or when
@@ -408,71 +509,136 @@ def get_element_info_path(element_info, element_info_top_level_parent=None):
 			last_parent_element_info = first_parent
 			last_parent_element_info_path = element_path[:-len(element_entry)]
 			last_top_level_parent = element_info_top_level_parent
+			last_parent_backend = backend
 		return element_path
 	except Exception:
 		return ''
 
 
-def filter_with_match_entry_list(window, descendants, entry_list):
+def filter_with_match_entry_list(window, descendants, entry_list, relative=False, backend=None):
+	"""
+	Returns the descendants of an element whose path from this element matches an entry list.
+
+	:param window: The element_info of the window, or of the element, where the descendants were found
+	:param descendants: The element_info objects of the descendants
+	:param entry_list: The entries of the path
+	:param relative: True if the entries are relative to the element: the path begins with its children
+	:param backend: The backend of the elements, or None for the default backend (see backends.get_backend)
+	:return: The descendants that match the entry list
+	"""
 	result = []
 	ds = {}
 	for d in descendants:
-		wp = get_element_info_path(d, window)
+		wp = get_element_info_path(d, window, backend)
 		if wp not in ds:
 			ds[wp] = []
 		ds[wp].append(d)
 	for k in ds.keys():
-		if match_entry_list(get_entry_list(k), entry_list):
+		if not k:
+			continue  # the path could not be read: the element vanished, or it is not a descendant of the element
+		entries = get_entry_list(k)
+		if match_entry_list(entries[1:] if relative else entries, entry_list):
 			result += ds[k]
 	return result
 
 
-def find_elements(full_element_path=None, window_handle=None):
+def _find_last_entry_elements(entry_list, parent, top_level_only, backend):
 	"""
-	It returns the elements (UIAWrapper list) that match the full_element_path
+	Returns the element_info objects that match the last entry of a path.
 
-	:param full_element_path: full path of the element(s) to find
+	:param entry_list: The entries of the path
+	:param parent: The window, or the element, among whose descendants the elements are searched, or None
+	:param top_level_only: True if the elements are searched among the top level windows
+	:param backend: The backend that searches the elements (see backends)
+	"""
+	if entry_list[-1] == '*':
+		return backend.find_elements(parent=parent, top_level_only=top_level_only)
+	title, control_type, _, _ = get_entry(entry_list[-1])
+	if is_regex_entry(entry_list[-1]):
+		return backend.find_elements(
+			name_re=title, entry_type=control_type, parent=parent, top_level_only=top_level_only)
+	return backend.find_elements(name=title, entry_type=control_type, parent=parent, top_level_only=top_level_only)
+
+
+def get_window_candidates(root_entry, window_handle=None):
+	"""
+	Returns the windows that match the first entry of a path, and that the window filtering settings admit.
+
+	:param root_entry: The first entry of the path, with the prefix of its backend (see add_backend_prefix)
+	:param window_handle: The handle of the window where the elements are searched, see find_elements
+	:return: The windows
+	"""
+	if window_handle is None:
+		window_handle = native_window_handle
+	window_candidates = find_window_candidates(root_entry, handle=window_handle)
+	if window_candidates == []:
+		return []
+	return filter_window_candidates(window_candidates)
+
+
+def find_elements(full_element_path=None, window_handle=None, window_candidates=None):
+	"""
+	It returns the elements (list of wrappers of the backend, see backends) that match the full_element_path.
+
+	:param full_element_path: full path of the element(s) to find, with the prefix of its backend (see
+		add_backend_prefix): the elements are searched with this backend
 	:param window_handle: The handle of the window where the elements are searched. If it is None, they are searched in
 		the window set by set_native_window_handle (the window of the application given to focus_on_application), or in
 		all the windows if it is None too.
+	:param window_candidates: The windows that match the first entry of the path, given by get_window_candidates, if
+		they are known: they are not searched again among the windows of the desktop. They must be windows of the
+		backend of the path.
 	:return: The elements found
 	"""
+	backend_name, full_element_path = split_backend_prefix(full_element_path)
 	entry_list = get_entry_list(full_element_path)
-	if window_handle is None:
-		window_handle = native_window_handle
-	window_candidates = find_window_candidates(entry_list[0], handle=window_handle)
+	if window_candidates is None:
+		window_candidates = get_window_candidates(add_backend_prefix(entry_list[0], backend_name), window_handle)
 	if window_candidates == []:
 		return []
-	window_candidates = filter_window_candidates(window_candidates)
+	backend = get_backend(backend_name)
 	if len(entry_list) == 1 and len(window_candidates) == 1:
 		if entry_list == ['*']:
 			return [window_candidates[0]]
 		title, control_type, _, _ = get_entry(entry_list[0])
-		if window_candidates[0].element_info.name == title and window_candidates[0].element_info.control_type == control_type:
+		window_info = window_candidates[0].element_info
+		if backend.entry_name(window_info) == title and backend.entry_type(window_info) == control_type:
 			return [window_candidates[0]]
 
 	candidates = []
 	title, control_type, _, _ = get_entry(entry_list[-1])
 	for window in window_candidates:
-		if entry_list[-1] == '*':
-			eis = findwindows.find_elements(backend="uia", parent=window, top_level_only=False)
-			candidates += filter_with_match_entry_list(window.element_info, eis, entry_list)
-		elif is_regex_entry(entry_list[-1]):
-			eis = findwindows.find_elements(title_re=title, control_type=control_type, backend="uia",
-											parent=None if len(entry_list)==1 else window, top_level_only=len(entry_list)==1)
-			candidates += filter_with_match_entry_list(window.element_info, eis, entry_list)
-		elif control_type == "OCR_Text":
-				candidates += find_ocr_elements(title, window, entry_list)
-		else:
-			eis = findwindows.find_elements(title=title, control_type=control_type, backend="uia",
-											parent=None if len(entry_list)==1 else window, top_level_only=len(entry_list)==1)
-			candidates += filter_with_match_entry_list(window.element_info, eis, entry_list)
-	candidates = [UIAWrapper(ei) for ei in candidates]
-	
-	if not candidates:
-			return []
-	else:
-		return candidates
+		if control_type == "OCR_Text" and entry_list[-1] != '*' and not is_regex_entry(entry_list[-1]):
+			candidates += find_ocr_elements(title, window, entry_list)
+			continue
+		top_level_only = len(entry_list) == 1 and entry_list[-1] != '*'
+		eis = _find_last_entry_elements(entry_list, None if top_level_only else window, top_level_only, backend)
+		candidates += filter_with_match_entry_list(window.element_info, eis, entry_list, backend=backend)
+	return [backend.wrap(ei) for ei in candidates]
+
+
+def find_elements_in(parents, entry_list, backend_name=None):
+	"""
+	It returns the elements (list of wrappers of the backend, see backends) of a path that begins with the children of
+	some elements.
+
+	The elements are searched like with find_elements, but among the descendants of these elements instead of the
+	windows of the desktop: for example, the elements of a 'with UIPath' block found by a previous search.
+
+	:param parents: The element_info objects of the elements. An element found among the descendants of several of
+		them, because one of them is a descendant of another, is returned once.
+	:param entry_list: The entries of the path, relative to these elements
+	:param backend_name: The name of the backend of the elements, or None for the default backend
+	:return: The elements found
+	"""
+	backend = get_backend(backend_name)
+	candidates = []
+	for parent in parents:
+		eis = _find_last_entry_elements(entry_list, parent, False, backend)
+		for ei in filter_with_match_entry_list(parent, eis, entry_list, relative=True, backend=backend):
+			if len(parents) == 1 or ei not in candidates:
+				candidates.append(ei)
+	return [backend.wrap(ei) for ei in candidates]
 
 
 # The following code should be called in recorder.py because it's useful only when recording
