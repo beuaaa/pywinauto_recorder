@@ -41,9 +41,10 @@ def test_recorder_mouse_move(start_kill_app):
 	with UIPath("Untitled - Paint||Window"):
 		find().set_focus()
 		find().maximize()
-		click("*->Resize||Button")
-		with UIPath("Resize and Skew||Window->*"):
+		click("*->Resize and skew||Button")
+		with UIPath("*->Resize and Skew||Window->*"):
 			click("Pixels||RadioButton")
+			
 			set_text("Horizontal||Edit#[0,0]", "1900")  # Resize the image to 1900 pixels wide
 			click("OK||Button")
 		click("*->Line||Button")
