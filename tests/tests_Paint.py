@@ -26,7 +26,7 @@ def percentage_white_pixels(recorded_image):
 	for y in range(img.height):
 		for x in range(img.width):
 			pixel = img.getpixel((x, y))
-			if pixel == (255, 255, 255):
+			if pixel[0:3] == (255, 255, 255):
 				count += 1
 	p_white_pixels = 100 * count / (img.height * img.width)
 	print(count, "/", img.height * img.width, " pixels are white: ", p_white_pixels, "%")
@@ -43,15 +43,15 @@ def test_recorder_mouse_move(start_kill_app):
 	with UIPath("Untitled - Paint||Window"):
 		find().set_focus()
 		find().maximize()
-		click("*->Resize||Button")
-		with UIPath("Resize and Skew||Window->*"):
+		click("*->Resize and skew||Button")
+		with UIPath("*->Resize and Skew||Window->*"):
 			click("Pixels||RadioButton")
-			set_text("Horizontal||Edit#[0,0]", "1900")  # Resize the image to 1900 pixels wide
+			set_text("Horizontal||Edit#[0,0]", "1900", end_with_enter=False)  # Resize the image to 1900 pixels wide
 			click("OK||Button")
 		click("*->Line||Button")
-		click("*->Size||Group->Size||Button")
+		click("*->Shapes||Group->Size||Button")
 		menu_click("3px")  # The thickness is set to 3px
-		wrapper = move("*->Using Line tool on Canvas||Pane")
+		wrapper = move("*->Using Line tool on Canvas||Group")
 	
 	time.sleep(1)
 	recorder = Recorder()
@@ -72,7 +72,7 @@ def test_recorder_mouse_move(start_kill_app):
 		code = pyperclip.paste()
 		words = code.split("%(")
 		words = words[1].split(')"')
-		move("Untitled - Paint||Window->*->Using Line tool on Canvas||Pane%(" + words[0] + ")", duration=0)
+		move("Untitled - Paint||Window->*->Using Line tool on Canvas||Group%(" + words[0] + ")", duration=0)
 		x, y = win32api.GetCursorPos()
 		assert (x, y) == (x0, y0)
 		
@@ -105,7 +105,8 @@ def test_recorder_mouse_move(start_kill_app):
 	os.remove(recorded_file)
 	send_keys("{VK_CONTROL down}s{VK_CONTROL up}")
 	recorded_image = str(recorded_file).replace('.py', '.png')
-	select_file("Untitled - Paint||Window->Save As||Window", recorded_image)
+	
+	select_file("Untitled - Paint||Window->Save as||Window", recorded_image)
 	time.sleep(2)
 	percentage = percentage_white_pixels(recorded_image)
 	os.remove(recorded_image)
