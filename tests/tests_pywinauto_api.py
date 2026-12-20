@@ -219,9 +219,32 @@ def test_the_items_of_a_tree_view_of_win32(win32_test_window):
 		assert (item.path, item.text(), item.handle) == ("Root\\Child A", "Child A", tree)
 		assert find("||TreeView", item=r"*\Child B#[0]\Leaf", timeout=5).path == "Root\\Child B\\Leaf"
 		assert find("||TreeView", item=r"*\RegEx: Child B#[1]", timeout=5).item.text() == "Child B"
+		# The window of the test belongs to this thread, which does not process its messages: Windows would take it
+		# for a window that does not respond (IsHungAppWindow), and ensure_visible would refuse to wait for it
+		win32gui.PumpWaitingMessages()
 		rectangle = item.rectangle()
 		left, top, right, bottom = win32gui.GetWindowRect(tree)
 		assert left <= rectangle.left < rectangle.right <= right and top <= rectangle.top < rectangle.bottom <= bottom
+
+
+def test_the_item_of_a_tree_view_of_win32_at_a_point(win32_test_window):
+	"""
+	Tests the item of a real tree view of win32 at a point, read by the Recorder with the messages of the tree view
+	(TVM_HITTEST, TVM_GETITEMW...): its item path, as the Recorder writes it, and the rectangle of its text.
+	"""
+	import win32gui
+	window, _ = win32_test_window
+	tree = _create_tree_view(window, [("Root", [("Child A", []), ("Child B", []), ("Child B", [])])])
+	win32 = backends.get_backend("win32")
+	tree_view = win32.wrap(backends.Win32ElementInfo(tree))
+	with UIPath(TEST_WINDOW_NAME + "||Static", backend="win32"):
+		second_child_b = find("||TreeView", item=r"*\Child B#[1]", timeout=5)  # Root is expanded
+	win32gui.PumpWaitingMessages()  # see test_the_items_of_a_tree_view_of_win32
+	rectangle = second_child_b.rectangle()
+	item = win32.item_from_point(tree_view, *rectangle.mid_point())
+	assert (item.path, item.exact) == (r"*\Child B#[1]", False)
+	assert (item.rectangle.left, item.rectangle.top, item.rectangle.right, item.rectangle.bottom) == (
+		rectangle.left, rectangle.top, rectangle.right, rectangle.bottom)
 
 
 def test_element_info_properties_used_by_recorder():

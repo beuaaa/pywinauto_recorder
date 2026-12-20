@@ -1,5 +1,6 @@
 import builtins
 import contextlib
+import ctypes
 import io
 import pathlib
 import re
@@ -2040,6 +2041,316 @@ def test_win32_click_on_an_item(win32_desktop, monkeypatch):
 	assert len(targets) == 3  # the click with messages does not move the mouse
 	with pytest.raises(RuntimeError, match="is not visible in its tree view"):
 		player.find("Gestionnaire de périphériques||MMCMainFrame->*->||TreeView", backend="win32", item=r"*\Caché").rectangle()
+
+
+# ------------------------------------ backend win32 in the Recorder ------------------------------------
+
+def test_stable_class_name():
+	"""Tests the classes of windows without the parts that change from one run of the application to the next."""
+	assert backends.stable_class_name("Afx:00400000:8:00010003:00000000:00000000") == "Afx"
+	assert backends.stable_class_name("ATL:00007FF8A1B2C3D0") == "ATL"
+	assert backends.stable_class_name("HwndWrapper[App.exe;;5ae1b6c4-0c8e-4d8a-9f0e-0123456789ab]") == "HwndWrapper"
+	assert backends.stable_class_name("WindowsForms10.Window.8.app.0.141b42a_r6_ad1") == "WindowsForms10.Window.8"
+	assert backends.stable_class_name("WindowsForms10.BUTTON.app.0.2bf8098_r9_ad1") == "WindowsForms10.BUTTON"
+	for class_name in ("MMCMainFrame", "TreeView", "AfxFrameOrView140u", "ATLAS", "#32770", ""):
+		assert backends.stable_class_name(class_name) == class_name
+
+
+def test_win32_classes_that_change_from_one_run_to_the_next(win32_desktop):
+	"""Tests that a window of a dynamic class of MFC is found again by the path written before a new run."""
+	afx = "Afx:00400000:8:00010003:00000000:00000000"
+	win32_desktop.add(105, "", afx, afx, 100, (100, 680, 900, 700))  # pywinauto does not know this class
+	path = core.get_wrapper_path(_wrap_win32(105), recorded=True)
+	assert path == "win32::Gestionnaire de périphériques||MMCMainFrame->||Afx"
+	win32_desktop.windows[105].class_name = win32_desktop.windows[105].friendly_class = \
+		"Afx:00400000:8:00010005:00000006:00000000"  # the next run of the application
+	assert _handles(core.find_elements(path)) == [105]
+
+
+def test_win32_recorded_paths_of_the_edit_boxes(win32_desktop):
+	"""
+	Tests the paths written by the Recorder: the name of an edit box of win32 is its content, which changes, so the
+	Recorder writes a regular expression that matches any name, and the edit boxes of the same parent are distinguished
+	by their positions. The Player still gives the content in the paths of its messages.
+	"""
+	assert core.get_wrapper_path(_wrap_win32(203), recorded=True) == "win32::Propriétés||Dialog->RegEx: .*||Edit"
+	assert core.get_wrapper_path(_wrap_win32(201), recorded=True) == "win32::Propriétés||Dialog->OK||Button"
+	assert core.get_wrapper_path(_wrap_win32(203)) == "win32::Propriétés||Dialog->texte tapé||Edit"
+	assert core.get_wrapper_path(_wrap_win32(301), recorded=True) == \
+		"win32::Sans titre - Bloc-notes||Notepad->RegEx: .*||Edit"
+	assert _handles(core.find_elements("win32::Propriétés||Dialog->RegEx: .*||Edit")) == [203]
+	win32_desktop.add(207, "autre texte", "Edit", "Edit", 200, (320, 500, 680, 520))
+	assert _handles(core.find_elements("win32::Propriétés||Dialog->RegEx: .*||Edit")) == [203, 207]
+	with UIPath("Propriétés||Dialog", backend="win32"):
+		assert player.find("RegEx: .*||Edit#[1,0]").handle == 207
+
+
+class _FakeTreeViewMessages:
+	"""
+	Replaces backends._Win32TreeView for the tree view 103 of _FakeWin32Desktop: the handle of an item is its row + 1.
+	"""
+
+	def __init__(self, desktop, handle=103):
+		self.desktop, self.handle = desktop, handle
+
+	def _item(self, handle):
+		return self.desktop.tree_rows[handle - 1]
+
+	def handle_of(self, item):
+		return self.desktop.tree_rows.index(item) + 1
+
+	def children(self, handle):
+		items = self.desktop.windows[self.handle].tree_roots if not handle else self._item(handle).children()
+		return [self.handle_of(item) for item in items]
+
+	def parent(self, handle):
+		for item in self.desktop.tree_rows:
+			if self._item(handle) in item.children():
+				return self.handle_of(item)
+		return 0
+
+	def text(self, handle):
+		return self._item(handle).text()
+
+
+def test_recorded_item_paths_are_found_again(win32_desktop, monkeypatch):
+	"""
+	Tests the item paths written by the Recorder: '*' for the single root, the texts of the items, and #[n] for the
+	items of the same text. The Player finds each item again with its item path.
+	"""
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	tree = _FakeTreeViewMessages(win32_desktop)
+	items = {item.text() + "#" + str(i): item for i, item in enumerate(win32_desktop.tree_rows)}
+	items["Processeurs#7"].expanded = True  # its child is displayed, so created
+	expected = {
+		"Intel(R) Ethernet Connection I219-LM#0": r"*\Cartes réseau\Intel(R) Ethernet Connection I219-LM",
+		"WAN Miniport (IP)#1": r"*\Cartes réseau\WAN Miniport (IP)",
+		"Cartes réseau#2": r"*\Cartes réseau",
+		"Moniteur PnP générique#3": r"*\Moniteurs\Moniteur PnP générique#[0]",
+		"Moniteur PnP générique#4": r"*\Moniteurs\Moniteur PnP générique#[1]",
+		"Moniteurs#5": r"*\Moniteurs",
+		"Intel(R) Core(TM) i7-8650U#6": r"*\Processeurs\Intel(R) Core(TM) i7-8650U",
+		"Processeurs#7": r"*\Processeurs",
+		"Caché#8": r"*\Caché",
+		"PC-DE-TEST#9": "*"}
+	assert {key: backends.recorded_item_path(tree, tree.handle_of(item)) for key, item in items.items()} == expected
+	with UIPath("Gestionnaire de périphériques||MMCMainFrame", backend="win32"):
+		for key, item_path in expected.items():
+			assert player.find("*->||TreeView", item=item_path).item is items[key], item_path
+
+
+def test_recorded_item_paths_of_texts_read_otherwise(win32_desktop, monkeypatch):
+	"""
+	Tests the item paths of the texts that a level would read otherwise: '*', a text with '\\', a text that begins with
+	'RegEx: ' or ends with #[n], an empty text. They are written as regular expressions without backslash, the
+	separator of the levels. The other texts are compared exactly, even with the special characters of the regular
+	expressions. The roots of a tree view that has several roots are designated by their texts.
+	"""
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	texts = ["*", "C:\\Données (D:)", "RegEx: x", "Disque#[2]", "a.b", "a.b", "a+b", "", "^[x]", "^[x]\\y"]
+	roots = [win32_desktop.tree_item(text) for text in texts]
+	win32_desktop.windows[103].tree_roots = roots
+	tree = _FakeTreeViewMessages(win32_desktop)
+	paths = [backends.recorded_item_path(tree, tree.handle_of(root)) for root in roots]
+	assert paths == [
+		"RegEx: [*]$", "RegEx: C:.Données [(]D:[)]$", "RegEx: RegEx: x$", "RegEx: Disque#.2[]]$", "a.b#[0]", "a.b#[1]",
+		"a+b", "RegEx: $", "^[x]", "RegEx: ..x[]].y$"]
+	assert all("\\" not in path for path in paths)
+	with UIPath("Gestionnaire de périphériques||MMCMainFrame", backend="win32"):
+		for root, path in zip(roots, paths):
+			assert player.find("*->||TreeView", item=path).item is root, path
+
+
+def test_win32_tree_view_structures():
+	"""Tests the layouts of the structures of the messages of a tree view, for 64-bit and 32-bit applications."""
+	assert (ctypes.sizeof(backends._TVHITTESTINFO64), backends._TVHITTESTINFO64.item.offset) == (24, 16)
+	assert (ctypes.sizeof(backends._TVHITTESTINFO32), backends._TVHITTESTINFO32.item.offset) == (16, 12)
+	assert (ctypes.sizeof(backends._TVITEMW64), backends._TVITEMW64.text.offset, backends._TVITEMW64.param.offset) == \
+		(56, 24, 48)
+	assert (ctypes.sizeof(backends._TVITEMW32), backends._TVITEMW32.text.offset, backends._TVITEMW32.param.offset) == \
+		(40, 16, 36)
+
+
+class _FakeTreeViewProcess:
+	"""
+	Replaces the application of a tree view for backends._Win32TreeView: its memory, where RemoteMemoryBlock writes the
+	structures, and the answers of its tree view 77 to the messages sent with SendMessageTimeout. The items are given by
+	handle: (text, parent, rectangle of the text in the client area of the tree view). The client area begins at the
+	point (100, 50) of the screen.
+	"""
+	ADDRESS = 0x2A0000
+
+	def __init__(self, monkeypatch, is_64_bit, items, python_is_64_bit=True):
+		self.is_64_bit, self.items = is_64_bit, items
+		self.memory = bytearray(0x4000)
+		self.messages, self.blocks = [], []
+		monkeypatch.setattr(backends, "RemoteMemoryBlock", self.remote_memory_block)
+		monkeypatch.setattr(backends, "_send_message_timeout", self.send)
+		monkeypatch.setattr(backends, "is64bitprocess", lambda process_id: is_64_bit)
+		monkeypatch.setattr(backends, "is_x64_Python", lambda: python_is_64_bit)
+		monkeypatch.setattr(backends, "win32process", types.SimpleNamespace(
+			GetWindowThreadProcessId=lambda handle: (1, 4321)))
+		monkeypatch.setattr(backends, "win32gui", types.SimpleNamespace(
+			ScreenToClient=lambda handle, point: (point[0] - 100, point[1] - 50),
+			ClientToScreen=lambda handle, point: (point[0] + 100, point[1] + 50)))
+
+	def remote_memory_block(self, window, size=4096):
+		assert window.handle == 77 and size >= 4096
+		process = self
+
+		class Block:
+			cleaned = False
+
+			def Address(self):
+				return process.ADDRESS
+
+			def Write(self, data, address=None, size=None):
+				offset = (address or process.ADDRESS) - process.ADDRESS
+				process.memory[offset:offset + ctypes.sizeof(data)] = bytes(data)
+
+			def Read(self, data, address=None, size=None):
+				offset = (address or process.ADDRESS) - process.ADDRESS
+				ctypes.memmove(ctypes.addressof(data), bytes(process.memory[offset:offset + ctypes.sizeof(data)]),
+				               ctypes.sizeof(data))
+
+			def CleanUp(self):
+				self.cleaned = True
+
+		block = Block()
+		self.blocks.append(block)
+		return block
+
+	def _structure(self, structure_64, structure_32, address):
+		"""Returns the structure at an address of the memory of the application: a view on its memory."""
+		return (structure_64 if self.is_64_bit else structure_32).from_buffer(self.memory, address - self.ADDRESS)
+
+	def _result(self, value):
+		"""The result of a message: the handles of a 32-bit application are sign-extended above 2 GB."""
+		return value | 0xFFFFFFFF00000000 if not self.is_64_bit and value & 0x80000000 else value
+
+	def _children(self, parent):
+		return [handle for handle, (_, item_parent, _) in self.items.items() if item_parent == parent]
+
+	def send(self, handle, message, wparam, lparam):
+		assert handle == 77
+		self.messages.append(message)
+		if message == backends._TVM_HITTEST:
+			info = self._structure(backends._TVHITTESTINFO64, backends._TVHITTESTINFO32, lparam)
+			info.item, info.flags = 0, 0x01  # TVHT_NOWHERE
+			for item, (_, _, (left, top, right, bottom)) in self.items.items():
+				if top <= info.y < bottom:
+					info.item = item
+					info.flags = 0x04 if left <= info.x < right else 0x10 if info.x < left else 0x20
+			return self._result(info.item)
+		if message == backends._TVM_GETNEXTITEM:
+			if wparam == backends._TVGN_ROOT:
+				return self._result(self._children(0)[0])
+			if wparam == backends._TVGN_PARENT:
+				return self._result(self.items[lparam][1])
+			if wparam == backends._TVGN_CHILD:
+				children = self._children(lparam)
+				return self._result(children[0] if children else 0)
+			siblings = self._children(self.items[lparam][1])  # TVGN_NEXT
+			index = siblings.index(lparam) + 1
+			return self._result(siblings[index] if index < len(siblings) else 0)
+		if message == backends._TVM_GETITEMW:
+			info = self._structure(backends._TVITEMW64, backends._TVITEMW32, lparam)
+			assert (info.mask, info.text_max) == (0x11, 1024)
+			encoding = "utf-16-le" if ctypes.sizeof(ctypes.c_wchar) == 2 else "utf-32-le"
+			text = (self.items[info.item][0] + "\0").encode(encoding)
+			self.memory[info.text - self.ADDRESS:info.text - self.ADDRESS + len(text)] = text
+			return 1
+		assert (message, wparam) == (backends._TVM_GETITEMRECT, 1)  # the rectangle of the text
+		offset = lparam - self.ADDRESS
+		item = int.from_bytes(self.memory[offset:offset + (8 if self.is_64_bit else 4)], "little")
+		(ctypes.c_int32 * 4).from_buffer(self.memory, offset)[:] = self.items[item][2]
+		return 1
+
+
+_TREE_VIEW_ITEMS = {
+	0x80001000: ("PC-DE-TEST", 0, (20, 0, 100, 16)),
+	0x80002000: ("Claviers", 0x80001000, (40, 18, 110, 34)),
+	0x80003000: ("Clavier PS/2 standard", 0x80002000, (60, 36, 200, 52)),
+	0x80004000: ("Clavier PS/2 standard", 0x80002000, (60, 54, 200, 70))}
+"""The items of the tree view of _FakeTreeViewProcess: handles above 2 GB."""
+
+
+@pytest.mark.parametrize("is_64_bit", [True, False])
+def test_win32_tree_view_messages(monkeypatch, is_64_bit):
+	"""
+	Tests the messages sent by the Recorder to a tree view of win32: the structures written in the memory of the
+	application have the layout of its bitness, the handles of a 32-bit application have 32 bits, and the block of
+	memory is freed at the end.
+	"""
+	process = _FakeTreeViewProcess(monkeypatch, is_64_bit, _TREE_VIEW_ITEMS)
+	with backends._Win32TreeView(77) as tree:
+		assert tree.item_at(200, 110) == (0x80004000, 0x04)  # on the text of the second keyboard
+		assert tree.item_at(130, 110) == (0x80004000, 0x10)  # on its button
+		assert tree.item_at(200, 500) == (0, 0x01)  # under the last item
+		assert tree.children(0) == [0x80001000]
+		assert tree.children(0x80002000) == [0x80003000, 0x80004000]
+		assert (tree.parent(0x80004000), tree.parent(0x80001000)) == (0x80002000, 0)
+		assert tree.text(0x80003000) == "Clavier PS/2 standard"
+		rectangle = tree.rectangle(0x80004000)
+		assert (rectangle.left, rectangle.top, rectangle.right, rectangle.bottom) == (160, 104, 300, 120)
+		assert backends.recorded_item_path(tree, 0x80004000) == r"*\Claviers\Clavier PS/2 standard#[1]"
+	assert [block.cleaned for block in process.blocks] == [True]
+
+
+def test_win32_item_from_point(monkeypatch):
+	"""
+	Tests the item under the mouse cursor given to the Recorder: its item path, the rectangle of its text, exact on the
+	button of the item, nothing outside the items or outside a tree view, and the item path read again after a second.
+	"""
+	process = _FakeTreeViewProcess(monkeypatch, True, _TREE_VIEW_ITEMS)
+	win32 = backends.get_backend("win32")
+	monkeypatch.setattr(win32, "_item_path_cache", None)
+	clock = [100.0]
+	monkeypatch.setattr(backends, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+	tree_view = types.SimpleNamespace(handle=77, friendly_class_name=lambda: "TreeView")
+	item = win32.item_from_point(tree_view, 200, 110)
+	assert (item.path, item.exact) == (r"*\Claviers\Clavier PS/2 standard#[1]", False)
+	assert (item.rectangle.left, item.rectangle.top, item.rectangle.right, item.rectangle.bottom) == (160, 104, 300, 120)
+	texts_read = process.messages.count(backends._TVM_GETITEMW)
+	assert win32.item_from_point(tree_view, 130, 110).exact  # on the button: the Recorder writes the position
+	assert process.messages.count(backends._TVM_GETITEMW) == texts_read  # the item path is kept
+	clock[0] += 1.5
+	assert win32.item_from_point(tree_view, 300, 110).path == r"*\Claviers\Clavier PS/2 standard#[1]"
+	assert process.messages.count(backends._TVM_GETITEMW) > texts_read  # read again after a second
+	assert win32.item_from_point(tree_view, 200, 500) is None  # under the last item
+	assert win32.item_from_point(types.SimpleNamespace(handle=77, friendly_class_name=lambda: "ListView"), 200, 110) \
+		is None
+	assert backends.get_backend("uia").item_from_point(tree_view, 200, 110) is None
+	monkeypatch.setattr(backends, "is_x64_Python", lambda: False)
+	assert win32.item_from_point(tree_view, 200, 110) is None  # a 64-bit application with a 32-bit Python
+	monkeypatch.setattr(backends, "is_x64_Python", lambda: True)
+
+	def hangs(*args):
+		raise RuntimeError("The window 77 does not answer the message 0x1111.")
+
+	monkeypatch.setattr(backends, "_send_message_timeout", hangs)
+	assert win32.item_from_point(tree_view, 200, 110) is None
+
+
+def test_win32_properties_of_the_tooltip():
+	"""Tests the properties of a window of win32 displayed by the tooltip: its class and its control id."""
+	element_info = types.SimpleNamespace(class_name="SysTreeView32", control_id=0x3E8)
+	assert backends.get_backend("win32").properties(element_info) == [
+		("class name", "SysTreeView32"), ("control id", 1000)]
+	assert backends.get_backend("uia").properties(element_info) == []
+
+
+def test_tree_item_draw_outline():
+	"""Tests that the outline of an item, drawn by the code copied by the Recorder, is drawn around its text."""
+	outlines = []
+	tree = types.SimpleNamespace(
+		backend=None, element_info=None, handle=77, draw_outline=lambda **options: outlines.append(options))
+	item = backends.TreeItem(tree, None, "Claviers")
+	item.rectangle = lambda: (1, 2, 3, 4)
+	item.draw_outline()
+	item.draw_outline(colour="red", thickness=4, fill=1, rect=(5, 6, 7, 8))
+	assert outlines == [
+		dict(colour="green", thickness=2, rect=(1, 2, 3, 4)), dict(colour="red", thickness=4, fill=1, rect=(5, 6, 7, 8))]
 
 
 ################################################################################################

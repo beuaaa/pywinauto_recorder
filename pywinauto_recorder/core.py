@@ -108,18 +108,22 @@ class Strategy(Enum):
 	array_2d = 3
 
 
-def get_element_entry(element_info, backend):
+def get_element_entry(element_info, backend, recorded=False):
 	"""
 	Returns the entry of an element in the paths: its name and its type, as its backend gives them (see backends).
 
 	:param element_info: The element_info of the element
 	:param backend: The backend of the element (see backends.get_backend and backends.backend_of)
+	:param recorded: True for the entry written by the Recorder: a name that is a content that changes, like the text of
+		an edit box of win32, is replaced by a regular expression that matches any name (see
+		backends.Backend.recorded_entry_name)
 	:return: The entry, like "OK||Button"
 	"""
-	return backend.entry_name(element_info) + type_separator + backend.entry_type(element_info)
+	name = backend.recorded_entry_name(element_info) if recorded else backend.entry_name(element_info)
+	return name + type_separator + backend.entry_type(element_info)
 
 
-def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
+def get_wrapper_path(wrapper, wrapper_top_level_parent=None, recorded=False):
 	"""
 	Returns the full path of an element, for example "Calculator||Window->Number pad||Group->One||Button", with the
 	prefix of its backend (see add_backend_prefix): the Player finds the element again with this path.
@@ -132,6 +136,8 @@ def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
 	top level window made Pywinauto print the warning "Can't compare elements due to error".
 
 	:param wrapper: The wrapper of the element
+	:param recorded: True for the path written by the Recorder (see get_element_entry): it may match other elements,
+		which the Recorder distinguishes with their positions, #[y,x]
 	:return: The path, or '' if it cannot be read
 	"""
 	try:
@@ -139,7 +145,10 @@ def get_wrapper_path(wrapper, wrapper_top_level_parent=None):
 		path = ''
 		wrapper_top_level_parent = wrapper.top_level_parent()
 		while True:
-			name = backend.entry_name(wrapper.element_info)
+			if recorded:
+				name = backend.recorded_entry_name(wrapper.element_info)
+			else:
+				name = backend.entry_name(wrapper.element_info)
 			entry_type = backend.entry_type(wrapper.element_info)
 			if name is None or entry_type is None:
 				return ''  # the element vanished
