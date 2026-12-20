@@ -17,7 +17,7 @@ def test_send_keys(start_kill_app):
 
 	It sends the keys "This is a error" followed by 5 backspaces, "test.", and an enter.
 	"""
-	with UIPath("Untitled - Notepad||Window"):
+	with UIPath("Untitled - Notepad||Window->*"):
 		# edit = click("Text Editor||Edit")  # Windows 10
 		edit = click(u"Text editor||Document")  # Windows 11
 		send_keys("This is a error{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}{BACKSPACE}test.{ENTER}")
