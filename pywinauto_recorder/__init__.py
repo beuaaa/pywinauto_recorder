@@ -11,7 +11,7 @@ The generated Python script plays back user interface actions in the order in wh
 Pywinauto recorder uses accessibility technologies via the Pywinauto_ library.
 """
 
-__version__ = "1.0.0.dev0"
+__version__ = "0.9.0"
 
 import os
 
