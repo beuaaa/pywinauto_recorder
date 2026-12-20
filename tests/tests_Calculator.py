@@ -31,8 +31,8 @@ def test_uipath_filtering_with_regex_and_index(start_kill_app):
 @pytest.mark.parametrize('start_kill_app', ["calc"], indirect=True)
 def test_dictionary(start_kill_app):
 	"""It opens the calculator, clicks 1, +, 2, and =, and then checks that the result is 3."""
-	os.chdir(os.path.dirname(os.path.abspath(__file__)))
-	load_dictionary(r"Calculator.key", r"Calculator.def")
+	here = os.path.dirname(os.path.abspath(__file__))
+	load_dictionary(os.path.join(here, "Calculator.key"), os.path.join(here, "Calculator.def"))
 	with UIPath(shortcut("Calculator")):
 		with UIPath(shortcut("Number pad")):
 			click(shortcut("1"))
