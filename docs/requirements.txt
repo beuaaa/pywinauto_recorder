@@ -1,4 +1,4 @@
-Sphinx~=5.0.1
-sphinx_autodoc_typehints~=1.18.3
-docutils<0.18
-sphinx-rtd-theme~=1.0.0
+Sphinx~=9.2
+sphinx-autodoc-typehints~=3.17
+docutils>=0.23.1,<0.24
+sphinx-rtd-theme~=3.1
