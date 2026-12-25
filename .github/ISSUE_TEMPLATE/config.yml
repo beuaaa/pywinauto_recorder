@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions
+    url: https://github.com/beuaaa/pywinauto_recorder/discussions
+    about: Ask how to do something with Pywinauto Recorder, or discuss an idea.
+  - name: Documentation
+    url: https://pywinauto-recorder.readthedocs.io/
+    about: Installation, element paths, the recorder and the player.
