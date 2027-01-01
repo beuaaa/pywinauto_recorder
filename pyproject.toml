@@ -64,7 +64,8 @@ Issues = "https://github.com/beuaaa/pywinauto_recorder/issues"
 packages = ["pywinauto_recorder"]
 
 [tool.setuptools.package-data]
-pywinauto_recorder = ["Icons/*.ico"]
+# qt6: the Qt server, a DLL of injectlib loaded in the Qt applications (see pywinauto_recorder/qt6/README.txt)
+pywinauto_recorder = ["Icons/*.ico", "qt6/*"]
 
 [tool.setuptools.dynamic]
 # Single source of truth for the version: pywinauto_recorder/__init__.py

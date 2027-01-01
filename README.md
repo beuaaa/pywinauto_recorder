@@ -24,3 +24,5 @@ See <https://pywinauto-recorder.readthedocs.io> for documentation.
 # Credits
 
 Most of the icons of Pywinauto Recorder come from [Ravenna 3D Icons](https://www.softicons.com/toolbar-icons/ravenna-3d-icons-by-double-j-design) by [Double-J Design](http://www.doublejdesign.co.uk/), licensed under [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/).
+
+The DLL that Pywinauto Recorder loads in the Qt applications (see [its description](https://github.com/beuaaa/pywinauto_recorder/blob/master/pywinauto_recorder/qt6/README.txt)) comes from [injectlib](https://github.com/pywinauto/injectlib), licensed under the BSD 3-Clause License.
