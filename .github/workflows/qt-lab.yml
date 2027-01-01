@@ -19,10 +19,16 @@ jobs:
       run: |
         set BUILD_PYTHON=python
         call bin\Make_ALL.bat < nul
-        dir bin
-        dir bin\pywinauto_recorder.dist\pywinauto_recorder bin\pywinauto_recorder.dist\pywinauto_recorder\qt6
-        certutil -hashfile bin\pywinauto_recorder.dist\pywinauto_recorder\qt6\qt6_srv.dll SHA256
-    - name: Replay a script with the executable
+    - name: What the installer installs
+      shell: pwsh
+      run: |
+        Start-Process -Wait bin\Pywinauto_recorder_installer.exe -ArgumentList "/S"
+        $folder = "$env:LOCALAPPDATA\Programs\Pywinauto recorder"
+        Get-ChildItem $folder | Select-Object Name, Length | Format-Table
+        Get-ChildItem "$folder\pywinauto_recorder\qt6" | Select-Object Name, Length | Format-Table
+        (Get-FileHash "$folder\pywinauto_recorder\qt6\qt6_srv.dll").Hash
+    - name: Replay a script with the installed executable
+      shell: pwsh
       run: |
         pip install -q PySide6-Essentials
-        python lab/replay_with_exe.py bin/pywinauto_recorder.dist/pywinauto_recorder.exe
+        python lab/replay_with_exe.py "$env:LOCALAPPDATA\Programs\Pywinauto recorder\pywinauto_recorder.exe"
