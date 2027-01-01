@@ -733,11 +733,11 @@ def _add_suggestion(error, suggestion, *args):
 	"""
 	Adds to the message of a FailedSearch what RepairMode.suggest gives (see PlayerSettings.repair_mode and repair).
 
-	:param error: The FailedSearch
+	:param error: The FailedSearch. Nothing is added if the search failed for another reason (see FailedSearch.not_found).
 	:param suggestion: The function of the module repair that gives the text
 	:param args: The arguments of this function
 	"""
-	if PlayerSettings.repair_mode != RepairMode.suggest:
+	if PlayerSettings.repair_mode != RepairMode.suggest or not error.not_found:
 		return
 	try:
 		text = suggestion(*args)
@@ -1043,14 +1043,7 @@ def find(
 	else:
 		full_element_path = get_wrapper_path(element_path)
 	try:
-		if PlayerSettings.use_cache:
-			wrapper = _cached_find(full_element_path, get_native_window_handle(), timeout=timeout)
-			if item is not None and not _exists(wrapper.element_info):
-				# The element of the cache vanished: an item would be searched in vain in it
-				find_cache_clear()
-				wrapper = _find(full_element_path, timeout=timeout)
-		else:
-			wrapper = _find(full_element_path, timeout=timeout)
+		wrapper = _find_with_cache(full_element_path, timeout, is_for_item=item is not None)
 	except FailedSearch as error:
 		_add_path_suggestion(error, full_element_path, script_path)
 		raise
@@ -1059,9 +1052,28 @@ def find(
 	try:
 		return _find_item(wrapper, item, max(0.0, timeout - (time.time() - t0)))
 	except FailedSearch as error:
-		if error.not_found is not None:
-			_add_suggestion(error, repair.item_suggestion, backend_of(wrapper), wrapper, item)
+		_add_suggestion(error, repair.item_suggestion, backend_of(wrapper), wrapper, item)
 		raise
+
+
+def _find_with_cache(full_element_path, timeout, is_for_item):
+	"""
+	Finds an element with its full path, in the cache of :func:`find` if it is used.
+
+	:param full_element_path: The full path of the element
+	:param timeout: The maximum duration of the search, in seconds
+	:param is_for_item: True to search an item in the element
+	:return: The wrapper of the element
+	:raises FailedSearch: if the element is not found
+	"""
+	if not PlayerSettings.use_cache:
+		return _find(full_element_path, timeout=timeout)
+	wrapper = _cached_find(full_element_path, get_native_window_handle(), timeout=timeout)
+	if is_for_item and not _exists(wrapper.element_info):
+		# The element of the cache vanished: an item would be searched in vain in it
+		find_cache_clear()
+		wrapper = _find(full_element_path, timeout=timeout)
+	return wrapper
 
 
 def find_all(

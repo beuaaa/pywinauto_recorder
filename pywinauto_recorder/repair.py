@@ -9,7 +9,7 @@ without LLM, after the search of the Player failed:
 
 * The elements that may be the searched one are read in the windows of the path: the ones of its type whose name is the
   same or a close one (see name_similarity), and the ones of another type that have its name.
-* The entries of the path of each of them are aligned with the ones of the searched path (see _align). The alignment
+* The entries of the path of each of them are aligned with the ones of the searched path (see _Alignment). The alignment
   gives what changed: the entries replaced, added and removed, and the cost of these changes. The element that has the
   lowest cost is the searched one, unless another one is almost as close.
 * The searched path is corrected where it changed, and nowhere else. The correction is suggested only if the Player
@@ -18,7 +18,6 @@ without LLM, after the search of the Player failed:
 The items of the trees, which are not elements (see items), are searched level by level (see item_suggestion).
 """
 
-from collections import namedtuple
 import difflib
 import re
 import time
@@ -142,18 +141,26 @@ def name_similarity(old_name, new_name):
 	old_text, new_text = ' '.join(old_words), ' '.join(new_words)
 	if re.sub(r'\d+', '', old_text) == re.sub(r'\d+', '', new_text) and len(old_text) > 3:
 		return _OTHER_NUMBERS  # 'Channel 1' and 'Channel 2' have almost the same letters, but they are 2 elements
+	return max(_similarity_of_letters(old_text, new_text), _similarity_of_words(old_words, new_words))
+
+
+def _similarity_of_letters(old_text, new_text):
+	"""Returns the part of the letters of two names that they have in common, or 0.0 if they have too few ones."""
 	matcher = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
-	similarity = matcher.ratio()
+	n_letters = sum(block.size for block in matcher.get_matching_blocks())
+	# 'Cut' and 'Out' have 2 letters out of 3 in common: a few letters mean nothing
+	return matcher.ratio() if matcher.ratio() >= _MINIMUM_SIMILARITY and n_letters >= 4 else 0.0
+
+
+def _similarity_of_words(old_words, new_words):
+	"""Returns _SAME_BEGINNING or _ONE_IN_THE_OTHER if one of two names has all the words of the other one, or else 0.0."""
 	shorter, longer = sorted((old_words, new_words), key=len)
-	if len(''.join(shorter)) >= 3:
-		if longer[:len(shorter)] == shorter:
-			return max(similarity, _SAME_BEGINNING)
-		if any(longer[start:start + len(shorter)] == shorter for start in range(len(longer))):
-			return max(similarity, _ONE_IN_THE_OTHER)
-	# 'Cut' and 'Out' have 2 letters out of 3 in common: a few letters in common mean nothing
-	if similarity < _MINIMUM_SIMILARITY or sum(block.size for block in matcher.get_matching_blocks()) < 4:
+	if len(''.join(shorter)) < 3:
 		return 0.0
-	return similarity
+	if longer[:len(shorter)] == shorter:
+		return _SAME_BEGINNING
+	is_in_the_other = any(longer[start:start + len(shorter)] == shorter for start in range(len(longer)))
+	return _ONE_IN_THE_OTHER if is_in_the_other else 0.0
 
 
 def _title_similarity(old_title, new_title):
@@ -262,90 +269,91 @@ class _Entry(object):
 
 # ------------------------------------------------ alignment of two paths ------------------------------------------------
 
-_Alignment = namedtuple('_Alignment', ['cost', 'aligned', 'added'])
-_Alignment.__doc__ = """
-The alignment of the searched path with the path of an element: its cost, the index of the entry of the element aligned
-with each searched entry (None if the entry is removed, or if it is '*'), and the indices of the entries of the element
-added before each searched entry."""
-
-
-def _align(entries, element_entries):
+class _Alignment(object):
 	"""
-	Returns the _Alignment of the lowest cost of the searched path with the path of an element, or None.
+	The alignment of the searched path with the path of an element, whose changes have the lowest cost.
 
 	The first entry and the last one are always aligned with the window and with the element. A '*' replaces any number
 	of entries.
-
-	:param entries: The _Entry objects of the searched path
-	:param element_entries: The entries of the path of the element from its window, as texts
 	"""
-	best = {}  # {(number of searched entries, number of entries of the element, is the next one added): (cost, choice)}
 
-	def solve(n, n_element, is_next_added):
-		"""Returns the cost of the alignment of the first entries of the two paths, and the choice for the last ones."""
+	def __init__(self, entries, element_entries):
+		"""
+		:param entries: The _Entry objects of the searched path
+		:param element_entries: The entries of the path of the element from its window, as texts
+		"""
+		self._entries, self._element_entries = entries, element_entries
+		self._best = {}  # the results of _solve
+		self.cost = self._solve(len(entries), len(element_entries), False)[0]
+		"""The cost of the changes. It is infinite if the two paths cannot be aligned."""
+		self.aligned = [None] * len(entries)
+		"""The index of the entry of the element aligned with each searched entry. None if it is removed, or if it is '*'."""
+		self.added = [[] for _ in entries]
+		"""The indices of the entries of the element added before each searched entry."""
+		if self.exists():
+			self._read_choices()
+
+	def exists(self):
+		"""Returns True if the two paths can be aligned."""
+		return self.cost < float('inf')
+
+	def _solve(self, n, n_element, is_next_added):
+		"""
+		Returns the cost of the alignment of the first entries of the two paths, and the choice for the last ones.
+
+		:param n: The number of searched entries
+		:param n_element: The number of entries of the element
+		:param is_next_added: True if the next entry of the element is added
+		"""
 		if n == 0:
 			return (0.0 if n_element == 0 else float('inf')), None
 		key = (n, n_element, is_next_added)
-		if key not in best:
-			best[key] = min(choices(n, n_element, is_next_added), key=lambda choice: choice[0], default=(float('inf'), None))
-		return best[key]
+		if key not in self._best:
+			choices = self._choices_for_any if self._entries[n - 1].is_any else self._choices
+			self._best[key] = min(choices(*key), key=lambda choice: choice[0], default=(float('inf'), None))
+		return self._best[key]
 
-	def choices(n, n_element, is_next_added):
-		"""Gives the possible choices: the first one is taken when several ones have the same cost."""
-		entry = entries[n - 1]
-		if entry.is_any:
-			yield solve(n - 1, n_element, False)[0], 'skip'
-			if n_element:
-				yield solve(n, n_element - 1, False)[0], 'absorb'
-			return
+	def _choices_for_any(self, n, n_element, _):
+		"""Gives the possible choices, and their costs, for a '*': the end of the entries that it replaces, or another one."""
+		yield self._solve(n - 1, n_element, False)[0], 'skip'
 		if n_element:
-			cost = entry.cost(element_entries[n_element - 1])
-			if cost is not None:
-				yield cost + solve(n - 1, n_element - 1, False)[0], 'align'
-		if n == len(entries):
+			yield self._solve(n, n_element - 1, False)[0], 'absorb'
+
+	def _choices(self, n, n_element, is_next_added):
+		"""Gives the possible choices, and their costs. The first one is taken when several ones have the same cost."""
+		entry = self._entries[n - 1]
+		cost = entry.cost(self._element_entries[n_element - 1]) if n_element else None
+		if cost is not None:
+			yield cost + self._solve(n - 1, n_element - 1, False)[0], 'align'
+		if n == len(self._entries):
 			return  # the last entry designates the element
 		if n_element > 1:
 			cost = _NEXT_LEVEL_ADDED if is_next_added else _LEVEL_ADDED
-			yield cost + solve(n, n_element - 1, True)[0], 'add'
+			yield cost + self._solve(n, n_element - 1, True)[0], 'add'
 		if n > 1 and not entry.is_titled_window():
 			cost = _LEVEL_REMOVED if entry.name else _UNNAMED_LEVEL_REMOVED
-			yield cost + solve(n - 1, n_element, is_next_added)[0], 'remove'
+			yield cost + self._solve(n - 1, n_element, is_next_added)[0], 'remove'
 
-	total = solve(len(entries), len(element_entries), False)[0]
-	if total == float('inf'):
-		return None
-	aligned, added = [None] * len(entries), [[] for _ in entries]
-	n, n_element, is_next_added = len(entries), len(element_entries), False
-	while n:
-		choice = solve(n, n_element, is_next_added)[1]
-		if choice == 'add':
-			n_element -= 1
-			following = n  # the next searched entry that is not removed
-			while aligned[following] is None and not entries[following].is_any:
-				following += 1
-			added[following].insert(0, n_element)
-		elif choice == 'absorb':
-			n_element -= 1
-		else:
-			n -= 1
-			if choice == 'align':
+	def _read_choices(self):
+		"""Reads the choices of _solve, from the last entries to the first ones."""
+		n, n_element, is_next_added = len(self._entries), len(self._element_entries), False
+		following = None  # the next searched entry that is not removed
+		while n:
+			choice = self._solve(n, n_element, is_next_added)[1]
+			if choice in ('align', 'add', 'absorb'):
 				n_element -= 1
-				aligned[n] = n_element
-		is_next_added = choice == 'add' or (choice == 'remove' and is_next_added)
-	return _Alignment(total, aligned, added)
+			if choice in ('align', 'skip'):
+				following = n - 1
+			if choice == 'align':
+				self.aligned[following] = n_element
+			elif choice == 'add':
+				self.added[following].insert(0, n_element)
+			if choice in ('align', 'skip', 'remove'):
+				n -= 1
+			is_next_added = choice == 'add' or (choice == 'remove' and is_next_added)
 
 
 # ------------------------------------------------ correction of a path ------------------------------------------------
-
-def _without_repeated_any(texts, previous=None):
-	"""Returns the entries of a path without the '*' that follow another '*'."""
-	result = []
-	for text in texts:
-		if text != '*' or previous != '*':
-			result.append(text)
-		previous = text
-	return result
-
 
 class _Correction(object):
 	"""
@@ -364,16 +372,18 @@ class _Correction(object):
 		"""The number of elements found with the corrected path, or 0 if the element is not one of them."""
 
 	@staticmethod
-	def _corrected(entries, changes, previous=None):
-		"""Returns the corrected entries of a path, or of a part of it that follows the entry previous."""
-		texts = []
+	def _corrected(entries, changes):
+		"""Returns the corrected entries of a path, or of a part of it."""
+		texts, is_after_removed_entry = [], False
 		for entry, (added, beginning) in zip(entries, changes):
+			if beginning == '':
+				is_after_removed_entry = True
+				continue
 			texts += added
-			if beginning is None:
-				texts.append(entry.text)
-			elif beginning:
-				texts.append(beginning + entry.suffix)
-		return _without_repeated_any(texts, previous)
+			if not (entry.is_any and is_after_removed_entry and texts[-1:] == ['*']):  # '*->Group->*' becomes '*'
+				texts.append(entry.text if beginning is None else beginning + entry.suffix)
+			is_after_removed_entry = False
+		return texts
 
 	def replacements(self, script_paths):
 		"""
@@ -382,16 +392,14 @@ class _Correction(object):
 
 		:param script_paths: See path_suggestion
 		"""
-		replacements, n, previous = [], 0, None
+		replacements, n = [], 0
 		for path in script_paths:
 			_, path = core.split_backend_prefix(path)
 			entries = [_Entry(text) for text in core.get_entry_list(path)]
-			corrected = self._corrected(entries, self.changes[n:n + len(entries)], previous)
-			new_path = core.path_separator.join(corrected)
+			new_path = core.path_separator.join(self._corrected(entries, self.changes[n:n + len(entries)]))
 			if new_path != path:
 				replacements.append((path, new_path))
 			n += len(entries)
-			previous = corrected[-1] if corrected else previous
 		return replacements
 
 
@@ -526,8 +534,8 @@ class _SearchedPath(object):
 			entries = core.get_entry_list(path)
 			if not path or any(core.get_entry(entry)[1] in other_types for entry in entries):
 				continue
-			alignment = _align(self.entries, entries)
-			if alignment is not None and (cost == cost_if_alone or self._is_at_the_same_place(alignment, entries)):
+			alignment = _Alignment(self.entries, entries)
+			if alignment.exists() and (cost == cost_if_alone or self._is_at_the_same_place(alignment, entries)):
 				candidates.append((alignment, entries, info))
 		return sorted(candidates, key=lambda candidate: candidate[0].cost)
 

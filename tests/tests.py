@@ -2470,6 +2470,9 @@ PAINT, NOTEPAD = "Untitled - Paint||Window", "Untitled - Notepad||Window"
 	([PAINT], "||Pane->Fill||Button", [PAINT], "||Pane->*->Fill||Button"),
 	([PAINT], "||Custom->||Pane->RegEx: .*||Edit#[0,1]",
 	 [PAINT], "||Custom->Resize and Skew||Window->||Pane->RegEx: .*||Edit#[0,1]"),
+	# A level removed between two '*', and two '*' of the script
+	([PAINT], "*->Toolbar||ToolBar->*->Fill||Button", [PAINT], "*->Fill||Button"),
+	(["*->*"], "Pencl||Button", ["*->*"], "Pencil||Button"),
 	# Without window
 	([], "*->Pencl||Button", [], "*->Pencil||Button"),
 	([], PAINT + "->||Pane->Tool||Group->Fill||Button", [], PAINT + "->||Pane->Tools||Group->Fill||Button"),
