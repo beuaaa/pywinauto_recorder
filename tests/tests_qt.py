@@ -20,7 +20,7 @@ import pytest
 import pywintypes
 
 from pywinauto_recorder import backends, items, player, qt_server, qt_trees, recorder
-from pywinauto_recorder.player import FailedSearch, PlayerSettings, UIPath
+from pywinauto_recorder.player import FailedSearch, PlayerSettings, RepairMode, UIPath
 from pywinauto_recorder.qt_trees import Row, ShownRows
 
 COLLAPSED, EXPANDED, LEAF = 0, 1, 3
@@ -438,6 +438,33 @@ def test_items_not_found(qt_application, monkeypatch):
 	with pytest.raises(ValueError, match="The item 'Scene' is collapsed: the Qt server is needed to read its children"):
 		player.find(EXPLORER, item=r"*\Scene\Truck")
 	assert not application.server_is_loaded()
+
+
+def test_suggested_corrections(qt_application, monkeypatch):
+	"""
+	Tests RepairMode.suggest with UI Automation and with the Qt server: the path of a tree whose dock has another name,
+	another title of the window, a level that does not exist, and the items of a collapsed item.
+	"""
+	qt_application()
+	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
+
+	def suggestion(window, path, item=None):
+		with UIPath(window), pytest.raises(FailedSearch) as exc_info:
+			player.find(path, timeout=0.5, item=item)
+		return str(exc_info.value).splitlines()[1:]
+
+	window, path = "Qt test application||Window", "Explorer->||Tree"
+	for old_path in ("explorer->||Tree", "Explorer->||Group->||Tree", "Explorer dock->||Tree"):
+		assert suggestion(window, old_path) == [
+			'Suggestion: in the script, replace "' + old_path + '" with "Explorer->||Tree".',
+			"The closest element has the path '" + window + "->Explorer->||Tree'."]
+	assert suggestion("Qt application||Window", path)[0] == \
+		'Suggestion: in the script, replace "Qt application||Window" with "' + window + '".'
+	assert suggestion(window, path, item=r"*\Scenes\Truck\Part list\Door") == [
+		r'Suggestion: in the script, replace item=r"*\Scenes\Truck\Part list\Door" with '
+		r'item=r"*\Scene\Truck\Part list\Door".']
+	assert suggestion(window, path, item=r"*\Scene\Truck\Part list\Window") == [
+		r"'Window' is not found in '*\Scene\Truck\Part list', whose items are: 'Wheel', 'Door'."]
 
 
 def test_recorded_items(qt_application):

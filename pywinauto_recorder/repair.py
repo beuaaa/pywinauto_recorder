@@ -1,0 +1,814 @@
+# -*- coding: utf-8 -*-
+"""
+The correction of a path that designates nothing any more: what the message of a FailedSearch suggests with
+RepairMode.suggest (see player.PlayerSettings.repair_mode).
+
+An application that changes breaks the paths of a script: a button is renamed, the type of an element changes, a level
+is added between two elements, or the title of a window gives the name of another file. The correction is searched
+without LLM, after the search of the Player failed:
+
+* The elements that may be the searched one are read in the windows of the path: the ones of its type whose name is the
+  same or a close one (see name_similarity), or else the ones of another type that have its name.
+* The entries of the path of each of them are aligned with the ones of the searched path (see _align). The alignment
+  gives what changed: the entries replaced, added and removed, and the cost of these changes. The element that has the
+  lowest cost is the searched one, unless another one is almost as close.
+* The searched path is corrected where it changed, and nowhere else. The correction is suggested only if the Player
+  finds this element, and only this one, with the corrected path.
+
+The items of the trees, which are not elements (see items), are searched level by level (see item_suggestion).
+"""
+
+from collections import namedtuple
+import difflib
+import re
+import time
+from . import core
+from .backends import get_backend
+from .items import ITEM_SEPARATOR, REGEX_PREFIX, item_level, parse_item_path, regex_character
+
+
+__all__ = ['name_similarity', 'path_suggestion', 'menu_suggestion', 'item_suggestion']
+
+_SEARCH_DURATION = 10.0
+"""
+The maximum duration, in seconds, of the search of a correction. An application that is always busy answers slowly: the
+search is given up after this duration.
+"""
+_QUICK_SEARCH_DURATION = 3.0
+"""
+The maximum duration, in seconds, of the searches of the elements that have the same type or the same name, to read then
+all the elements of the windows: they are much more numerous, and this reading cannot be interrupted.
+"""
+_MAX_CANDIDATES = 200
+"""The maximum number of elements whose path is read: the ones whose name is the closest."""
+_MAX_CHECKS = 8
+"""The maximum number of corrected paths searched with the Player."""
+_MAX_CORRECTIONS = 3
+"""The maximum number of corrections suggested when several elements are close to the searched one."""
+_MAX_NAMES = 8
+"""The maximum number of names listed when no element is close to the searched one."""
+_MAX_NAME_LENGTH = 50
+"""The maximum length of a name listed: the name of an element can be a whole text."""
+
+_MINIMUM_SIMILARITY = 0.6
+"""The similarity below which two names are unrelated."""
+_SAME_WORDS, _SAME_BEGINNING, _ONE_IN_THE_OTHER, _SAME_APPLICATION, _OTHER_NUMBERS = 0.95, 0.9, 0.8, 0.7, 0.6
+"""
+The similarity of two names that have the same words, or when one begins with the words of the other one, or contains
+them, the one of two titles of windows that have the same application, and the one of two names that only differ by their
+numbers.
+"""
+
+_UNRELATED_NAME, _NAME_ADDED, _OTHER_TYPE = 2.5, 1.5, 1.5
+"""
+The costs of an entry replaced by another one: with an unrelated name, with a name when it had none, and with the same
+name but another type. The cost of a close name depends on its similarity (see _Entry.cost).
+"""
+_LEVEL_ADDED, _NEXT_LEVEL_ADDED, _LEVEL_REMOVED, _UNNAMED_LEVEL_REMOVED = 1.0, 0.25, 3.0, 1.0
+"""The costs of an entry added, of each one added next to it, and of an entry removed, with or without a name."""
+_WINDOW_TYPES = ('Window', 'Dialog')
+"""
+The types of the windows and of the dialog boxes, with the backends uia and win32. Two of them that have unrelated titles
+are not the same one: the button OK of an error message is not the one of the searched dialog box.
+"""
+_FRAME_TYPES = ('TitleBar', 'ScrollBar')
+"""
+The types of the parts of the frame of a window: their elements are not the searched one, unless its path has this type.
+The button Close of a title bar closes the application, it is not the one of a dialog box that is not open.
+"""
+_MAX_OTHER_CHANGES = 3.0
+"""
+The maximum cost of the changes of the other entries when the last one changed too: an element that has a close name
+somewhere else in the window is not the searched one.
+"""
+_MARGIN, _SIMILARITY_MARGIN = 0.4, 0.08
+"""The difference of cost, and the one of similarity, below which two elements are as close to the searched one."""
+
+
+class _SearchTooLong(Exception):
+	"""The search of a correction lasts more than _SEARCH_DURATION."""
+
+
+class _Clock(object):
+	"""The duration of the search of a correction."""
+
+	def __init__(self):
+		self._start = time.monotonic()
+
+	def duration(self):
+		"""Returns the duration since the beginning of the search, in seconds."""
+		return time.monotonic() - self._start
+
+	def check(self):
+		"""Raises _SearchTooLong when the search must be given up."""
+		if self.duration() > _SEARCH_DURATION:
+			raise _SearchTooLong()
+
+
+# ------------------------------------------------ names and entries ------------------------------------------------
+
+def _words(name):
+	"""Returns the words of a name, without case nor punctuation: they are the same for 'Save As...' and 'Save as'."""
+	return re.findall(r'\w+', name.casefold())
+
+
+def name_similarity(old_name, new_name):
+	"""
+	Returns the similarity of two names, from 0.0 when they are unrelated to 1.0 when they are identical.
+
+	:param old_name: The name of the script
+	:param new_name: The name of an element of the user interface
+	"""
+	if old_name == new_name:
+		return 1.0
+	old_words, new_words = _words(old_name), _words(new_name)
+	if not old_words or not new_words:
+		return 0.0
+	if old_words == new_words:
+		return _SAME_WORDS
+	old_text, new_text = ' '.join(old_words), ' '.join(new_words)
+	if re.sub(r'\d+', '', old_text) == re.sub(r'\d+', '', new_text) and len(old_text) > 3:
+		return _OTHER_NUMBERS  # 'Channel 1' and 'Channel 2' have almost the same letters, but they are 2 elements
+	matcher = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
+	similarity = matcher.ratio()
+	shorter, longer = sorted((old_words, new_words), key=len)
+	if len(''.join(shorter)) >= 3:
+		if longer[:len(shorter)] == shorter:
+			return max(similarity, _SAME_BEGINNING)
+		if any(longer[start:start + len(shorter)] == shorter for start in range(len(longer))):
+			return max(similarity, _ONE_IN_THE_OTHER)
+	# 'Cut' and 'Out' have 2 letters out of 3 in common: a few letters in common mean nothing
+	if similarity < _MINIMUM_SIMILARITY or sum(block.size for block in matcher.get_matching_blocks()) < 4:
+		return 0.0
+	return similarity
+
+
+def _title_similarity(old_title, new_title):
+	"""
+	Returns the similarity of the titles of two windows (see name_similarity): the titles of two documents of the same
+	application are close, like 'Untitled - Notepad' and 'notes.txt - Notepad'.
+	"""
+	similarity = name_similarity(old_title, new_title)
+	old_parts, new_parts = (re.split(r'\s+[-\u2013\u2014|]\s+', title) for title in (old_title, new_title))
+	if min(len(old_parts), len(new_parts)) > 1 and (old_parts[0] == new_parts[0] or old_parts[-1] == new_parts[-1]):
+		return max(similarity, _SAME_APPLICATION)
+	return similarity
+
+
+def _titles_regex(old_title, new_title):
+	"""
+	Returns a regular expression that matches the whole titles of two windows, or None if they have too little in common:
+	'.* - Notepad$' for 'Untitled - Notepad' and 'notes.txt - Notepad'. It has no backslash: the script can give it in any
+	string.
+	"""
+	n_start = 0
+	while n_start < min(len(old_title), len(new_title)) and old_title[n_start] == new_title[n_start]:
+		n_start += 1
+	n_end = 0
+	while n_end < min(len(old_title), len(new_title)) - n_start and old_title[-1 - n_end] == new_title[-1 - n_end]:
+		n_end += 1
+	start, end = old_title[:n_start], old_title[len(old_title) - n_end:]
+	# A word that is not the same in the two titles is replaced as a whole: 'Document1', not 'Document' and then '.*'
+	if any(re.match(r'\w', title[n_start:]) for title in (old_title, new_title)):
+		start = re.sub(r'\w+$', '', start)
+	if any(re.search(r'\w$', title[:len(title) - n_end]) for title in (old_title, new_title)):
+		end = re.sub(r'^\w+', '', end)
+	if len(''.join(_words(start) + _words(end))) < 3:
+		return None
+	start, end = (''.join(regex_character(character) for character in text) for text in (start, end))
+	return start + '.*' + end + '$'
+
+
+class _Entry(object):
+	"""An entry of a path: its text, the parts of this text, and its similarity with the entry of an element."""
+
+	def __init__(self, text, is_window=False):
+		self.text = text
+		self.name, self.type, _, _ = core.get_entry(text)
+		self.is_regex = core.is_regex_entry(text)
+		self.is_any = text == '*'
+		self._full_name = (REGEX_PREFIX if self.is_regex else '') + self.name
+		self._separator = core.type_separator if text.startswith(self._full_name + core.type_separator) else ''
+		self.suffix = text[len(self._full_name + self._separator + (self.type or '')):]
+		"""The end of the entry after its type: its index, its position, ABSOLUTE_PATH_SUFFIX... or ''."""
+		self._similarity = _title_similarity if is_window else name_similarity
+		self._costs = {}
+
+	def changed_to(self, entry):
+		"""
+		Returns the beginning of this entry, its name and its type, when it must match the entry of an element. The name
+		does not change if it already matches, like a regular expression. An entry without type does not get one.
+		"""
+		name, entry_type, _, _ = core.get_entry(entry)
+		if self.similarity(name) == 1.0:
+			name = self._full_name
+		return name + self._separator + (entry_type if self.type and entry_type else '')
+
+	def accepts_any_name(self):
+		"""Returns True if the entry has no name: an element that has a name now may be the searched one."""
+		return not self.name and not self.is_regex
+
+	def is_titled_window(self):
+		"""Returns True if the entry designates a window or a dialog box by its title (see _WINDOW_TYPES)."""
+		return self.type in _WINDOW_TYPES and not self.accepts_any_name()
+
+	def similarity(self, name):
+		"""Returns the similarity of the name of the entry and of the name of an element (see name_similarity)."""
+		if not self.is_regex:
+			return self._similarity(self.name, name)
+		if re.match(self.name, name):
+			return 1.0
+		return _SAME_WORDS if re.match(self.name, name, re.IGNORECASE) else 0.0
+
+	def cost(self, entry):
+		"""
+		Returns the cost of the replacement of this entry by the one of an element, or None if they have nothing in
+		common. It is 0.0 if this entry matches the element.
+
+		:param entry: The entry of the element, as a text
+		"""
+		if entry not in self._costs:
+			name, entry_type, _, _ = core.get_entry(entry)
+			self._costs[entry] = self._cost(name, entry_type)
+		return self._costs[entry]
+
+	def _cost(self, name, entry_type):
+		similarity = self.similarity(name)
+		if self.type and self.type != entry_type:
+			if similarity < _SAME_WORDS:
+				return None
+			return _OTHER_TYPE if similarity == 1.0 else _OTHER_TYPE + 1.0
+		if similarity == 1.0:
+			return 0.0
+		if similarity > 0.0:
+			return 0.75 + 5.0 * (1.0 - similarity)
+		if self.accepts_any_name():
+			return _NAME_ADDED
+		return None if self.is_titled_window() else _UNRELATED_NAME
+
+
+# ------------------------------------------------ alignment of two paths ------------------------------------------------
+
+_Alignment = namedtuple('_Alignment', ['cost', 'aligned', 'added'])
+_Alignment.__doc__ = """
+The alignment of the searched path with the path of an element: its cost, the index of the entry of the element aligned
+with each searched entry (None if the entry is removed, or if it is '*'), and the indices of the entries of the element
+added before each searched entry."""
+
+
+def _align(entries, element_entries):
+	"""
+	Returns the _Alignment of the lowest cost of the searched path with the path of an element, or None.
+
+	The first entry and the last one are always aligned with the window and with the element. A '*' replaces any number
+	of entries.
+
+	:param entries: The _Entry objects of the searched path
+	:param element_entries: The entries of the path of the element from its window, as texts
+	"""
+	best = {}  # {(number of searched entries, number of entries of the element, is the next one added): (cost, choice)}
+
+	def solve(n, n_element, is_next_added):
+		"""Returns the cost of the alignment of the first entries of the two paths, and the choice for the last ones."""
+		if n == 0:
+			return (0.0 if n_element == 0 else float('inf')), None
+		key = (n, n_element, is_next_added)
+		if key not in best:
+			best[key] = min(choices(n, n_element, is_next_added), key=lambda choice: choice[0], default=(float('inf'), None))
+		return best[key]
+
+	def choices(n, n_element, is_next_added):
+		"""Gives the possible choices: the first one is taken when several ones have the same cost."""
+		entry = entries[n - 1]
+		if entry.is_any:
+			yield solve(n - 1, n_element, False)[0], 'skip'
+			if n_element:
+				yield solve(n, n_element - 1, False)[0], 'absorb'
+			return
+		if n_element:
+			cost = entry.cost(element_entries[n_element - 1])
+			if cost is not None:
+				yield cost + solve(n - 1, n_element - 1, False)[0], 'align'
+		if n == len(entries):
+			return  # the last entry designates the element
+		if n_element > 1:
+			cost = _NEXT_LEVEL_ADDED if is_next_added else _LEVEL_ADDED
+			yield cost + solve(n, n_element - 1, True)[0], 'add'
+		if n > 1 and not entry.is_titled_window():
+			cost = _LEVEL_REMOVED if entry.name else _UNNAMED_LEVEL_REMOVED
+			yield cost + solve(n - 1, n_element, is_next_added)[0], 'remove'
+
+	total = solve(len(entries), len(element_entries), False)[0]
+	if total == float('inf'):
+		return None
+	aligned, added = [None] * len(entries), [[] for _ in entries]
+	n, n_element, is_next_added = len(entries), len(element_entries), False
+	while n:
+		choice = solve(n, n_element, is_next_added)[1]
+		if choice == 'add':
+			n_element -= 1
+			following = n  # the next searched entry that is not removed
+			while aligned[following] is None and not entries[following].is_any:
+				following += 1
+			added[following].insert(0, n_element)
+		elif choice == 'absorb':
+			n_element -= 1
+		else:
+			n -= 1
+			if choice == 'align':
+				n_element -= 1
+				aligned[n] = n_element
+		is_next_added = choice == 'add' or (choice == 'remove' and is_next_added)
+	return _Alignment(total, aligned, added)
+
+
+# ------------------------------------------------ correction of a path ------------------------------------------------
+
+def _without_repeated_any(texts, previous=None):
+	"""Returns the entries of a path without the '*' that follow another '*'."""
+	result = []
+	for text in texts:
+		if text != '*' or previous != '*':
+			result.append(text)
+		previous = text
+	return result
+
+
+class _Correction(object):
+	"""
+	The changes of the searched path that make it designate an element.
+
+	changes gives, for each searched entry, the entries added before it, and the beginning of the new entry, its name
+	and its type: None if the entry does not change, and '' if it is removed.
+	"""
+
+	def __init__(self, searched, changes):
+		self.changes = changes
+		self.path = core.add_backend_prefix(
+			core.path_separator.join(self._corrected(searched.entries, changes)), searched.backend_name)
+		"""The corrected path, with the prefix of its backend."""
+		self.with_regex = None
+		"""The same correction with a regular expression that matches the old title of the window and the new one."""
+
+	@staticmethod
+	def _corrected(entries, changes, previous=None):
+		"""Returns the corrected entries of a path, or of a part of it that follows the entry previous."""
+		texts = []
+		for entry, (added, beginning) in zip(entries, changes):
+			texts += added
+			if beginning is None:
+				texts.append(entry.text)
+			elif beginning:
+				texts.append(beginning + entry.suffix)
+		return _without_repeated_any(texts, previous)
+
+	def replacements(self, script_paths):
+		"""
+		Returns what must be replaced in the script: the list of (old path, new path). The new path is '' if the old one
+		must be removed.
+
+		:param script_paths: See path_suggestion
+		"""
+		replacements, n, previous = [], 0, None
+		for path in script_paths:
+			_, path = core.split_backend_prefix(path)
+			entries = [_Entry(text) for text in core.get_entry_list(path)]
+			corrected = self._corrected(entries, self.changes[n:n + len(entries)], previous)
+			new_path = core.path_separator.join(corrected)
+			if new_path != path:
+				replacements.append((path, new_path))
+			n += len(entries)
+			previous = corrected[-1] if corrected else previous
+		return replacements
+
+
+class _SearchedPath(object):
+	"""A path that designates nothing: the search of its correction."""
+
+	def __init__(self, full_path, clock):
+		self.full_path = full_path
+		self.backend_name, path = core.split_backend_prefix(full_path)
+		self._backend = get_backend(self.backend_name)
+		self._clock = clock
+		self.close_window = None
+		"""The entry of the window whose title is the closest to the searched one, when no window has this title."""
+		self.entries = [
+			_Entry(text, is_window=index == 0) for index, text in enumerate(core.get_entry_list(path))]
+		self._element = self.entries[-1]
+		"""The last entry, which designates the element."""
+
+	def _find(self, path, **criteria):
+		"""Returns the element_info objects that the Player finds with a path."""
+		self._clock.check()
+		return [wrapper.element_info for wrapper in core.find_elements(path, **criteria)]
+
+	def _path(self, texts):
+		return core.add_backend_prefix(core.path_separator.join(texts), self.backend_name)
+
+	def found_later(self):
+		"""
+		Returns the elements that have this path, in two lists: the visible ones, found after the timeout of the Player, and
+		the other ones, which the Player ignores.
+		"""
+		found = self._find(self.full_path, visible=None)
+		return [info for info in found if info.visible], [info for info in found if not info.visible]
+
+	def is_window_ignored(self):
+		"""Returns True if the first entry designates windows, but the window filtering does not admit them."""
+		windows = core.find_window_candidates(self._path([self.entries[0].text]), core.get_native_window_handle())
+		return bool(windows) and not core.filter_window_candidates(windows)
+
+	def _windows(self):
+		"""
+		Returns the windows where the element is searched: the ones that the first entry designates, or else the visible
+		ones whose title is close.
+		"""
+		windows = core.get_window_candidates(self._path([self.entries[0].text]))
+		if windows:
+			return windows
+		close = []
+		for window in core.get_window_candidates(self._path(['*'])):
+			self._clock.check()
+			info = window.element_info
+			if info.visible and self.entries[0].similarity(self._backend.entry_name(info)):
+				cost = self.entries[0].cost(core.get_element_entry(info, self._backend))
+				if cost is not None:
+					close.append((cost, len(close), window))
+		close.sort(key=lambda item: item[:2])
+		if close:
+			self.close_window = core.get_element_entry(close[0][2].element_info, self._backend)
+		return [window for _, _, window in close]
+
+	def in_close_window(self):
+		"""Returns the same _SearchedPath in the window whose title is close to the searched one (see close_window)."""
+		return _SearchedPath(self._path([self.close_window] + [entry.text for entry in self.entries[1:]]), self._clock)
+
+	def _close_elements(self, windows, **criteria):
+		"""
+		Returns the elements whose name is close to the searched one, from the closest one.
+
+		:param windows: The windows where they are searched
+		:param criteria: The criteria of Backend.find_elements
+		:return: The list of (cost of the last entry, window, element_info)
+		"""
+		if len(self.entries) == 1:
+			elements = [(window, window.element_info) for window in windows]
+		else:
+			elements = []
+			for window in windows:
+				self._clock.check()
+				elements += [(window, info) for info in self._backend.find_elements(
+					parent=window, top_level_only=False, **criteria)]
+		close = []
+		for window, info in elements:
+			self._clock.check()
+			name = self._backend.entry_name(info)
+			if name is None or not (self._element.similarity(name) or self._element.accepts_any_name()):
+				continue
+			entry_type = criteria.get('entry_type') or self._backend.entry_type(info)
+			cost = None if entry_type is None else self._element.cost(name + core.type_separator + entry_type)
+			if cost is not None:
+				close.append((cost, len(close), window, info))
+		close.sort(key=lambda item: item[:2])
+		return [(cost, window, info) for cost, _, window, info in close]
+
+	def _candidates(self, close_elements):
+		"""
+		Returns the elements that may be the searched one, from the closest one.
+
+		:param close_elements: The elements given by _close_elements
+		:return: The list of (_Alignment of the searched path and of the one of the element, entries of the element,
+			element_info)
+		"""
+		is_alone = self._element.name and [cost for cost, _, _ in close_elements].count(0.0) == 1
+		other_types = set(_FRAME_TYPES) - {entry.type for entry in self.entries}
+		candidates = []
+		for cost, window, info in close_elements[:_MAX_CANDIDATES]:
+			self._clock.check()
+			path = core.get_element_info_path(info, window.element_info, self._backend)
+			entries = core.get_entry_list(path)
+			if not path or any(core.get_entry(entry)[1] in other_types for entry in entries):
+				continue
+			alignment = _align(self.entries, entries)
+			if alignment is None:
+				continue
+			other_changes = alignment.cost - cost
+			if self.close_window is not None and len(self.entries) > 1:
+				other_changes -= self.entries[0].cost(entries[0]) or 0.0  # the title changed, whatever the element is
+			# The only element of the same name and of the same type is the searched one, wherever it is in the window
+			if (is_alone and cost == 0.0) or other_changes <= _MAX_OTHER_CHANGES:
+				candidates.append((alignment, entries, info))
+		return sorted(candidates, key=lambda candidate: candidate[0].cost)
+
+	def _correction(self, alignment, element_entries, with_added_entries):
+		"""
+		Returns the _Correction that makes the searched path designate an element.
+
+		:param alignment: The _Alignment of the searched path and of the one of the element
+		:param element_entries: The entries of the path of the element
+		:param with_added_entries: True to write the entries added in the path of the element, False to write '*'
+		"""
+		changes = []
+		for entry, aligned, added in zip(self.entries, alignment.aligned, alignment.added):
+			added = [element_entries[index] for index in added] if with_added_entries else ['*'] * bool(added)
+			if entry.is_any or (aligned is not None and entry.cost(element_entries[aligned]) == 0.0):
+				changes.append((added, None))
+			elif aligned is None:
+				changes.append((added, ''))
+			else:
+				changes.append((added, entry.changed_to(element_entries[aligned])))
+		return _Correction(self, changes)
+
+	def _designates(self, correction, info):
+		"""Returns the number of elements found with the corrected path, or 0 if the element is not one of them."""
+		found = self._find(correction.path)
+		return len(found) if any(other == info for other in found) else 0
+
+	def _checked_correction(self, alignment, element_entries, info):
+		"""Returns the _Correction that makes the searched path designate an element, and the number of elements found."""
+		correction = self._correction(alignment, element_entries, False)
+		n_found = self._designates(correction, info)
+		if n_found > 1 and any(alignment.added) and not self.has_index():
+			correction = self._correction(alignment, element_entries, True)
+			n_found = self._designates(correction, info)
+		if n_found == 1:
+			correction.with_regex = self._correction_with_regex(correction, element_entries[0], info)
+		return correction, n_found
+
+	def _correction_with_regex(self, correction, window_entry, info):
+		"""
+		Returns the same _Correction with a regular expression that matches the old title of the window and the new one, or
+		None if the title did not change, or if this regular expression does not designate the element.
+		"""
+		old_window, (title, window_type, _, _) = self.entries[0], core.get_entry(window_entry)
+		if old_window.is_any or old_window.is_regex or old_window.name == title:
+			return None
+		regex = _titles_regex(old_window.name, title)
+		if regex is None:
+			return None
+		beginning = REGEX_PREFIX + regex + core.type_separator + window_type
+		with_regex = _Correction(self, [([], beginning)] + correction.changes[1:])
+		return with_regex if self._designates(with_regex, info) == 1 else None
+
+	def has_index(self):
+		"""Returns True if the path ends with the operator []: it designates an element among several ones."""
+		return core.get_entry(self._element.text)[2] is not None
+
+	def _searches(self):
+		"""Gives the criteria of the successive searches of the elements (see Backend.find_elements), the fastest first."""
+		if len(self.entries) > 1:
+			if self._element.type:
+				yield {'entry_type': self._element.type}
+			if self._element.name and not self._element.is_regex:
+				yield {'name': self._element.name}
+			if self._clock.duration() > _QUICK_SEARCH_DURATION:
+				return
+		yield {}
+
+	def corrections(self):
+		"""
+		Searches the elements that may be the searched one, and corrects the path.
+
+		:return: The list of (_Correction, number of elements found with the corrected path): a single one if an element is
+			closer than the others, several ones if they are as close, and [] if no element is close
+		"""
+		windows = self._windows()
+		if not windows:
+			return []
+		for criteria in self._searches():
+			candidates = self._candidates(self._close_elements(windows, **criteria))
+			corrections = []
+			for alignment, entries, info in candidates[:_MAX_CHECKS]:
+				if alignment.cost >= candidates[0][0].cost + _MARGIN or len(corrections) == _MAX_CORRECTIONS:
+					break
+				correction, n_found = self._checked_correction(alignment, entries, info)
+				if n_found and correction.path not in [other.path for other, _ in corrections]:
+					corrections.append((correction, n_found))
+			if len(corrections) > 1 and self._element.accepts_any_name():
+				return []  # nothing tells which one is the searched element
+			if corrections:
+				return corrections
+		return []
+
+	def found_part(self):
+		"""
+		Returns what the Player finds of the path: the number of its first entries that designate an element, without the
+		'*' that follow them. It is 0 if the window itself is not found.
+		"""
+		for n in range(len(self.entries) - 1, 0, -1):
+			if not self.entries[n - 1].is_any and self._find(self._path([entry.text for entry in self.entries[:n]])):
+				return n
+		return 0
+
+	def names_at(self, index):
+		"""
+		Returns the names of the elements of the same type as an entry, that the entries before it designate.
+
+		:param index: The index of the entry. The elements are the ones that it would designate with another name.
+		"""
+		entry = self.entries[index]
+		if not entry.type:
+			return []
+		texts = [previous.text for previous in self.entries[:index]]
+		names = []
+		for info in self._find(self._path(texts + [REGEX_PREFIX + '.*' + core.type_separator + entry.type])):
+			self._clock.check()
+			name = self._backend.entry_name(info)
+			if name and name not in names:
+				names.append(name)
+		return names
+
+
+# ------------------------------------------------ what the message suggests ------------------------------------------------
+
+def _in_script(path):
+	"""Returns a path as a script gives it: between quotes, with the special characters escaped."""
+	return repr(path) if '"' in path or '\\' in path or not path.isprintable() else '"' + path + '"'
+
+
+def _item_in_script(item):
+	"""Returns an item path as a script gives it: a raw string like in the documentation, if possible, or a list."""
+	if not isinstance(item, str) or '"' in item or item.endswith('\\') or not item.isprintable():
+		return 'item=' + repr(item)
+	return 'item=r"' + item + '"'
+
+
+def _list_of_names(names):
+	"""Returns names separated by commas: the first ones if there are many."""
+	texts = [name if len(name) <= _MAX_NAME_LENGTH else name[:_MAX_NAME_LENGTH] + '...' for name in names[:_MAX_NAMES]]
+	n_others = len(names) - len(texts)
+	return ", ".join("'" + text + "'" for text in texts) + (" and " + str(n_others) + " others" if n_others else "")
+
+
+def _replacements_text(replacements):
+	"""Returns what must be changed in the script (see _Correction.replacements)."""
+	return " and ".join(
+		"replace " + _in_script(old_path) + " with " + _in_script(new_path) if new_path
+		else "remove the block UIPath(" + _in_script(old_path) + ")" for old_path, new_path in replacements)
+
+
+def _one_correction_text(correction, n_found, script_paths):
+	"""
+	Returns the message that suggests a correction.
+
+	:param correction: The _Correction
+	:param n_found: The number of elements that have the corrected path
+	:param script_paths: See path_suggestion
+	"""
+	lines = []
+	if script_paths:
+		lines.append("Suggestion: in the script, " + _replacements_text(correction.replacements(script_paths)) + ".")
+	lines.append("The closest element has the path '" + correction.path + "'.")
+	if n_found > 1:
+		lines.append(str(n_found) + " elements have this path: add #[row,column] at its end to designate one of them.")
+	if script_paths and correction.with_regex is not None:
+		new_path = correction.with_regex.replacements(script_paths)[0][1]  # the path that begins with the window
+		lines.append("If the title of the window changes from one run to the next, use " + _in_script(new_path) + " instead.")
+	return "\n".join(lines)
+
+
+def _corrections_text(corrections, script_paths):
+	"""Returns the message that suggests several corrections, given by _SearchedPath.corrections."""
+	if not script_paths:
+		return "Several elements are close to it:" + "".join("\n- '" + correction.path + "'" for correction, _ in corrections)
+	replacements = [correction.replacements(script_paths) for correction, _ in corrections]
+	old_paths = {tuple(old_path for old_path, _ in changes) for changes in replacements}
+	if len(old_paths) == 1 and all(len(changes) == 1 and changes[0][1] for changes in replacements):  # the usual case
+		return "Several elements are close to it. In the script, replace " + _in_script(replacements[0][0][0]) + " with:" + \
+			"".join("\n- " + _in_script(changes[0][1]) for changes in replacements)
+	return "Several elements are close to it. In the script:" + "".join(
+		"\n- " + _replacements_text(changes) for changes in replacements)
+
+
+def _explanation(searched):
+	"""Returns the message that gives the part of a path that is found, when no element is close to the searched one."""
+	n = searched.found_part()
+	entries = [entry.text for entry in searched.entries]
+	if n == 0:
+		if searched.entries[0].is_any:
+			return "No element is close to it in the windows."
+		message = "No window is found with '" + entries[0] + "'"
+		if searched.is_window_ignored():
+			return message + ", because the window filter of the settings of Pywinauto Recorder ignores it."
+		if searched.close_window is None:
+			return message + ", and no window has a close title: the application may not be started."
+		message += ", but the title of '" + searched.close_window + "' is close."
+		return message + (" " + _explanation(searched.in_close_window()) if len(entries) > 1 else "")
+	missing = next((index for index in range(n, len(entries)) if entries[index] != '*'), -1)
+	message = "'" + entries[missing] + "' is not found in '" + core.path_separator.join(entries[:n]) + "'"
+	names = searched.names_at(missing)
+	if names:
+		message += ", where the elements of the type '" + searched.entries[missing].type + "' are: " + _list_of_names(names)
+	return message + "."
+
+
+def _with_time_limit(suggestion, *args):
+	"""Returns the message given by a function called with a _Clock and with args, or why there is none."""
+	try:
+		return suggestion(_Clock(), *args)
+	except _SearchTooLong:
+		return "No suggestion: the application takes too much time to give its elements."
+
+
+def path_suggestion(full_path, script_paths):
+	"""
+	Returns what the message of a FailedSearch suggests when no element is found with a path: the correction of the path, or
+	the part of the path that is found.
+
+	:param full_path: The full path of the searched element, with the prefix of its backend
+	:param script_paths: The paths of the script whose entries make the full path: the ones of the UIPath blocks, from
+		the outermost one, and the one given to the function of the Player. [] if they are unknown.
+	"""
+	def suggestion(clock):
+		searched = _SearchedPath(full_path, clock)
+		visible, hidden = searched.found_later()
+		if visible:
+			return "An element has this path now: the timeout may be too short."
+		if hidden:
+			return "An element has this path, but it is not visible: it may be in another tab, or out of the view, or its " \
+				"window may be minimized."
+		corrections = searched.corrections()
+		if not corrections:
+			return _explanation(searched)
+		n_entries = sum(len(core.get_entry_list(path)) for path in script_paths)
+		paths = script_paths if n_entries == len(searched.entries) else []
+		if len(corrections) > 1:
+			return _corrections_text(corrections, paths)
+		correction, n_found = corrections[0]
+		return _one_correction_text(correction, 1 if searched.has_index() else n_found, paths)
+
+	return _with_time_limit(suggestion)
+
+
+def menu_suggestion(full_path, menu_path, index):
+	"""
+	Returns what the message of a FailedSearch suggests when an item of an open menu is not found: the correction of the
+	path given to menu_click, or the names of the items.
+
+	:param full_path: The full path of the searched item
+	:param menu_path: The path given to menu_click, like 'File->Save As...'
+	:param index: The index of the searched item in this path: 1 for 'Save As...'
+	"""
+	def suggestion(clock):
+		searched = _SearchedPath(full_path, clock)
+		paths = []
+		for correction, _ in searched.corrections():
+			new_beginning = correction.changes[-1][1]
+			if new_beginning:
+				names = menu_path.split(core.path_separator)
+				names[index] = core.get_entry(new_beginning)[0]
+				paths.append(_in_script(core.path_separator.join(names)))
+		if paths:
+			return "Suggestion: in the script, replace " + _in_script(menu_path) + " with " + " or ".join(paths) + "."
+		names = searched.names_at(-1)
+		return "The menu items found are: " + _list_of_names(names) + "." if names else ""
+
+	return _with_time_limit(suggestion)
+
+
+def _corrected_levels(level, names):
+	"""
+	Returns what may replace a level of an item path that designates nothing (see items.parse_item_path): the name that is
+	the closest, with the same #[n] as the level and then without it.
+
+	:param level: The level
+	:param names: The names of the items at this level, each one once
+	:return: The list of the new levels: [] if no name is close, or if several names are as close
+	"""
+	text, pattern, index = parse_item_path([level])[0]
+	similarities = [0.0 if pattern else name_similarity(text, name) for name in names]
+	minimum = max(0.0, max(similarities, default=0.0) - _SIMILARITY_MARGIN)
+	closest = [name for name, similarity in zip(names, similarities) if similarity > minimum]
+	if len(closest) != 1:
+		return []
+	new_level = item_level(closest[0])[0]
+	return [new_level] if index is None else [new_level + '#[' + str(index) + ']', new_level]
+
+
+def item_suggestion(backend, wrapper, item):
+	"""
+	Returns what the message of a FailedSearch suggests when no item of a tree is found with an item path: the correction
+	of the item path, or the items that have the same parent.
+
+	:param backend: The backend of the tree (see backends)
+	:param wrapper: The wrapper of the tree
+	:param item: The item path: a string, or the list of its levels
+	"""
+	def suggestion(clock):
+		def find(item_path):
+			clock.check()
+			return backend.find_items(wrapper, item_path)
+
+		levels = item.split(ITEM_SEPARATOR) if isinstance(item, str) else list(item)
+		n = next(n for n in range(len(levels) - 1, -1, -1) if n == 0 or find(levels[:n]))  # the first ones are found
+		names = list(dict.fromkeys(found.text() for found in find(levels[:n] + ['*'])))
+		for level in _corrected_levels(levels[n], names):
+			new_levels = levels[:n] + [level] + levels[n + 1:]
+			if len(find(new_levels)) == 1:
+				new_item = ITEM_SEPARATOR.join(new_levels) if isinstance(item, str) else new_levels
+				return "Suggestion: in the script, replace " + _item_in_script(item) + " with " + _item_in_script(new_item) + "."
+		place = "'" + ITEM_SEPARATOR.join(levels[:n]) + "'" if n else "the first level of the tree"
+		message = "'" + levels[n] + "' is not found in " + place
+		return message + (", whose items are: " + _list_of_names(names) + "." if names else ", which has no items.")
+
+	return _with_time_limit(suggestion)

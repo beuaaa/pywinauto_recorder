@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete): the published installer
+# Experiments on a Windows runner (branch to delete): the suggestions of RepairMode.suggest
 name: Qt lab
 on:
   push:
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  published:
+  measure:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -14,35 +14,31 @@ jobs:
     - uses: actions/setup-python@v6
       with:
         python-version: "3.12"
-    - name: Install the published version
-      shell: pwsh
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        gh release download 0.10.0 --repo beuaaa/pywinauto_recorder --pattern Pywinauto_recorder_installer.exe
-        Start-Process -Wait Pywinauto_recorder_installer.exe -ArgumentList "/S"
-        (Get-Item "$env:LOCALAPPDATA\Programs\Pywinauto recorder\pywinauto_recorder.exe").VersionInfo | Format-List ProductVersion, FileDescription
-    - name: Replay a script with it
-      shell: pwsh
-      run: |
-        pip install -q PySide6-Essentials
-        python lab/replay_with_exe.py "$env:LOCALAPPDATA\Programs\Pywinauto recorder\pywinauto_recorder.exe"
-    - name: Replay a script with the package of PyPI
-      shell: pwsh
-      run: |
-        mkdir empty | Out-Null
-        Copy-Item lab/replay_with_exe.py, tests/qt_app.py empty
-        cd empty
-        mkdir tests | Out-Null
-        Move-Item qt_app.py tests
-        pip install -q pywinauto-recorder==0.10.0
-        python -c "import pywinauto_recorder; print(pywinauto_recorder.__version__, pywinauto_recorder.__file__)"
-        python replay_with_exe.py (Get-Command pywinauto-recorder).Source
-    - name: Antivirus
+    - name: Install
+      run: pip install -e ".[dev]" PySide6-Essentials
+    - name: Try the suggestions with real applications
+      run: python lab/measure_repair.py
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - python-version: "3.8"
+        - python-version: "3.11"
+          pyside6-version: "==6.5.3"
+        - python-version: "3.14"
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-python@v6
+      with:
+        python-version: ${{ matrix.python-version }}
+        allow-prereleases: true
+    - name: Install
+      run: pip install -e ".[dev]" "PySide6-Essentials${{ matrix.pyside6-version }}"
+    - name: Tests
+      run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -q
+    - name: Tests with a Qt application
       if: always()
-      shell: pwsh
-      continue-on-error: true
-      run: |
-        $defender = (Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" | Select-Object -First 1).FullName
-        & $defender -Scan -ScanType 3 -File "$PWD\Pywinauto_recorder_installer.exe" -DisableRemediation
-        "exit code $LASTEXITCODE"
+      run: python -m pytest -c tests/pytest.ini tests/tests_qt.py -q

@@ -11,8 +11,8 @@ import warnings
 import pytest
 import pywinauto_recorder
 from pywinauto_recorder.core import get_entry_list, get_entry, match_entry_list, get_sorted_region
-from pywinauto_recorder import backends, core, player
-from pywinauto_recorder.player import UIPath, PlayerSettings, FailedSearch, click
+from pywinauto_recorder import backends, core, player, repair
+from pywinauto_recorder.player import UIPath, PlayerSettings, FailedSearch, RepairMode, click
 
 
 ################################################################################################
@@ -2375,6 +2375,359 @@ def test_tree_item_draw_outline():
 	item.draw_outline(colour="red", thickness=4, fill=1, rect=(5, 6, 7, 8))
 	assert outlines == [
 		dict(colour="green", thickness=2, rect=(1, 2, 3, 4)), dict(colour="red", thickness=4, fill=1, rect=(5, 6, 7, 8))]
+
+
+################################################################################################
+#                         Tests of the correction of a path (repair_mode)                      #
+################################################################################################
+
+def _add_elements(parent, tree):
+	"""
+	Adds elements to an element of a fake desktop.
+
+	:param parent: The _TreeElement
+	:param tree: The elements: a dictionary of the children of each entry. The entry of a hidden element begins with '!'.
+	"""
+	for entry, children in tree.items():
+		name, control_type = entry.lstrip("!").split("||")
+		_add_elements(_TreeElement(name, control_type, parent, visible=not entry.startswith("!")), children)
+
+
+@pytest.fixture
+def changed_applications(desktop, monkeypatch):
+	"""
+	Adds to the fake desktop a part of Paint and of Notepad of Windows 11, where the paths recorded with Windows 10
+	designate nothing any more, and activates RepairMode.suggest.
+	"""
+	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
+	monkeypatch.setattr(core, "core_settings", core.CoreSettings())
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	monkeypatch.setattr(player, "_print_progress", lambda symbol: None)
+	_add_elements(desktop.element("Untitled - Notepad"), {
+		"||Pane": {"Text editor||Document": {}},
+		"||MenuBar": {"File||MenuItem": {}, "Edit||MenuItem": {}, "View||MenuItem": {}},
+		"||TitleBar": {"Close||Button": {}}})
+	_add_elements(desktop.root, {"Untitled - Paint||Window": {
+		"||Pane": {
+			"Image||Group": {"Crop||Button": {}, "Resize and skew||Button": {}, "Rotate||Button": {}},
+			"Tools||Group": {"Pencil||Button": {}, "Fill||Button": {}},
+			"Shapes||Group": {"Line||Button": {}, "Curve||Button": {}, "Size||Button": {}},
+			"Layers||Group": {"!Opacity||Slider": {}},
+			"Color 1||Group": {"Edit||Button": {}}, "Color 2||Group": {"Edit||Button": {}},
+			"||Group": {"Using Line tool on Canvas||Group": {}}},
+		"||Custom": {"Resize and Skew||Window": {"||Pane": {
+			"Pixels||RadioButton": {}, "Horizontal||Edit": {}, "Vertical||Edit": {}, "OK||Button": {}}}},
+		"Save as||Window": {"File name:||ComboBox": {"File name:||Edit": {}}, "Save||Button": {}}}})
+	return desktop
+
+
+def _find_in_blocks(blocks, path, **options):
+	"""Calls find in nested UIPath blocks."""
+	with contextlib.ExitStack() as stack:
+		for block in blocks:
+			stack.enter_context(UIPath(block))
+		return player.find(path, timeout=0.01, **options)
+
+
+def _suggestion(blocks, path, **options):
+	"""Returns what RepairMode.suggest adds to the message of the FailedSearch raised by _find_in_blocks."""
+	with pytest.raises(FailedSearch) as e:
+		_find_in_blocks(blocks, path, **options)
+	_assert_message_is_a_sentence(e.value)
+	first_line, _, suggestion = str(e.value).partition("\n")
+	assert re.match("No element found with the UIPath '.*' after 0.01 s of searching[.]$", first_line)
+	return suggestion
+
+
+PAINT, NOTEPAD = "Untitled - Paint||Window", "Untitled - Notepad||Window"
+
+
+@pytest.mark.parametrize("blocks, path, new_blocks, new_path", [
+	# The corrections of the tests of Paint and Notepad, written by hand for Windows 11
+	([PAINT], "*->Resize||Button%(10,20)", [PAINT], "*->Resize and skew||Button%(10,20)"),
+	([PAINT, "Resize and Skew||Window->*"], "Pixels||RadioButton",
+	 [PAINT, "*->Resize and Skew||Window->*"], "Pixels||RadioButton"),
+	([PAINT], "*->Size||Group->Size||Button", [PAINT], "*->Shapes||Group->Size||Button"),
+	([PAINT], "*->Using Line tool on Canvas||Pane", [PAINT], "*->Using Line tool on Canvas||Group"),
+	([PAINT + "->Save As||Window"], None, [PAINT + "->Save as||Window"], None),
+	([NOTEPAD], "Text editor||Document", [NOTEPAD], "*->Text editor||Document"),
+	# Several changes
+	([NOTEPAD], "Text Editor||Edit", [NOTEPAD], "*->Text editor||Document"),
+	([PAINT + "->Save As||Window"], "File name||Edit",
+	 [PAINT + "->Save as||Window"], "*->File name:||Edit"),
+	# The other changes: a typing error, other letters of a regular expression, a dialog box of another type, a level
+	# without name of another type, and a level removed
+	([PAINT], "*->Pencl||Button", [PAINT], "*->Pencil||Button"),
+	([PAINT], "*->RegEx: resize .*||Button", [PAINT], "*->Resize and skew||Button"),
+	([PAINT, "*->Save as||Dialog"], "Save||Button", [PAINT, "*->Save as||Window"], "Save||Button"),
+	([PAINT, "||Group"], "Tools||Group->Fill||Button", [PAINT, "||Pane"], "Tools||Group->Fill||Button"),
+	([PAINT], "||Pane->||Group->Tools||Group->Fill||Button", [PAINT], "||Pane->Tools||Group->Fill||Button"),
+	# Entries without type
+	([PAINT], "*->tools->Fill||%(0,0)", [PAINT], "*->Tools->Fill||%(0,0)"),
+	([PAINT], "*->Tools->fill||%(0,0)", [PAINT], "*->Tools->Fill||%(0,0)"),
+	# Without window
+	([], "*->Pencl||Button", [], "*->Pencil||Button"),
+	([], PAINT + "->||Pane->Tool||Group->Fill||Button", [], PAINT + "->||Pane->Tools||Group->Fill||Button"),
+])
+def test_the_suggested_correction(changed_applications, blocks, path, new_blocks, new_path):
+	"""Tests that the message gives what to change in the script, and that the element is found after this change."""
+	replacements = [
+		'replace "' + old + '" with "' + new + '"' for old, new in zip(blocks + [path], new_blocks + [new_path])
+		if old != new]
+	lines = _suggestion(blocks, path).splitlines()
+	assert lines[0] == "Suggestion: in the script, " + " and ".join(replacements) + "."
+	full_path = re.sub(r"%\(.*\)$", "", "->".join(new_blocks + ([new_path] if new_path else [])))
+	assert lines[1:] == ["The closest element has the path '" + full_path + "'."]
+	assert _find_in_blocks(new_blocks, new_path) in [
+		_TreeWrapper(element) for element in changed_applications.root.descendants()]
+
+
+def test_the_suggested_removal_of_a_block(changed_applications):
+	"""Tests the message when a UIPath block designates an element that the application has no more."""
+	assert _suggestion([PAINT, "||Pane", "||Group"], "Tools||Group->Fill||Button").splitlines() == [
+		'Suggestion: in the script, remove the block UIPath("||Group").',
+		"The closest element has the path 'Untitled - Paint||Window->||Pane->Tools||Group->Fill||Button'."]
+
+
+def test_the_suggested_title_of_a_window(changed_applications):
+	"""
+	Tests the message when the title of a window gives the name of another document: it also gives a regular expression
+	that designates the window whatever its document is.
+	"""
+	lines = _suggestion(["notes.txt - Notepad||Window"], "||Pane->Text editor||Document").splitlines()
+	assert lines == [
+		'Suggestion: in the script, replace "notes.txt - Notepad||Window" with "Untitled - Notepad||Window".',
+		"The closest element has the path 'Untitled - Notepad||Window->||Pane->Text editor||Document'.",
+		'If the title of the window changes from one run to the next, use "RegEx: .* - Notepad$||Window" instead.']
+	assert _find_in_blocks(["RegEx: .* - Notepad$||Window"], "||Pane->Text editor||Document")
+	assert _suggestion(["notes.txt - Notepad||Window"], "*->Blah||Button") == (
+		"No window is found with 'notes.txt - Notepad||Window', but the title of 'Untitled - Notepad||Window' is close. "
+		"'Blah||Button' is not found in 'Untitled - Notepad||Window', where the elements of the type 'Button' are: 'Close'.")
+
+
+@pytest.mark.parametrize("old_title, new_title, regex", [
+	("Untitled - Notepad", "notes.txt - Notepad", ".* - Notepad$"),
+	("Document1 - Word", "Document2 - Word", ".* - Word$"),
+	("Editor - D:/data/first.xml", "Editor - D:/data/a folder/second.xml", "Editor - D:/data/.*[.]xml$"),
+	("Report (1)", "Report (12)", "Report [(].*[)]$"),
+	("Untitled - Notepad", "*Untitled - Notepad", ".*Untitled - Notepad$"),
+	("Calculator", "Settings", None),
+])
+def test_the_regular_expression_of_two_titles(old_title, new_title, regex):
+	"""Tests the regular expression that matches the old title of a window and the new one."""
+	assert repair._titles_regex(old_title, new_title) == regex
+	assert regex is None or (re.match(regex, old_title) and re.match(regex, new_title))
+
+
+def test_several_suggested_corrections(changed_applications):
+	"""Tests the message when several elements are as close to the searched one."""
+	assert _suggestion([PAINT], "*->Color||Group->Edit||Button").splitlines() == [
+		'Several elements are close to it. In the script, replace "*->Color||Group->Edit||Button" with:',
+		'- "*->Color 1||Group->Edit||Button"', '- "*->Color 2||Group->Edit||Button"']
+	assert _suggestion([PAINT, "*->Color||Group"], "Edition||Button").splitlines() == [
+		"Several elements are close to it. In the script:",
+		'- replace "*->Color||Group" with "*->Color 1||Group" and replace "Edition||Button" with "Edit||Button"',
+		'- replace "*->Color||Group" with "*->Color 2||Group" and replace "Edition||Button" with "Edit||Button"']
+	# The same element twice: the operator [] designates one of them
+	lines = _suggestion([PAINT], "*->Edition||Button").splitlines()
+	assert lines[0] == 'Suggestion: in the script, replace "*->Edition||Button" with "*->Edit||Button".'
+	assert lines[2] == "2 elements have this path: add #[row,column] at its end to designate one of them."
+	assert len(_suggestion([PAINT], "*->Edition||Button#[0,1]").splitlines()) == 2
+
+
+@pytest.mark.parametrize("blocks, path, explanation", [
+	# An element, a dialog box that is not open, an element without name, a window
+	([PAINT], "||Pane->Blah||Button",
+	 "'Blah||Button' is not found in 'Untitled - Paint||Window->||Pane'."),
+	([PAINT, "*->Shapes||Group"], "Rectangle||Button",
+	 "'Rectangle||Button' is not found in 'Untitled - Paint||Window->*->Shapes||Group', where the elements of the type "
+	 "'Button' are: 'Line', 'Curve', 'Size'."),
+	([PAINT, "Properties||Window"], "OK||Button",
+	 "'Properties||Window' is not found in 'Untitled - Paint||Window', where the elements of the type 'Window' are: "
+	 "'Save as'."),
+	([NOTEPAD], "*->Blah||Window->Close||Button",
+	 "'Blah||Window' is not found in 'Untitled - Notepad||Window'."),
+	([PAINT], "*->||Edit",
+	 "'||Edit' is not found in 'Untitled - Paint||Window', where the elements of the type 'Edit' are: 'Horizontal', "
+	 "'Vertical', 'File name:'."),
+	(["Solitaire||Window"], "New game||Button",
+	 "No window is found with 'Solitaire||Window', and no window has a close title: the application may not be started."),
+	([], "*->Blah||Slider", "No element is close to it in the windows."),
+	# A hidden element
+	([PAINT], "*->Opacity||Slider",
+	 "An element has this path, but it is not visible: it may be in another tab, or out of the view, or its window may "
+	 "be minimized."),
+])
+def test_the_explanation_when_no_element_is_close(changed_applications, blocks, path, explanation):
+	"""Tests that the message gives the part of the path that is found, and the names of the other elements."""
+	assert _suggestion(blocks, path) == explanation
+
+
+def test_the_explanation_gives_the_first_names(changed_applications):
+	"""Tests that the message does not give all the names of a long list, nor the end of a very long name."""
+	group = changed_applications.element("Untitled - Paint->->Tools")
+	_add_elements(group, {"Tool " + "x" * number + "||Button": {} for number in (100, 2, 3, 4, 5, 6, 7)})
+	assert _suggestion([PAINT, "||Pane->Tools||Group"], "Blah||Button").endswith(
+		"'Button' are: 'Pencil', 'Fill', 'Tool " + "x" * 45 + "...', 'Tool xx', 'Tool xxx', 'Tool xxxx', 'Tool xxxxx', "
+		"'Tool xxxxxx' and 1 others.")
+
+
+def test_the_explanation_of_a_window_that_is_filtered(changed_applications, monkeypatch):
+	"""Tests the message when the window exists, but the window filter of the settings ignores it."""
+	monkeypatch.setattr(core.core_settings.window_filtering, "ignore_windows", ["Paint"])
+	assert _suggestion([PAINT], "*->Pencil||Button") == (
+		"No window is found with 'Untitled - Paint||Window', because the window filter of the settings of Pywinauto "
+		"Recorder ignores it.")
+
+
+def test_the_suggestion_when_the_element_is_found_too_late(changed_applications, monkeypatch):
+	"""Tests the message when the element appears after the timeout of the search."""
+	path_suggestion = repair.path_suggestion
+
+	def add_the_element(*args):
+		_add_elements(changed_applications.element("Untitled - Paint->->Tools"), {"Eraser||Button": {}})
+		return path_suggestion(*args)
+
+	monkeypatch.setattr(repair, "path_suggestion", add_the_element)
+	assert _suggestion([PAINT], "*->Eraser||Button") == \
+		"An element has this path now: the timeout may be too short."
+
+
+def test_the_suggestion_for_the_reference_element(changed_applications):
+	"""Tests the message when the element that is not found is the reference element of the [] operator."""
+	with pytest.raises(FailedSearch) as e:
+		_find_in_blocks([PAINT, "*->Resize and Skew||Window"], "*->RegEx: .*||Edit#[*->Pixel||RadioButton,0]")
+	assert str(e.value).splitlines()[1:] == [
+		"No element found with the UIPath 'Untitled - Paint||Window->*->Resize and Skew||Window->*->Pixel||RadioButton'.",
+		'Suggestion: in the script, replace "*->Pixel||RadioButton" with "*->Pixels||RadioButton".',
+		"The closest element has the path "
+		"'Untitled - Paint||Window->*->Resize and Skew||Window->*->Pixels||RadioButton'."]
+
+
+def test_the_suggestion_for_a_wrapper_and_for_an_absolute_path(changed_applications, monkeypatch):
+	"""
+	Tests the message when the script gives a wrapper whose element changed: the script has no path to correct. An absolute
+	path is corrected alone: it does not depend on the UIPath blocks.
+	"""
+	path, new_path = (PAINT + "->||Pane->Tools||Group->" + name + "||Button" for name in ("Pencils", "Pencil"))
+	assert _suggestion(["Other||Window"], path + "~Absolute_UIPath").splitlines()[0] == \
+		'Suggestion: in the script, replace "{}~Absolute_UIPath" with "{}~Absolute_UIPath".'.format(path, new_path)
+	monkeypatch.setattr(player, "get_wrapper_path", lambda wrapper: path)
+	assert _suggestion(["Other||Window"], object()) == "The closest element has the path '" + new_path + "'."
+	monkeypatch.setattr(player, "get_wrapper_path", lambda wrapper: "")  # the element vanished
+	assert _suggestion([PAINT], object()) == ""
+
+
+def test_the_suggestion_of_an_item_of_a_menu(changed_applications, monkeypatch):
+	"""Tests the message of menu_click: the correction of the path of the menu, or the names of the items."""
+	monkeypatch.setattr(player, "win32api_GetCursorPos", lambda: (0, 0))
+	for menu_path, suggestion in (
+			("Files->Save", 'Suggestion: in the script, replace "Files->Save" with "File->Save".'),
+			("Help", "The menu items found are: 'File', 'Edit', 'View'.")):
+		with UIPath(NOTEPAD), pytest.raises(FailedSearch) as e:
+			player.menu_click(menu_path, timeout=0.01)
+		assert str(e.value).splitlines()[1] == suggestion
+	_add_elements(changed_applications.root, {"File||Menu": {"Open...||MenuItem": {}, "Save as||MenuItem": {}}})
+	assert repair.menu_suggestion("*->Save As...||MenuItem", "File->Save As...", 1) == \
+		'Suggestion: in the script, replace "File->Save As..." with "File->Save as".'
+
+
+def test_the_suggestions_with_the_backend_win32(win32_desktop, monkeypatch):
+	"""Tests the messages with the backend win32: for an element, and for an item of a tree view."""
+	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	monkeypatch.setattr(player, "_print_progress", lambda symbol: None)
+
+	def suggestion(path, **options):
+		with UIPath("Gestionnaire de périphériques||MMCMainFrame", backend="win32"), pytest.raises(FailedSearch) as e:
+			player.find(path, timeout=0.01, **options)
+		return str(e.value).splitlines()[1:]
+
+	assert suggestion("*->||MMCChildFrm->||Pane->||TreeView") == [
+		'Suggestion: in the script, replace "*->||MMCChildFrm->||Pane->||TreeView" with "*->||MMCChildFrm->||TreeView".',
+		"The closest element has the path 'win32::Gestionnaire de périphériques||MMCMainFrame->*->||MMCChildFrm->||TreeView'."]
+	for item, line in (
+			(r"*\Carte réseau\WAN Miniport (IP)",
+			 r'Suggestion: in the script, replace item=r"*\Carte réseau\WAN Miniport (IP)" with '
+			 r'item=r"*\Cartes réseau\WAN Miniport (IP)".'),
+			(["PC-DE-TEST", "MONITEURS"],
+			 "Suggestion: in the script, replace item=['PC-DE-TEST', 'MONITEURS'] with item=['PC-DE-TEST', 'Moniteurs']."),
+			(r"*\Claviers\Clavier standard",
+			 "'Claviers' is not found in '*', whose items are: 'Cartes réseau', 'Moniteurs', 'Processeurs', 'Caché'."),
+			("Mon PC", "'Mon PC' is not found in the first level of the tree, whose items are: 'PC-DE-TEST'."),
+			(r"*\Caché\Claviers", r"'Claviers' is not found in '*\Caché', which has no items."),
+			# Two items have the same name: #[1] designates the second one. The other one is alone: #[1] is removed.
+			(r"*\Moniteurs\Moniteur PnP#[1]",
+			 r'Suggestion: in the script, replace item=r"*\Moniteurs\Moniteur PnP#[1]" with '
+			 r'item=r"*\Moniteurs\Moniteur PnP générique#[1]".'),
+			(r"*\Moniteurs\Moniteur PnP", r"'Moniteur PnP' is not found in '*\Moniteurs', whose items are: 'Moniteur PnP générique'."),
+			(r"*\Moniteurs#[1]",
+			 r'Suggestion: in the script, replace item=r"*\Moniteurs#[1]" with item=r"*\Moniteurs".')):
+		assert suggestion("*->||TreeView", item=item) == [line]
+
+
+def test_repair_mode_only_adds_a_text_to_the_error_of_a_search(changed_applications, monkeypatch):
+	"""
+	Tests that nothing is searched after the timeout by default, nor by exists and find_all, whose search may fail without
+	an error, and that an error of the search of a correction does not replace the FailedSearch.
+	"""
+	suggestions = []
+
+	def path_suggestion(*args):
+		suggestions.append(args)
+		raise core.COMError(-2147220991, "An event was unable to invoke any of the subscribers", None)
+
+	monkeypatch.setattr(repair, "path_suggestion", path_suggestion)
+	path = PAINT + "->*->Pencl||Button"
+	assert player.exists(path, timeout=0.01) is None
+	assert player.find_all(path, timeout=0.01) == []
+	assert suggestions == []
+	messages = []
+	for repair_mode in (RepairMode.suggest, "suggest", RepairMode.off):
+		monkeypatch.setattr(PlayerSettings, "repair_mode", repair_mode)
+		with pytest.raises(FailedSearch) as e:
+			player.click(path, timeout=0.01)
+		assert e.value.not_found == path
+		messages.append(str(e.value))
+	assert suggestions == [(path, [path])] * 2
+	assert messages == ["No element found with the UIPath '" + path + "' after 0.01 s of searching."] * 3
+
+
+def test_the_search_of_a_correction_is_given_up(changed_applications, monkeypatch):
+	"""Tests the message when the application takes too much time to give its elements."""
+	monkeypatch.setattr(repair, "_SEARCH_DURATION", -1)
+	assert _suggestion([PAINT], "*->Pencl||Button") == \
+		"No suggestion: the application takes too much time to give its elements."
+
+
+@pytest.mark.parametrize("quick_search_duration, name", [(3.0, "Text editor"), (-1.0, None)])
+def test_all_the_elements_are_only_read_if_the_application_is_fast(
+		changed_applications, monkeypatch, quick_search_duration, name):
+	"""
+	Tests that an element whose type and name changed is not searched among all the elements of the window if the first
+	searches, among the elements of the same type or of the same name, were long.
+	"""
+	monkeypatch.setattr(repair, "_QUICK_SEARCH_DURATION", quick_search_duration)
+	assert ("with \"*->Text editor||Document\"" in _suggestion([NOTEPAD], "Text Editor||Edit")) == (name is not None)
+
+
+@pytest.mark.parametrize("old_name, new_name, minimum, maximum", [
+	("Save", "Save", 1.0, 1.0),
+	("Save As...", "Save as", 0.95, 0.95),
+	("Resize", "Resize and skew", 0.9, 0.9),
+	("Skew", "Resize and skew", 0.8, 0.8),
+	("Brightness/Contrast", "Brightness and contrast", 0.8, 0.95),
+	("Propriétés", "Propriété", 0.9, 1.0),
+	("Channel 1", "Channel 2", 0.6, 0.6),
+	("Cut", "Out", 0.0, 0.0),
+	("OK", "Cancel", 0.0, 0.0),
+	("...", "---", 0.0, 0.0),
+	("", "Cancel", 0.0, 0.0),
+])
+def test_the_similarity_of_two_names(old_name, new_name, minimum, maximum):
+	"""Tests the similarity of the name of a script and of the one of an element."""
+	assert minimum <= repair.name_similarity(old_name, new_name) <= maximum
+	assert minimum <= repair.name_similarity(new_name, old_name) <= maximum
 
 
 ################################################################################################
