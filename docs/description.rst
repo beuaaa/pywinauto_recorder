@@ -23,6 +23,10 @@ Credits
 Most of the icons of Pywinauto Recorder come from `Ravenna 3D Icons`_ by `Double-J Design`_, licensed under
 `Creative Commons Attribution 3.0`_.
 
+The DLL that Pywinauto Recorder loads in the Qt applications (see :doc:`element_paths`) comes from `injectlib`_, licensed
+under the BSD 3-Clause License.
+
 .. _Ravenna 3D Icons: https://www.softicons.com/toolbar-icons/ravenna-3d-icons-by-double-j-design
 .. _Double-J Design: http://www.doublejdesign.co.uk/
 .. _Creative Commons Attribution 3.0: https://creativecommons.org/licenses/by/3.0/
+.. _injectlib: https://github.com/pywinauto/injectlib

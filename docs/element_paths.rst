@@ -184,10 +184,15 @@ elements, their names and their types differ from one backend to the other.
 The items of a tree view
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
-With the backend ``"win32"``, the items of a tree view are not elements: they are not windows. The argument ``item``
-designates an item of the tree view designated by the path, in :func:`~pywinauto_recorder.player.find`,
-:func:`~pywinauto_recorder.player.exists`, :func:`~pywinauto_recorder.player.move` and
-:func:`~pywinauto_recorder.player.click`, with its variants like ``right_click`` or ``double_click``:
+The argument ``item`` designates an item of the tree view designated by the path, in
+:func:`~pywinauto_recorder.player.find`, :func:`~pywinauto_recorder.player.exists`,
+:func:`~pywinauto_recorder.player.move` and :func:`~pywinauto_recorder.player.click`, with its variants like
+``right_click`` or ``double_click``. It works with two kinds of tree views, whose items have no path that designates them:
+
+- with the backend ``"win32"``, the items of a tree view are not elements, because they are not windows;
+- with the backend ``"uia"``, the items of a tree of a Qt application are elements without hierarchy: two items of the
+  same name have the same path, and the items of a collapsed item do not exist (see
+  `The trees of the Qt applications`_).
 
 .. code-block:: python
 
@@ -196,22 +201,53 @@ designates an item of the tree view designated by the path, in :func:`~pywinauto
     with UIPath("Device Manager||MMCMainFrame", backend="win32"):
         click("*->||TreeView", item=r"*\Network adapters")
         right_click("*->||TreeView", item=r"*\Network adapters\Intel(R) Ethernet Connection I219-LM")
+    with UIPath("My Qt application||Window"):
+        click("Explorer->||Tree", item=r"Project\Scene\Truck")
 
 - The path of an item gives the texts of the item and of its ancestors, from the root, separated by ``\``: write it in
-  a raw string, ``r"..."``.
+  a raw string, ``r"..."``. The list of these texts can replace it: ``item=["Project", "Scene", "Truck"]``. A text of a
+  list can contain ``\``, like the regular expressions: ``item=["Project", r"RegEx: Scene \d+"]``.
 - ``*`` replaces the text of an item: at the beginning, it designates the root whatever its text, like the name of the
   computer, the root of the Device Manager.
 - A level that begins with ``RegEx:`` and a space is a regular expression, as in the entries of the paths.
 - ``#[n]`` at the end of a level designates the n-th item, from 0, among the items of this level that match it, when
   several items have the same text: ``item=r"*\Monitors\Generic PnP Monitor#[1]"``.
-- The items of the path are expanded to read their children, and the tree view scrolls to show the item before the
-  mouse moves to it. The texts of the items are read in the memory of the application: a 64-bit application needs a
-  64-bit Python.
-- The functions return the item: its methods ``text()``, ``expand()``, ``collapse()``, ``select()``,
-  ``is_expanded()``... are the ones of Pywinauto, and ``draw_outline()`` draws a rectangle around its text.
-- The recorder writes ``item`` for the clicks on the items: ``*`` for the root of a tree view that has a single root,
-  ``#[n]`` when several items of the same parent have the same text, and a regular expression for a text that a level
-  would read otherwise, like a text with ``\`` or the text ``*``.
+- The tree view expands the parents of the item, and scrolls to show it, before the mouse moves to it.
+- :func:`~pywinauto_recorder.player.drag_and_drop` has two arguments: ``item1`` for the source, and ``item2`` for the
+  destination.
+- The functions return the item, which has the methods ``text()``, ``is_expanded()``, ``expand()``, ``collapse()`` and
+  ``children()``. ``draw_outline()`` draws a rectangle around it. With the backend ``"win32"``, the other methods of the
+  items of Pywinauto can be used too, like ``select()``.
+- With the backend ``"win32"``, the texts of the items are read in the memory of the application: a 64-bit application
+  needs a 64-bit Python.
+- The recorder writes ``item`` for the clicks and for the drags and drops on the items: ``*`` for the root of a tree view
+  that has a single root, ``#[n]`` when several items of the same parent have the same text, and a regular expression for
+  a text that a level would read otherwise, like a text with ``\`` or the text ``*``.
+
+The trees of the Qt applications
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+UI Automation gives the items that a tree of Qt displays. When an item of the path is collapsed, or when the tree must
+scroll to show the item, the player uses the **Qt server**: a DLL that it loads in the application, and that expands the
+items and scrolls the tree from the inside. This DLL is the one of `injectlib`_, the library that Pywinauto uses for the
+same purpose, and it is included in Pywinauto Recorder.
+
+- The Qt server needs a 64-bit Python, and a 64-bit application that uses the DLLs of Qt 6.5.3 or of a later version of
+  Qt 6, compiled with Visual C++. In the other applications, the player can use the items that are in the view, and
+  raises an error for the other ones.
+- The recorder never loads the DLL. With Qt 5, it records the items as elements, like ``||Tree->Truck||TreeItem``.
+- The DLL stays in the application until its end. In the meantime, the other programs of the computer can send requests
+  to the application through it: use it on a test computer. The application must be closed to upgrade Pywinauto
+  Recorder, because Windows locks the DLLs that are loaded.
+- The DLL is loaded with the rights of the script: run the script as administrator if the application runs as
+  administrator.
+- The items are in the first column of the tree. The cells of the other columns are elements, designated by their path.
+- With ``duration=-1``, the mouse cursor goes to the item at once, because Qt cannot click on an item without it.
+- The player reads all the items that the tree displays, in the view or scrolled out of it, for each action: it lasts
+  from 0.1 to 0.2 s for 300 items. It lasts much longer if the interface of the application is always busy, for example
+  when it displays images without pause, because Qt only answers between two images.
+
+.. _injectlib: https://github.com/pywinauto/injectlib
 
 Other ways to identify an element
 ---------------------------------

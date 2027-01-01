@@ -157,6 +157,28 @@ windows of ``admit_windows`` only). A wrong value is replaced by its default val
 console.
 
 
+Trees of the Qt applications
+----------------------------
+The items of a tree of a Qt application, like the ones of a tree of files or of a list of objects, are recorded with the
+argument ``item``, which gives their path in the tree (see :doc:`element_paths`):
+
+.. code-block:: python
+
+    with UIPath(u"My Qt application||Window"):
+        with UIPath(u"Explorer||Window"):
+            click(u"||Tree", item=r"*\Scene\Truck")
+
+- The recorder colors the whole tree, and frames the item under the mouse cursor. Its tooltip gives the path of the item
+  under the path of the tree.
+- When the script is replayed, the player expands the parents of the item and scrolls the tree, if needed. To do it, it
+  loads a DLL in the application, which the recorder never does (see :doc:`element_paths`).
+- ``*`` is the root of a tree that has a single root, and ``#[n]`` distinguishes the items of the same name that have the
+  same parent. A click on the button that expands an item, or on its check box, is written with its position in the item.
+- The recorder first reads all the items that the tree displays. In the meantime, or if it lasts more than 3 s because
+  the tree is very large or because the application is always busy, the items are recorded as elements, like
+  ``||Tree->Truck||TreeItem``.
+
+
 Backend win32
 -------------
 The recorder finds the elements with UI Automation, the backend ``"uia"`` of Pywinauto. Some classic applications show
