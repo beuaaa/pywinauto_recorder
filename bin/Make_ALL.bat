@@ -36,6 +36,8 @@ set OPTIONS=%OPTIONS% --file-version=%numeric_version% --product-version=%numeri
 set OPTIONS=%OPTIONS% --file-description="Pywinauto Recorder %version%"
 REM The icons are searched in the folder of the package: <folder of pywinauto_recorder.exe>\pywinauto_recorder\Icons
 set OPTIONS=%OPTIONS% --include-data-dir=..\pywinauto_recorder\Icons=pywinauto_recorder\Icons
+REM The Qt server, a DLL loaded in the Qt applications: --include-data-dir does not copy the DLLs
+set OPTIONS=%OPTIONS% --include-raw-dir=..\pywinauto_recorder\qt6=pywinauto_recorder\qt6
 REM Packages that Pywinauto Recorder does not need (formerly deleted after the build)
 set OPTIONS=%OPTIONS% --nofollow-import-to=numpy --nofollow-import-to=PIL --nofollow-import-to=tkinter
 set OPTIONS=%OPTIONS% --nofollow-import-to=certifi --nofollow-import-to=win32com
