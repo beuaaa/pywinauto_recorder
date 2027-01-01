@@ -2545,14 +2545,15 @@ def test_several_suggested_corrections(changed_applications):
 
 @pytest.mark.parametrize("blocks, path, explanation", [
 	# An element, a dialog box that is not open, an element without name, a window
-	([PAINT], "||Pane->Blah||Button",
-	 "'Blah||Button' is not found in 'Untitled - Paint||Window->||Pane'."),
+	([PAINT], "||Custom->Blah||Button",
+	 "'Blah||Button' is not found in 'Untitled - Paint||Window->||Custom', where the elements of the type 'Button' are: "
+	 "'OK'."),
 	([PAINT, "*->Shapes||Group"], "Rectangle||Button",
 	 "'Rectangle||Button' is not found in 'Untitled - Paint||Window->*->Shapes||Group', where the elements of the type "
 	 "'Button' are: 'Line', 'Curve', 'Size'."),
 	([PAINT, "Properties||Window"], "OK||Button",
 	 "'Properties||Window' is not found in 'Untitled - Paint||Window', where the elements of the type 'Window' are: "
-	 "'Save as'."),
+	 "'Resize and Skew', 'Save as'."),
 	([NOTEPAD], "*->Blah||Window->Close||Button",
 	 "'Blah||Window' is not found in 'Untitled - Notepad||Window'."),
 	([PAINT], "*->||Edit",

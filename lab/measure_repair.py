@@ -145,7 +145,7 @@ window.setCentralWidget(area)
 window.show()
 app.exec()
 '''
-    for n in (1000, 5000):
+    for n in (1000, 5000, 20000):
         process = subprocess.Popen([sys.executable, "-c", code, str(n)])
         try:
             deadline = time.time() + 60

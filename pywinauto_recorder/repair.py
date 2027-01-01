@@ -355,13 +355,13 @@ class _Correction(object):
 	and its type: None if the entry does not change, and '' if it is removed.
 	"""
 
-	def __init__(self, searched, changes):
-		self.changes = changes
+	def __init__(self, searched, changes, element_entries, element_info):
+		self.changes, self.element_entries, self.element_info = changes, element_entries, element_info
 		self.path = core.add_backend_prefix(
 			core.path_separator.join(self._corrected(searched.entries, changes)), searched.backend_name)
 		"""The corrected path, with the prefix of its backend."""
-		self.with_regex = None
-		"""The same correction with a regular expression that matches the old title of the window and the new one."""
+		self.n_found = searched.n_found(self.path, element_info)
+		"""The number of elements found with the corrected path, or 0 if the element is not one of them."""
 
 	@staticmethod
 	def _corrected(entries, changes, previous=None):
@@ -411,6 +411,7 @@ class _SearchedPath(object):
 		self.backend_name, path = core.split_backend_prefix(full_path)
 		self._backend = get_backend(self.backend_name)
 		self._clock = clock
+		self._found = {}  # the elements found with each corrected path
 		self.close_window = None
 		"""The entry of the window whose title is the closest to the searched one, when no window has this title."""
 		self.entries = [
@@ -439,7 +440,7 @@ class _SearchedPath(object):
 		windows = core.find_window_candidates(self._path([self.entries[0].text]), core.get_native_window_handle())
 		return bool(windows) and not core.filter_window_candidates(windows)
 
-	def _windows(self):
+	def windows(self):
 		"""
 		Returns the windows where the element is searched: the ones that the first entry designates, or else the visible
 		ones whose title is close.
@@ -541,12 +542,20 @@ class _SearchedPath(object):
 			return other_changes == 0.0  # it has neither a name nor the same type: only its place designates it
 		return other_changes < _MAX_OTHER_CHANGES
 
-	def _correction(self, alignment, element_entries, with_added_entries):
+	def n_found(self, path, element_info):
+		"""Returns the number of elements found with a corrected path, or 0 if the element is not one of them."""
+		if path not in self._found:
+			self._found[path] = self._find(path)
+		found = self._found[path]
+		return len(found) if any(other == element_info for other in found) else 0
+
+	def _correction(self, alignment, element_entries, element_info, with_added_entries):
 		"""
 		Returns the _Correction that makes the searched path designate an element.
 
 		:param alignment: The _Alignment of the searched path and of the one of the element
 		:param element_entries: The entries of the path of the element
+		:param element_info: The element_info of the element
 		:param with_added_entries: True to write the entries added in the path of the element, False to write '*'
 		"""
 		changes = []
@@ -558,41 +567,42 @@ class _SearchedPath(object):
 				changes.append((added, ''))
 			else:
 				changes.append((added, entry.changed_to(element_entries[aligned])))
-		return _Correction(self, changes)
+		return _Correction(self, changes, element_entries, element_info)
 
-	def _designates(self, correction, info):
-		"""Returns the number of elements found with the corrected path, or 0 if the element is not one of them."""
-		found = self._find(correction.path)
-		return len(found) if any(other == info for other in found) else 0
+	def _checked_corrections(self, candidates):
+		"""
+		Returns the _Correction objects that make the searched path designate the closest elements, when the Player finds
+		them with the corrected paths. '*' replaces the entries added, unless it designates other elements too: it would
+		change the meaning of an index.
 
-	def _checked_correction(self, alignment, element_entries, info):
+		:param candidates: The elements given by _candidates
 		"""
-		Returns the _Correction that makes the searched path designate an element, and the number of elements found. '*'
-		replaces the entries added, unless it designates other elements too: it would change the meaning of an index.
-		"""
-		correction = self._correction(alignment, element_entries, with_added_entries=self.has_index())
-		n_found = self._designates(correction, info)
-		if n_found > 1 and any(alignment.added) and not self.has_index():
-			correction = self._correction(alignment, element_entries, with_added_entries=True)
-			n_found = self._designates(correction, info)
-		if n_found == 1:
-			correction.with_regex = self._correction_with_regex(correction, element_entries[0], info)
-		return correction, n_found
+		corrections = {}
+		for alignment, element_entries, info in candidates:
+			if (alignment.cost >= candidates[0][0].cost + _MARGIN or len(corrections) > _MAX_CORRECTIONS
+					or len(self._found) >= _MAX_CHECKS):
+				break
+			correction = self._correction(alignment, element_entries, info, with_added_entries=self.has_index())
+			if correction.n_found > 1 and any(alignment.added) and not self.has_index():
+				correction = self._correction(alignment, element_entries, info, with_added_entries=True)
+			if correction.n_found:
+				corrections.setdefault(correction.path, correction)
+		return list(corrections.values())
 
-	def _correction_with_regex(self, correction, window_entry, info):
+	def with_regex(self, correction):
 		"""
-		Returns the same _Correction with a regular expression that matches the old title of the window and the new one, or
-		None if the title did not change, or if this regular expression does not designate the element.
+		Returns a _Correction with a regular expression that matches the old title of the window and the new one, or None if
+		the title did not change, or if this regular expression does not designate the element alone.
 		"""
-		old_window, (title, window_type, _, _) = self.entries[0], core.get_entry(window_entry)
+		old_window, (title, window_type, _, _) = self.entries[0], core.get_entry(correction.element_entries[0])
 		if old_window.is_any or old_window.is_regex or old_window.name == title:
 			return None
 		regex = _titles_regex(old_window.name, title)
 		if regex is None:
 			return None
-		beginning = REGEX_PREFIX + regex + core.type_separator + window_type
-		with_regex = _Correction(self, [([], beginning)] + correction.changes[1:])
-		return with_regex if self._designates(with_regex, info) == 1 else None
+		changes = [([], REGEX_PREFIX + regex + core.type_separator + window_type)] + correction.changes[1:]
+		with_regex = _Correction(self, changes, correction.element_entries, correction.element_info)
+		return with_regex if with_regex.n_found == 1 else None
 
 	def has_index(self):
 		"""Returns True if the path ends with the operator []: it designates an element among several ones."""
@@ -616,21 +626,14 @@ class _SearchedPath(object):
 		"""
 		Searches the elements that may be the searched one, and corrects the path.
 
-		:return: The list of (_Correction, number of elements found with the corrected path): a single one if an element is
-			closer than the others, several ones if they are as close, and [] if no element is close
+		:return: The list of the _Correction objects: a single one if an element is closer than the others, several ones if
+			they are as close, and [] if no element is close
 		"""
-		windows = self._windows()
+		windows = self.windows()
 		if not windows:
 			return []
 		for searches in self._searches():
-			candidates = self._candidates(self._close_elements(windows, searches))
-			corrections = []
-			for alignment, entries, info in candidates[:_MAX_CHECKS]:
-				if alignment.cost >= candidates[0][0].cost + _MARGIN:
-					break
-				correction, n_found = self._checked_correction(alignment, entries, info)
-				if n_found and correction.path not in [other.path for other, _ in corrections]:
-					corrections.append((correction, n_found))
+			corrections = self._checked_corrections(self._candidates(self._close_elements(windows, searches)))
 			if len(corrections) > (1 if self._element.accepts_any_name() else _MAX_CORRECTIONS):
 				return []  # nothing tells which one is the searched element
 			if corrections:
@@ -639,31 +642,31 @@ class _SearchedPath(object):
 
 	def found_part(self):
 		"""
-		Returns what the Player finds of the path: the number of its first entries that designate an element, without the
-		'*' that follow them. It is 0 if the window itself is not found.
+		Returns what the Player finds of the path: the number of its first entries that designate elements, without the '*'
+		that follow them, and these elements. It is (0, []) if the window itself is not found.
 		"""
 		for n in range(len(self.entries) - 1, 0, -1):
-			if not self.entries[n - 1].is_any and self._find(self._path([entry.text for entry in self.entries[:n]])):
-				return n
-		return 0
+			if not self.entries[n - 1].is_any:
+				elements = self._find(self._path([entry.text for entry in self.entries[:n]]))
+				if elements:
+					return n, elements
+		return 0, []
 
-	def names_at(self, index):
+	def names_in(self, parents, entry_type):
 		"""
-		Returns the names of the elements of the same type as an entry, that the entries before it designate.
+		Returns the names of the descendants of some elements that have a type, each one once.
 
-		:param index: The index of the entry. The elements are the ones that it would designate with another name.
+		:param parents: The elements, as wrappers or as element_info objects
+		:param entry_type: The type, or None: [] is returned
 		"""
-		entry = self.entries[index]
-		if not entry.type:
-			return []
-		texts = [previous.text for previous in self.entries[:index]]
-		names = []
-		for info in self._find(self._path(texts + [REGEX_PREFIX + '.*' + core.type_separator + entry.type])):
+		names = {}
+		for parent in parents if entry_type else []:
 			self._clock.check()
-			name = self._backend.entry_name(info)
-			if name and name not in names:
-				names.append(name)
-		return names
+			for info in _found_elements(
+					self._backend.find_elements, parent=parent, top_level_only=False, entry_type=entry_type):
+				self._clock.check()
+				names[self._backend.entry_name(info)] = True
+		return [name for name in names if name]
 
 
 # ------------------------------------------------ what the message suggests ------------------------------------------------
@@ -703,22 +706,24 @@ def _replacements_text(replacements):
 		else "remove the block UIPath(" + _in_script(old_path) + ")" for old_path, new_path in replacements)
 
 
-def _one_correction_text(correction, n_found, script_paths):
+def _one_correction_text(searched, correction, script_paths):
 	"""
 	Returns the message that suggests a correction.
 
-	:param correction: The _Correction
-	:param n_found: The number of elements that have the corrected path
+	:param searched: The _SearchedPath
+	:param correction: Its _Correction
 	:param script_paths: See path_suggestion
 	"""
 	lines = []
 	if script_paths:
 		lines.append("Suggestion: in the script, " + _replacements_text(correction.replacements(script_paths)) + ".")
 	lines.append("The closest element has the path '" + correction.path + "'.")
-	if n_found > 1:
-		lines.append(str(n_found) + " elements have this path: add #[row,column] at its end to designate one of them.")
-	if script_paths and correction.with_regex is not None:
-		new_path = correction.with_regex.replacements(script_paths)[0][1]  # the path that begins with the window
+	if correction.n_found > 1 and not searched.has_index():
+		lines.append(
+			str(correction.n_found) + " elements have this path: add #[row,column] at its end to designate one of them.")
+	with_regex = searched.with_regex(correction) if script_paths else None
+	if with_regex is not None:
+		new_path = with_regex.replacements(script_paths)[0][1]  # the path that begins with the window
 		lines.append("If the title of the window changes from one run to the next, use " + _in_script(new_path) + " instead.")
 	return "\n".join(lines)
 
@@ -726,8 +731,8 @@ def _one_correction_text(correction, n_found, script_paths):
 def _corrections_text(corrections, script_paths):
 	"""Returns the message that suggests several corrections, given by _SearchedPath.corrections."""
 	if not script_paths:
-		return "Several elements are close to it:" + "".join("\n- '" + correction.path + "'" for correction, _ in corrections)
-	replacements = [correction.replacements(script_paths) for correction, _ in corrections]
+		return "Several elements are close to it:" + "".join("\n- '" + correction.path + "'" for correction in corrections)
+	replacements = [correction.replacements(script_paths) for correction in corrections]
 	old_paths = {tuple(old_path for old_path, _ in changes) for changes in replacements}
 	if len(old_paths) == 1 and all(len(changes) == 1 and changes[0][1] for changes in replacements):  # the usual case
 		return "Several elements are close to it. In the script, replace " + _in_script(replacements[0][0][0]) + " with:" + \
@@ -738,7 +743,7 @@ def _corrections_text(corrections, script_paths):
 
 def _explanation(searched):
 	"""Returns the message that gives the part of a path that is found, when no element is close to the searched one."""
-	n = searched.found_part()
+	n, elements = searched.found_part()
 	entries = [entry.text for entry in searched.entries]
 	if n == 0:
 		if searched.entries[0].is_any:
@@ -750,13 +755,11 @@ def _explanation(searched):
 			return message + ", and no window has a close title: the application may not be started."
 		message += ", but the title of '" + searched.close_window + "' is close."
 		return message + (" " + _explanation(searched.in_close_window()) if len(entries) > 1 else "")
-	missing = next((index for index in range(n, len(entries)) if entries[index] != '*'), -1)
-	message = "'" + entries[missing] + "' is not found in '" + core.path_separator.join(entries[:n]) + "'"
-	names = searched.names_at(missing)
+	missing = next((entry for entry in searched.entries[n:] if not entry.is_any), searched.entries[-1])
+	message = "'" + missing.text + "' is not found in '" + core.path_separator.join(entries[:n]) + "'"
+	names = searched.names_in(elements, missing.type)
 	if names:
-		missing_entry = searched.entries[missing]
-		message += ", where the elements of the type '" + missing_entry.type + "' are: " + \
-			_list_of_names(names, missing_entry.name)
+		message += ", where the elements of the type '" + missing.type + "' are: " + _list_of_names(names, missing.name)
 	return message + "."
 
 
@@ -792,8 +795,7 @@ def path_suggestion(full_path, script_paths):
 		paths = script_paths if n_entries == len(searched.entries) else []
 		if len(corrections) > 1:
 			return _corrections_text(corrections, paths)
-		correction, n_found = corrections[0]
-		return _one_correction_text(correction, 1 if searched.has_index() else n_found, paths)
+		return _one_correction_text(searched, corrections[0], paths)
 
 	return _with_time_limit(suggestion)
 
@@ -811,14 +813,15 @@ def menu_suggestion(full_path, menu_path, index):
 		searched = _SearchedPath(full_path, clock)
 		menu_names = menu_path.split(core.path_separator)
 		paths = []
-		for correction, _ in searched.corrections():
+		item_type = searched.entries[-1].type  # MenuItem: menu_click finds no element of another type
+		for correction in searched.corrections():
 			new_name, new_type, _, _ = core.get_entry(correction.changes[-1][1] or '')
-			if new_type == searched.entries[-1].type:  # menu_click only finds the elements of the type MenuItem
+			if new_type == item_type:
 				new_names = menu_names[:index] + [new_name] + menu_names[index + 1:]
 				paths.append(_in_script(core.path_separator.join(new_names)))
 		if paths:
 			return "Suggestion: in the script, replace " + _in_script(menu_path) + " with " + " or ".join(paths) + "."
-		names = searched.names_at(-1)
+		names = searched.names_in(searched.windows(), item_type)
 		return "The menu items found are: " + _list_of_names(names, menu_names[index]) + "." if names else ""
 
 	return _with_time_limit(suggestion)
