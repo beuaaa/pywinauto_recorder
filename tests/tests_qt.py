@@ -364,8 +364,10 @@ def test_items_not_found(qt_application, monkeypatch):
 	item = player.find(tree, item=r"*\Many\Row 250")
 	with pytest.raises(qt_server.QtServerUnavailable, match=r"Row 250' is out of the view.*needs Qt 7\.0\.0 or later"):
 		item.rectangle()
-	with pytest.raises(ValueError, match="The item 'Lazy' is collapsed: the Qt server is needed to read its children"):
-		player.find(tree, item=r"*\Lazy\Created")
+	application.close()
+	application = qt_application()
+	with pytest.raises(ValueError, match="The item 'Scene' is collapsed: the Qt server is needed to read its children"):
+		player.find(EXPLORER, item=r"*\Scene\Truck")
 	assert not application.server_is_loaded()
 
 

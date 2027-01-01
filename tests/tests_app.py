@@ -3519,13 +3519,15 @@ def test_script_of_a_drag_and_drop_of_items(default_mouse_thresholds):
 	event, = [event for event in events if isinstance(event, recorder.DragAndDropEvent)]
 	assert event == recorder.DragAndDropEvent(
 		_TREE_VIEW_PATH, 10 / 39, 0.0, _TREE_VIEW_PATH, 20 / 59, 0.0, monitors, _KEYBOARD)
-	script = recorder._get_script([event, recorder.DragAndDropEvent(
-		_TREE_VIEW_PATH, 0.0, 0.0, "win32::Gestionnaire de périphériques||MMCMainFrame->||MDIClient", 0.0, 0.0, monitors)])
+	check_box = "win32::Propriétés||Dialog->Activer||CheckBox"
+	script = recorder._get_script([event, recorder.DragAndDropEvent(_TREE_VIEW_PATH, 0.0, 0.0, check_box, 0.0, 0.0, monitors)])
 	assert script.endswith(
 		'\n\nwith UIPath(u"Gestionnaire de périphériques||MMCMainFrame", backend="win32"):\n'
-		'\tdrag_and_drop(u"||MDIClient->||MMCChildFrm->||TreeView", u"||MDIClient->||MMCChildFrm->||TreeView", '
-		'item1=r"*\\Moniteurs", item2=r"*\\Claviers\\Clavier PS/2 standard")\n'
-		'\tdrag_and_drop(u"||MDIClient->||MMCChildFrm->||TreeView", u"||MDIClient", item1=r"*\\Moniteurs")\n')
+		'\twith UIPath(u"||MDIClient->||MMCChildFrm"):\n'
+		'\t\tdrag_and_drop(u"||TreeView", u"||TreeView", item1=r"*\\Moniteurs", '
+		'item2=r"*\\Claviers\\Clavier PS/2 standard")\n'
+		'\t\tdrag_and_drop(u"||TreeView", u"Propriétés||Dialog->Activer||CheckBox~Absolute_UIPath", '
+		'item1=r"*\\Moniteurs", backend="win32")\n')
 
 
 def test_script_of_a_recording_with_the_backend_win32():
