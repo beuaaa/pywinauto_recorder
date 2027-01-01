@@ -910,7 +910,7 @@ def test_info_tooltip_displays_the_item_and_the_class_of_a_window_of_win32(monke
 		element_info=types.SimpleNamespace(process_id=7, handle=103, class_name="SysTreeView32", control_id=0))
 	items = [_KEYBOARD]
 	backend = types.SimpleNamespace(
-		from_point=lambda x, y: tree_view, item_from_point=lambda wrapper, x, y: items[0],
+		recorded_from_point=lambda x, y: tree_view, item_from_point=lambda wrapper, x, y: items[0],
 		properties=backends.get_backend("win32").properties)
 	monkeypatch.setattr(element_observer, "get_wrapper_path", lambda element, recorded: element.path)
 	monkeypatch.setattr(element_observer, "GetCursorPos", lambda: (200, 208))
@@ -989,7 +989,7 @@ def test_info_tooltip_does_not_display_the_windows_of_the_recorder(monkeypatch):
 		clear_all=lambda: calls.append("clear_all"), refresh=lambda: calls.append("refresh"),
 		add=lambda **kwargs: calls.append("add"))
 	element_of_the_settings_window = types.SimpleNamespace(element_info=types.SimpleNamespace(process_id=42))
-	desktop = types.SimpleNamespace(from_point=lambda x, y: element_of_the_settings_window)
+	desktop = types.SimpleNamespace(recorded_from_point=lambda x, y: element_of_the_settings_window)
 	element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
 	element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
 	assert calls == ["clear_all", "refresh"]
@@ -1119,7 +1119,7 @@ def test_info_tooltip_draws_the_outlines_with_their_colors(monkeypatch):
 	overlay = types.SimpleNamespace(clear_all=lambda: None, refresh=lambda: None, add=add)
 	for element in (button, edit):
 		backend = types.SimpleNamespace(
-			from_point=lambda x, y, element=element: element, item_from_point=lambda wrapper, x, y: None,
+			recorded_from_point=lambda x, y, element=element: element, item_from_point=lambda wrapper, x, y: None,
 			properties=lambda element_info: [])
 		element_observer._display_info_tooltip(backend, overlay, 1920, recorder_process_id=42)
 	# The button, then the edit box and its common parent with the button, the window: pure white is drawn as #FFFFFE
@@ -2911,7 +2911,7 @@ def _recorder_for_the_loop(wrapper, mode=recorder.RecorderMode.RECORD):
 	fake_recorder._colors = dict(recorder_colors.DEFAULT_COLORS)
 	fake_recorder._window_filtering_version = 0
 	fake_recorder.main_overlay = _FakeOverlayForTheLoop()
-	fake_recorder.backend = types.SimpleNamespace(from_point=lambda x, y: wrapper, name="uia")
+	fake_recorder.backend = types.SimpleNamespace(recorded_from_point=lambda x, y: wrapper, name="uia")
 	fake_recorder.event_list = [recorder.mouse.MoveEvent(0, 0, 0.0)]
 	fake_recorder.last_element_event = None
 	fake_recorder._window_handle = None
@@ -3361,7 +3361,7 @@ def test_loop_frames_and_records_the_item_under_the_mouse_cursor(monkeypatch):
 		wrapper, x, y) == (tree_view, 200, 208) else None)
 	monkeypatch.setattr(recorder, "_backend_icons", {"uia": 76, "win32": 77})
 	fake_recorder = _recorder_for_the_loop(tree_view)
-	fake_recorder.backend = types.SimpleNamespace(from_point=lambda x, y: tree_view, name="win32")
+	fake_recorder.backend = types.SimpleNamespace(recorded_from_point=lambda x, y: tree_view, name="win32")
 	fake_recorder._Recorder__loop(recorder._ElementSearch(), 1)
 	assert fake_recorder.last_element_event == recorder.ElementEvent(
 		recorder.Strategy.unique_path, (120, 160, 880, 680), _TREE_VIEW_PATH, _KEYBOARD)

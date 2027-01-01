@@ -2320,7 +2320,8 @@ def test_win32_item_from_point(monkeypatch):
 	assert win32.item_from_point(tree_view, 200, 500) is None  # under the last item
 	assert win32.item_from_point(types.SimpleNamespace(handle=77, friendly_class_name=lambda: "ListView"), 200, 110) \
 		is None
-	assert backends.get_backend("uia").item_from_point(tree_view, 200, 110) is None
+	tree_view.element_info = types.SimpleNamespace(control_type="Tree", framework_id="Win32")
+	assert backends.get_backend("uia").item_from_point(tree_view, 200, 110) is None  # only the trees of Qt
 	monkeypatch.setattr(backends, "is_x64_Python", lambda: False)
 	assert win32.item_from_point(tree_view, 200, 110) is None  # a 64-bit application with a 32-bit Python
 	monkeypatch.setattr(backends, "is_x64_Python", lambda: True)

@@ -19,7 +19,8 @@ from pywinauto_recorder.player import FailedSearch, UIPath
 
 pytest.importorskip("PySide6")
 
-EXPLORER = "Qt test application||Window->*->Explorer||RegEx: Window|Pane->||Tree"
+EXPLORER = "Qt test application||Window->Explorer->||Tree"
+"""The path of the tree "Explorer". The type of its dock is Window with Qt 6.5, and Pane with the last versions."""
 
 
 class _QtApplication:
@@ -77,14 +78,14 @@ def qt_application():
 def test_click_on_displayed_items(qt_application):
 	"""Tests the clicks on the items that the tree displays: the Qt server is not loaded in the application."""
 	application = qt_application()
-	tree = player.find("Qt test application||Window->*->||Tree#[0,0]")
+	tree = player.find(EXPLORER)
 	print(tree.element_info.class_name, tree.rectangle(), application.ready)
 	with UIPath("Qt test application||Window"):
-		item = player.click("*->||Tree#[0,0]", item=r"Project\Scene", duration=0)
+		item = player.click("Explorer->||Tree", item=r"Project\Scene", duration=0)
 		assert application.event("clicked")["path"] == ["Project", "Scene"]
-		player.double_click("*->||Tree#[0,0]", item=["*", "Weather"], duration=0)
+		player.double_click("Explorer->||Tree", item=["*", "Weather"], duration=0)
 		assert application.event("doubleClicked")["path"] == ["Project", "Weather"]
-		player.right_click("*->||Tree#[0,0]", item=r"*\Many", duration=0)
+		player.right_click("Explorer->||Tree", item=r"*\Many", duration=0)
 		assert application.event("contextMenu")["path"] == ["Project", "Many"]
 	assert isinstance(item, backends.TreeItem)
 	assert not application.server_is_loaded()
@@ -92,7 +93,7 @@ def test_click_on_displayed_items(qt_application):
 
 def test_click_on_an_item_of_collapsed_items(qt_application):
 	application = qt_application()
-	tree = player.find("Qt test application||Window->*->||Tree#[0,0]")
+	tree = player.find(EXPLORER)
 	t0 = time.time()
 	item = player.find(tree, item=r"*\Scene\Car\Part list\Wheel")
 	print("find", time.time() - t0)
