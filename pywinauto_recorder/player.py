@@ -967,6 +967,10 @@ def find(
 		full_element_path = get_wrapper_path(element_path)
 	if PlayerSettings.use_cache:
 		wrapper = _cached_find(full_element_path, get_native_window_handle(), timeout=timeout)
+		if item is not None and not _exists(wrapper.element_info):
+			# The element of the cache vanished: an item would be searched in vain in it
+			find_cache_clear()
+			wrapper = _find(full_element_path, timeout=timeout)
 	else:
 		wrapper = _find(full_element_path, timeout=timeout)
 	if item is not None:

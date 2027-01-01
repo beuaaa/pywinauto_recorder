@@ -28,7 +28,7 @@ The maximum number of items read in a level of a tree view, and of levels: a tre
 forever.
 """
 
-_ITEM_INDEX = re.compile(r"^(.*)#\[(\d+)\]$")
+_ITEM_INDEX = re.compile(r"^(.*)#\[(\d+)\]$", re.DOTALL)
 
 
 def displayed_item_path(item):

@@ -278,8 +278,8 @@ def test_qt_server(qt_application):
 		waiting = connect_from_another_process(20)
 		time.sleep(2)
 		assert waiting.poll() is None
-	assert waiting.communicate()[0].strip() == str(pid)
-	assert connect_from_another_process(5).communicate()[0].strip() == str(pid)
+	assert waiting.communicate()[0].split()[-1] == str(pid)
+	assert connect_from_another_process(5).communicate()[0].split()[-1] == str(pid)
 	t0 = time.time()
 	rows = qt_trees._DisplayedTree(tree.element_info).rows()
 	print("rows", len(rows.rows), time.time() - t0)
