@@ -910,7 +910,7 @@ def test_info_tooltip_displays_the_item_and_the_class_of_a_window_of_win32(monke
 		element_info=types.SimpleNamespace(process_id=7, handle=103, class_name="SysTreeView32", control_id=0))
 	items = [_KEYBOARD]
 	backend = types.SimpleNamespace(
-		from_point=lambda x, y: tree_view, item_from_point=lambda wrapper, x, y: items[0],
+		recorded_from_point=lambda x, y: tree_view, item_from_point=lambda wrapper, x, y: items[0],
 		properties=backends.get_backend("win32").properties)
 	monkeypatch.setattr(element_observer, "get_wrapper_path", lambda element, recorded: element.path)
 	monkeypatch.setattr(element_observer, "GetCursorPos", lambda: (200, 208))
@@ -989,7 +989,7 @@ def test_info_tooltip_does_not_display_the_windows_of_the_recorder(monkeypatch):
 		clear_all=lambda: calls.append("clear_all"), refresh=lambda: calls.append("refresh"),
 		add=lambda **kwargs: calls.append("add"))
 	element_of_the_settings_window = types.SimpleNamespace(element_info=types.SimpleNamespace(process_id=42))
-	desktop = types.SimpleNamespace(from_point=lambda x, y: element_of_the_settings_window)
+	desktop = types.SimpleNamespace(recorded_from_point=lambda x, y: element_of_the_settings_window)
 	element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
 	element_observer._display_info_tooltip(desktop, overlay, 1920, recorder_process_id=42)
 	assert calls == ["clear_all", "refresh"]
@@ -1119,7 +1119,7 @@ def test_info_tooltip_draws_the_outlines_with_their_colors(monkeypatch):
 	overlay = types.SimpleNamespace(clear_all=lambda: None, refresh=lambda: None, add=add)
 	for element in (button, edit):
 		backend = types.SimpleNamespace(
-			from_point=lambda x, y, element=element: element, item_from_point=lambda wrapper, x, y: None,
+			recorded_from_point=lambda x, y, element=element: element, item_from_point=lambda wrapper, x, y: None,
 			properties=lambda element_info: [])
 		element_observer._display_info_tooltip(backend, overlay, 1920, recorder_process_id=42)
 	# The button, then the edit box and its common parent with the button, the window: pure white is drawn as #FFFFFE
@@ -2911,7 +2911,7 @@ def _recorder_for_the_loop(wrapper, mode=recorder.RecorderMode.RECORD):
 	fake_recorder._colors = dict(recorder_colors.DEFAULT_COLORS)
 	fake_recorder._window_filtering_version = 0
 	fake_recorder.main_overlay = _FakeOverlayForTheLoop()
-	fake_recorder.backend = types.SimpleNamespace(from_point=lambda x, y: wrapper, name="uia")
+	fake_recorder.backend = types.SimpleNamespace(recorded_from_point=lambda x, y: wrapper, name="uia")
 	fake_recorder.event_list = [recorder.mouse.MoveEvent(0, 0, 0.0)]
 	fake_recorder.last_element_event = None
 	fake_recorder._window_handle = None
@@ -3005,7 +3005,9 @@ def test_loop_searches_again_when_the_elements_are_the_ones_of_a_previous_search
 	monkeypatch.setattr(recorder, "_is_cursor_in", lambda rectangle: True)
 	monkeypatch.setattr(recorder, "_backend_icons", {"uia": 76})
 	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (70, 10))
-	wrapper = types.SimpleNamespace(handle=5, parent=lambda: None, rectangle=lambda: under_the_cursor)
+	wrapper = types.SimpleNamespace(
+		handle=5, parent=lambda: None, rectangle=lambda: under_the_cursor,
+		element_info=types.SimpleNamespace(control_type="Button"))
 	fake_recorder = _recorder_for_the_loop(wrapper)
 	search = recorder._ElementSearch()
 	fake_recorder._Recorder__loop(search, 1)  # Strategy.unique_path: the elements are searched again, 2 elements
@@ -3361,7 +3363,7 @@ def test_loop_frames_and_records_the_item_under_the_mouse_cursor(monkeypatch):
 		wrapper, x, y) == (tree_view, 200, 208) else None)
 	monkeypatch.setattr(recorder, "_backend_icons", {"uia": 76, "win32": 77})
 	fake_recorder = _recorder_for_the_loop(tree_view)
-	fake_recorder.backend = types.SimpleNamespace(from_point=lambda x, y: tree_view, name="win32")
+	fake_recorder.backend = types.SimpleNamespace(recorded_from_point=lambda x, y: tree_view, name="win32")
 	fake_recorder._Recorder__loop(recorder._ElementSearch(), 1)
 	assert fake_recorder.last_element_event == recorder.ElementEvent(
 		recorder.Strategy.unique_path, (120, 160, 880, 680), _TREE_VIEW_PATH, _KEYBOARD)
@@ -3487,6 +3489,45 @@ def test_process_events_click_on_an_item():
 	recorder._process_events(events)
 	assert [e for e in events if isinstance(e, recorder.ClickEvent)] == [
 		recorder.ClickEvent("left", 1, _TREE_VIEW_PATH, (200 - 210) / 59, 0.0, 1.1, _KEYBOARD)]
+
+
+def test_process_events_click_on_an_item_of_a_tree_found_without_item():
+	"""
+	Tests the item of a click when the mouse moved quickly from the empty part of a tree to an item: the last element event
+	before the press is the tree, without item. The item is found after the press. An item found before the press is kept.
+	"""
+	tree_view = _Rectangle((120, 160, 880, 680))
+	without_item = recorder.ElementEvent(None, tree_view, _TREE_VIEW_PATH)
+	with_item = recorder.ElementEvent(None, tree_view, _TREE_VIEW_PATH, _KEYBOARD)
+	for before, after in ((without_item, with_item), (with_item, without_item)):
+		events = [_move(200, 600), before, _move(200, 208), _button("down"), after, _button("up", 1.1)]
+		recorder._process_events(events)
+		assert [e.item for e in events if isinstance(e, recorder.ClickEvent)] == [_KEYBOARD]
+
+
+def test_script_of_a_drag_and_drop_of_items(default_mouse_thresholds):
+	"""
+	Tests the script of a drag and drop from an item to another one, item1= and item2=, and to an element without item.
+	The positions are in the items.
+	"""
+	monitors = backends.ItemAtPoint(r"*\Moniteurs", _Rectangle((150, 180, 230, 196)), False)
+	tree_view = _Rectangle((120, 160, 880, 680))
+	events = [
+		_move(200, 188), recorder.ElementEvent(None, tree_view, _TREE_VIEW_PATH, monitors), _button("down"),
+		_move(230, 208), recorder.ElementEvent(None, tree_view, _TREE_VIEW_PATH, _KEYBOARD), _button("up", 2.0)]
+	recorder._process_events(events)
+	event, = [event for event in events if isinstance(event, recorder.DragAndDropEvent)]
+	assert event == recorder.DragAndDropEvent(
+		_TREE_VIEW_PATH, 10 / 39, 0.0, _TREE_VIEW_PATH, 20 / 59, 0.0, monitors, _KEYBOARD)
+	check_box = "win32::Propriétés||Dialog->Activer||CheckBox"
+	script = recorder._get_script([event, recorder.DragAndDropEvent(_TREE_VIEW_PATH, 0.0, 0.0, check_box, 0.0, 0.0, monitors)])
+	assert script.endswith(
+		'\n\nwith UIPath(u"Gestionnaire de périphériques||MMCMainFrame", backend="win32"):\n'
+		'\twith UIPath(u"||MDIClient->||MMCChildFrm"):\n'
+		'\t\tdrag_and_drop(u"||TreeView", u"||TreeView", item1=r"*\\Moniteurs", '
+		'item2=r"*\\Claviers\\Clavier PS/2 standard")\n'
+		'\t\tdrag_and_drop(u"||TreeView", u"Propriétés||Dialog->Activer||CheckBox~Absolute_UIPath", '
+		'item1=r"*\\Moniteurs", backend="win32")\n')
 
 
 def test_script_of_a_recording_with_the_backend_win32():

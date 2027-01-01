@@ -49,12 +49,13 @@ def find_elements(full_element_path=None, window_handle=None):
 __all__ = ['Recorder']
 
 # The item of an event is the item of the element under the mouse cursor, like the item of a tree view of win32 (see
-# backends.ItemAtPoint), or None: the script gives its item path to the argument item= of the Player, and the position
-# of a click is in the rectangle of the item.
+# items.ItemAtPoint), or None: the script gives its item path to the argument item= of the Player, and the position of a
+# click is in the rectangle of the item. A drag and drop has 2 items: the one of the press, and the one of the release.
 ElementEvent = namedtuple('ElementEvent', ['strategy', 'rectangle', 'path', 'item'], defaults=(None,))
 SendKeysEvent = namedtuple('SendKeysEvent', ['line'])
 MouseWheelEvent = namedtuple('MouseWheelEvent', ['delta'])
-DragAndDropEvent = namedtuple('DragAndDropEvent', ['path', 'dx1', 'dy1', 'path2', 'dx2', 'dy2'])
+DragAndDropEvent = namedtuple(
+	'DragAndDropEvent', ['path', 'dx1', 'dy1', 'path2', 'dx2', 'dy2', 'item1', 'item2'], defaults=(None, None))
 ClickEvent = namedtuple('ClickEvent', ['button', 'click_count', 'path', 'dx', 'dy', 'time', 'item'], defaults=(None,))
 FindEvent = namedtuple('FindEvent', ['path', 'dx', 'dy', 'time', 'item'], defaults=(None,))
 MenuEvent = namedtuple('MenuEvent', ['path', 'menu_path'])
@@ -136,25 +137,28 @@ def _ui_path_line(window_entry):
 	return line + '):\n'
 
 
-def _item_argument(item):
+def _item_argument(item, name='item'):
 	"""
 	Returns the argument item= of a function of the Player in a script, for the item of an event (see
-	backends.ItemAtPoint), or '' if the event has no item. The item path is written in a raw string, like in the
+	items.ItemAtPoint), or '' if the event has no item. The item path is written in a raw string, like in the
 	documentation, unless it cannot be: r"*\\Keyboards\\Standard PS/2 Keyboard".
+
+	:param item: The item of the event, or None
+	:param name: The name of the argument: 'item1' or 'item2' for a drag and drop
 	"""
 	if item is None:
 		return ''
 	path = item.path
 	if '"' in path or path.endswith('\\') or any(character < ' ' for character in path):
-		return ', item=u"' + _escape_special_char(path) + '"'
-	return ', item=r"' + path + '"'
+		return ', ' + name + '=u"' + _escape_special_char(path) + '"'
+	return ', ' + name + '=r"' + path + '"'
 
 
 def _position_in_item(item, dx, dy):
 	"""
 	Returns the position of a click in an item written after the path of its element, like '%(-130.00,0.00)', when it
 	is required: a click on the button that expands an item, or on its check box, does not do what a click on its text
-	does (see backends.ItemAtPoint). Otherwise, '' is returned: the position is written in relative coordinate mode
+	does (see items.ItemAtPoint). Otherwise, '' is returned: the position is written in relative coordinate mode
 	only.
 	"""
 	if item is None or not item.exact:
@@ -314,7 +318,7 @@ def _get_element_argument(path, dx, dy, common_path, relative_coordinate_mode, i
 	:param dy: The vertical relative coordinate of the click (see _relative_coordinates)
 	:param common_path: The common path of the UIPath blocks, or ''
 	:param relative_coordinate_mode: True if the relative coordinates are written
-	:param item: The item of a click (see backends.ItemAtPoint), or None: the position of a click on the button of an
+	:param item: The item of a click (see items.ItemAtPoint), or None: the position of a click on the button of an
 		item, or on its check box, is always written (see _position_in_item)
 	:param backend_name: The backend given to the function of the Player (see _backend_of_the_call), or None: a full
 		path or an absolute path of this backend is written without the prefix of its backend
@@ -348,10 +352,11 @@ def _get_script_line(event, common_path, relative_coordinate_mode):
 	if isinstance(event, DragAndDropEvent):
 		backend_name = _backend_of_the_call([event.path, event.path2], common_path)
 		return 'drag_and_drop(u"' + _get_element_argument(
-			event.path, event.dx1, event.dy1, common_path, relative_coordinate_mode, backend_name=backend_name) + \
+			event.path, event.dx1, event.dy1, common_path, relative_coordinate_mode, event.item1, backend_name) + \
 			'", u"' + _get_element_argument(
-				event.path2, event.dx2, event.dy2, common_path, relative_coordinate_mode, backend_name=backend_name) + \
-			'"' + _backend_argument(backend_name) + ')\n'
+				event.path2, event.dx2, event.dy2, common_path, relative_coordinate_mode, event.item2, backend_name) + \
+			'"' + _item_argument(event.item1, 'item1') + _item_argument(event.item2, 'item2') + \
+			_backend_argument(backend_name) + ')\n'
 	backend_name = _backend_of_the_call([event.path], common_path)
 	arguments = '"' + _item_argument(event.item) + _backend_argument(backend_name) + ')\n'
 	if isinstance(event, ClickEvent):
@@ -562,6 +567,16 @@ def _is_descendant(path, ancestor_path):
 	return path.startswith(ancestor_path + path_separator)
 
 
+def _is_inside(element_event, other_element_event):
+	"""
+	Returns True if the element of an element event is a descendant of the element of another one, or an item of this
+	element when the other element event has no item.
+	"""
+	if element_event.path == other_element_event.path:
+		return element_event.item is not None and other_element_event.item is None
+	return _is_descendant(element_event.path, other_element_event.path)
+
+
 def _find_previous_event(events, i, event_type):
 	"""
 	Searches the last event of type event_type in events[:i + 1].
@@ -697,7 +712,7 @@ def _find_element_event_at(element_events_before, element_events_after, position
 	ancestor of the element, like the pane that contains the clicked button.
 	So the element is the last one found before the press whose rectangle contains the position, or else the first one
 	found after it. Then an element found after it at this position, inside this element, replaces it: the mouse cursor
-	was already on it.
+	was already on it. An item of this element replaces it too, if the element was found without item.
 
 	:param element_events_before: The element events found just before, from the last one (see _element_events_before)
 	:param element_events_after: The element events found just after, from the first one (see _element_events_after)
@@ -706,7 +721,7 @@ def _find_element_event_at(element_events_before, element_events_after, position
 	"""
 	element_event = next((e for e in element_events_before if _is_at(e, position)), None)
 	for e in element_events_after:
-		if _is_at(e, position) and (element_event is None or _is_descendant(e.path, element_event.path)):
+		if _is_at(e, position) and (element_event is None or _is_inside(e, element_event)):
 			element_event = e
 	return element_event
 
@@ -742,6 +757,15 @@ def _release_element_event(events, i_press, i):
 		_find_previous_event(events, i - 1, ElementEvent)[1]
 
 
+def _position_in_element(element_event, position):
+	"""
+	Returns the relative position of a point in the element of an element event (see _compute_dx_dy), or in its item if it
+	has one: the Player clicks in the item given by item=.
+	"""
+	rectangle = element_event.rectangle if element_event.item is None else element_event.item.rectangle
+	return _compute_dx_dy(position[0], position[1], rectangle)
+
+
 def _click_event(events, i_press, i, click_count, threshold):
 	"""
 	Returns the ClickEvent of a click from the press events[i_press] to the release events[i].
@@ -751,14 +775,11 @@ def _click_event(events, i_press, i, click_count, threshold):
 	element_event = _press_element_event(events, i_press, i, threshold)
 	if element_event is None:
 		return None
-	x, y = _position_at(events, i_press)
-	item = element_event.item
-	# The position of a click on an item is in the item: the Player clicks in the item given by item=
-	dx, dy = _compute_dx_dy(x, y, element_event.rectangle if item is None else item.rectangle)
+	dx, dy = _position_in_element(element_event, _position_at(events, i_press))
 	release = events[i]
 	return ClickEvent(
 		button=release.button, click_count=click_count, path=element_event.path, dx=dx, dy=dy, time=release.time,
-		item=item)
+		item=element_event.item)
 
 
 def _drag_and_drop_event(events, i_press, i, threshold):
@@ -770,11 +791,10 @@ def _drag_and_drop_event(events, i_press, i, threshold):
 	start, end = _press_element_event(events, i_press, i, threshold), _release_element_event(events, i_press, i)
 	if start is None or end is None:
 		return None
-	x1, y1 = _position_at(events, i_press)
-	x2, y2 = _position_at(events, i)
-	dx1, dy1 = _compute_dx_dy(x1, y1, start.rectangle)
-	dx2, dy2 = _compute_dx_dy(x2, y2, end.rectangle)
-	return DragAndDropEvent(path=start.path, dx1=dx1, dy1=dy1, path2=end.path, dx2=dx2, dy2=dy2)
+	dx1, dy1 = _position_in_element(start, _position_at(events, i_press))
+	dx2, dy2 = _position_in_element(end, _position_at(events, i))
+	return DragAndDropEvent(
+		path=start.path, dx1=dx1, dy1=dy1, path2=end.path, dx2=dx2, dy2=dy2, item1=start.item, item2=end.item)
 
 
 def _remove_mouse_and_element_events(events, i1, i):
@@ -1789,7 +1809,7 @@ class Recorder(Thread):
 			x, y = win32api.GetCursorPos()
 			l_e_e = self.last_element_event
 			item = l_e_e.item  # the item under the mouse cursor, found with item=
-			dx, dy = _compute_dx_dy(x, y, l_e_e.rectangle if item is None else item.rectangle)
+			dx, dy = _position_in_element(l_e_e, (x, y))
 			i = l_e_e.path.find(path_separator)
 			# The window itself, like a window of win32 under the mouse cursor on its title bar, has no path separator
 			window_title = l_e_e.path if i == -1 else l_e_e.path[0:i]
@@ -1912,7 +1932,7 @@ class Recorder(Thread):
 		if position is None:
 			time.sleep(0.1)  # same pace as a loop
 			return
-		wrapper = self.backend.from_point(*position)
+		wrapper = self.backend.recorded_from_point(*position)
 		if wrapper is None:
 			time.sleep(0.01)
 			return
@@ -1942,8 +1962,8 @@ class Recorder(Thread):
 			return
 		search.unique_wrapper_path = unique_wrapper_path
 		if unique_wrapper_path is not None:
-			# The item of the element under the mouse cursor, like the item of a tree view of win32: it is not an
-			# element, the script designates it with item=. The backend may have been switched since from_point.
+			# The item of the element under the mouse cursor, like the item of a tree view of win32: the script designates it
+			# with item=. The backend may have been switched since recorded_from_point.
 			item = backend_of(wrapper).item_from_point(wrapper, *(self.__cursor_position() or position))
 			if item is not None:
 				frame_color = 'unique_element' if strategy is Strategy.unique_path else 'array_element'

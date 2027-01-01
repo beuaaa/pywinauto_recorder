@@ -187,7 +187,7 @@ def _display_info_tooltip(backend, info_overlay, screen_width, recorder_process_
 	global item_old_info_tip
 	global common_path_info_tip
 	x, y = GetCursorPos()
-	wrapper = backend.from_point(x, y)
+	wrapper = backend.recorded_from_point(x, y)
 	if wrapper is None:
 		return
 	if recorder_process_id is not None and wrapper.element_info.process_id == recorder_process_id:
