@@ -3,7 +3,7 @@
 # print('__file__={0:<35} | __name__={1:<20} | __package__={2:<20}'.format(__file__, __name__, str(__package__)))
 from collections import namedtuple
 from enum import Enum
-from typing import Optional, Union, NewType
+from typing import Optional, Sequence, Union, NewType
 import time
 import re
 import ntpath
@@ -31,6 +31,7 @@ from .core import type_separator, path_separator, get_entry, get_entry_list, fin
 	get_native_window_handle, find_window_candidates, SPECIAL_CHARACTERS, get_element_entry, split_backend_prefix, \
 	add_backend_prefix
 from .backends import backend_of, get_backend, TreeItem
+from .items import displayed_item_path
 from functools import partial, update_wrapper
 from cachetools import func
 import math
@@ -42,6 +43,7 @@ UI_Coordinates = NewType('UI_Coordinates', (float, float))
 UI_Path = str
 PYWINAUTO_Wrapper = pywinauto.base_wrapper.BaseWrapper
 UI_Selector = Union[UI_Path, PYWINAUTO_Wrapper, UI_Coordinates]
+Item_Path = Union[str, Sequence[str]]
 
 
 class PywinautoRecorderException(Exception):
@@ -704,7 +706,7 @@ _ITEM_SEARCH_PAUSE = 0.5
 
 def _find_item(wrapper, item, timeout):
 	"""
-	Returns the item of an element, a tree view, designated by an item path (see backends.parse_item_path).
+	Returns the item of an element, a tree view, designated by an item path (see items.parse_item_path).
 
 	The search is done again until the timeout when no item matches: the tree view may still be loading.
 
@@ -729,12 +731,12 @@ def _find_item(wrapper, item, timeout):
 			return items[0]
 		if len(items) > 1:
 			raise FailedSearch(
-				"There are " + str(len(items)) + " items that match the item path '" + item + "' in the element '" +
-				get_wrapper_path(wrapper) + "':\n" + "\n".join(found.path for found in items) +
+				"There are " + str(len(items)) + " items that match the item path " + displayed_item_path(item) +
+				" in the element '" + get_wrapper_path(wrapper) + "':\n" + "\n".join(found.path for found in items) +
 				"\nAdd #[n] at the end of a level of the item path to designate the n-th item that matches it, from 0.")
 		if (time.time() - t0) >= timeout:
-			message = "No item found with the item path '" + item + "' in the element '" + get_wrapper_path(wrapper) + \
-				"' after " + str(timeout) + " s of searching."
+			message = "No item found with the item path " + displayed_item_path(item) + " in the element '" + \
+				get_wrapper_path(wrapper) + "' after " + str(timeout) + " s of searching."
 			if last_error is not None:
 				message += " Last error: " + repr(last_error)
 			raise FailedSearch(message)
@@ -901,7 +903,7 @@ def find(
 		regex: bool = False,
 		timeout: Optional[float] = None,
 		backend: Optional[str] = None,
-		item: Optional[str] = None) -> PYWINAUTO_Wrapper:
+		item: Optional[Item_Path] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Finds the element matching element_path.
 	
@@ -929,8 +931,9 @@ def find(
 	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
 		relative to the UIPath blocks is searched with the backend of the blocks.
 		It is not used when element_path is a wrapper: the element is searched with the backend of the wrapper.
-	:param item: the path of an item of the element, a tree view of the backend win32, like
-		``r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"`` (see :doc:`/element_paths`).
+	:param item: the path of an item of the element, a tree view of the backend win32 or a tree of a Qt application, like
+		``r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"``, or the list of the names of the item and of its
+		ancestors, like ``["*", "Network adapters"]`` (see :doc:`/element_paths`).
 	:return: Pywinauto wrapper of found element, or the item (a TreeItem) when item is given
 	:raises FailedSearch: if the element, or the item, is not found
 	"""
@@ -1121,7 +1124,7 @@ def move(
 		mode: Enum = MoveMode.linear,
 		timeout: float = 120,
 		backend: Optional[str] = None,
-		item: Optional[str] = None) -> PYWINAUTO_Wrapper:
+		item: Optional[Item_Path] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Moves the mouse cursor over the user interface element.
 	
@@ -1132,8 +1135,9 @@ def move(
 	:param timeout: period of time in seconds that will be allowed to find the element
 	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
 		relative to the UIPath blocks is searched with the backend of the blocks.
-	:param item: the path of an item of the element, a tree view of the backend win32, like
-		``r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"`` (see :doc:`/element_paths`).
+	:param item: the path of an item of the element, a tree view of the backend win32 or a tree of a Qt application, like
+		``r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"``, or the list of the names of the item and of its
+		ancestors, like ``["*", "Network adapters"]`` (see :doc:`/element_paths`).
 		The mouse cursor moves to the item, and %(dx,dy) at the end of element_path is a position in the item.
 	:return: Pywinauto wrapper of clicked element, or the item (a TreeItem) when item is given
 	:raises FailedSearch: if the element is not found
@@ -1212,7 +1216,7 @@ def click(
 		timeout: float = None,
 		wait_ready: bool = True,
 		backend: Optional[str] = None,
-		item: Optional[str] = None) -> PYWINAUTO_Wrapper:
+		item: Optional[Item_Path] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Clicks on found element.
 	
@@ -1235,8 +1239,9 @@ def click(
 	:param wait_ready: if True waits until the element is ready
 	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
 		relative to the UIPath blocks is searched with the backend of the blocks.
-	:param item: the path of an item of the element, a tree view of the backend win32, like
-		``r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"`` (see :doc:`/element_paths`).
+	:param item: the path of an item of the element, a tree view of the backend win32 or a tree of a Qt application, like
+		``r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"``, or the list of the names of the item and of its
+		ancestors, like ``["*", "Network adapters"]`` (see :doc:`/element_paths`).
 		The click is on the item.
 	:return: Pywinauto wrapper of clicked element, or the item (a TreeItem) when item is given
 	:raises FailedSearch: if the element is not found
@@ -1296,7 +1301,9 @@ def drag_and_drop(
 		mode: Enum = MoveMode.linear,
 		button: ButtonLocation = ButtonLocation.left,
 		timeout: Optional[float] = None,
-		backend: Optional[str] = None) -> PYWINAUTO_Wrapper:
+		backend: Optional[str] = None,
+		item1: Optional[Item_Path] = None,
+		item2: Optional[Item_Path] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Drags and drops from element_path1 to element_path2.
 	
@@ -1310,11 +1317,14 @@ def drag_and_drop(
 	:param timeout: period of time in seconds that will be allowed to find the element
 	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
 		relative to the UIPath blocks is searched with the backend of the blocks.
-	:return: Pywinauto wrapper found with element_path2
+	:param item1: the path of an item of the source element, like the parameter item of :func:`click`: the drag starts
+		on the item
+	:param item2: the path of an item of the destination element: the drop is on the item
+	:return: Pywinauto wrapper found with element_path2, or the item (a TreeItem) when item2 is given
 	:raises FailedSearch: if the element is not found
 	"""
 	duration = PlayerSettings._apply_settings(mouse_move_duration=duration)["mouse_move_duration"]
-	move(element_path1, duration=duration, mode=mode, timeout=timeout, backend=backend)
+	move(element_path1, duration=duration, mode=mode, timeout=timeout, backend=backend, item=item1)
 	x_source, y_source = win32api_GetCursorPos()
 	if button == ButtonLocation.left:
 		event_down = MOUSEEVENTF_LEFTDOWN
@@ -1329,7 +1339,7 @@ def drag_and_drop(
 	try:
 		# The application must take the press into account before the mouse moves
 		time.sleep(_DRAG_AND_DROP_PAUSE)
-		unique_element = move(element_path2, duration=duration, timeout=timeout, backend=backend)
+		unique_element = move(element_path2, duration=duration, timeout=timeout, backend=backend, item=item2)
 		# Some applications ignore the drop when the button is released as soon as the mouse arrives on the
 		# destination: they need mouse moves over the destination and some time to take them into account.
 		if duration != -1:
@@ -1592,7 +1602,7 @@ def exists(
 		element_path: UI_Selector,
 		timeout: Optional[float] = None,
 		backend: Optional[str] = None,
-		item: Optional[str] = None) -> PYWINAUTO_Wrapper:
+		item: Optional[Item_Path] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Tests if the user interface element exists. It returns the element if it exists, None otherwise.
 
@@ -1602,8 +1612,9 @@ def exists(
 	:param timeout: period of time in seconds that will be allowed to find the element
 	:param backend: the backend that searches the element: 'uia' (default) or 'win32' (see :class:`UIPath`). A path
 		relative to the UIPath blocks is searched with the backend of the blocks.
-	:param item: the path of an item of the element, a tree view of the backend win32, like
-		``r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"`` (see :doc:`/element_paths`).
+	:param item: the path of an item of the element, a tree view of the backend win32 or a tree of a Qt application, like
+		``r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"``, or the list of the names of the item and of its
+		ancestors, like ``["*", "Network adapters"]`` (see :doc:`/element_paths`).
 	:return: Pywinauto wrapper of the found element or None, or the item (a TreeItem) when item is given
 	"""
 	if timeout is None:

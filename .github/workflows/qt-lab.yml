@@ -1,53 +1,14 @@
-# Experiments on a Windows runner (branch to delete): builds the Qt server of injectlib and tries it with PySide6
+# Experiments on a Windows runner (branch to delete)
 name: Qt lab
 on:
   push:
     branches: [ claude/qt-tree-lab ]
 permissions:
-  contents: write
+  contents: read
 jobs:
-  dll:
-    runs-on: windows-2022
-    steps:
-    - uses: actions/checkout@v5
-    - name: Is the DLL already built?
-      id: built
-      shell: bash
-      run: if [ -f lab/qt6_srv.dll ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; else echo "yes=false" >> "$GITHUB_OUTPUT"; fi
-    - uses: actions/checkout@v5
-      if: steps.built.outputs.yes == 'false'
-      with:
-        repository: beuaaa/injectlib
-        ref: d1f149b9ab73f82183ad88914cd5bc1d1e6006f1
-        path: injectlib
-    - name: Install Qt 6.5.3
-      if: steps.built.outputs.yes == 'false'
-      uses: jurplel/install-qt-action@v4
-      with:
-        version: '6.5.3'
-        host: 'windows'
-        target: 'desktop'
-        arch: 'win64_msvc2019_64'
-    - name: Build
-      if: steps.built.outputs.yes == 'false'
-      shell: pwsh
-      run: |
-        cmake -S injectlib/backends/qt6/src/winmsg_listener -B build64 -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
-        cmake --build build64 --config Release --target qt6_srv
-        Copy-Item (Get-ChildItem -Path build64 -Recurse -Filter "qt6_srv.dll" | Select-Object -First 1).FullName lab/qt6_srv.dll
-        Get-FileHash lab/qt6_srv.dll
-    - name: Commit it
-      if: steps.built.outputs.yes == 'false'
-      shell: bash
-      run: |
-        git config user.name "github-actions[bot]"
-        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git add -f lab/qt6_srv.dll
-        git commit -m "Qt server of injectlib built with Qt 6.5.3"
-        git pull --rebase -q origin "$GITHUB_REF_NAME"
-        git push -q origin HEAD:"$GITHUB_REF_NAME"
-  uia:
+  qt:
     runs-on: windows-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +23,19 @@ jobs:
         python-version: ${{ matrix.python }}
     - run: |
         python -m pip install -q --upgrade pip
-        pip install -q -e . "PySide6-Essentials==${{ matrix.pyside }}"
-    - name: UI Automation
-      run: python lab/probe_uia.py
+        pip install -q -e . pytest "PySide6-Essentials==${{ matrix.pyside }}"
+    - name: Qt tests
+      run: python -m pytest -c tests/pytest.ini tests/tests_qt.py -v -s --durations=10
+  other-tests:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-python@v6
+      with:
+        python-version: "3.11"
+    - run: |
+        python -m pip install -q --upgrade pip
+        pip install -q -e . pytest
+    - name: Other tests
+      run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -q

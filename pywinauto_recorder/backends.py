@@ -22,14 +22,14 @@ Two backends are implemented:
 The wrappers given by a backend have the interface of the wrappers of pywinauto (rectangle, parent, top_level_parent,
 element_info...), and their rectangles are in pixels of the screen.
 
-The items of a tree view of win32 are not windows, so not elements of the paths: the argument item= of the Player
-designates them with an item path (see parse_item_path), Backend.find_items gives them as TreeItem objects, and
-Backend.item_from_point gives the Recorder the item under the mouse cursor.
+The argument item= of the Player designates an item of a tree view with an item path (see items.parse_item_path):
+Backend.find_items gives the items as TreeItem objects, and Backend.item_from_point gives the Recorder the item under
+the mouse cursor. They are the items of the tree views of win32, which are not windows, so not elements of the paths,
+and the ones of the trees of the Qt applications with the backend 'uia' (see qt_trees).
 """
 
 import ctypes
 from ctypes import wintypes
-from collections import namedtuple
 import re
 import time
 import pywinauto
@@ -43,10 +43,14 @@ from pywinauto.windows.win32_element_info import HwndElementInfo
 from pywinauto.windows.win32structures import RECT
 import win32gui
 import win32process
+from . import qt_trees
+from .items import ITEM_SEPARATOR, MAX_ITEMS, REGEX_PREFIX, ItemAtPoint, TreeItem, matching_items, parse_item_path, \
+	recorded_item_path
 
 
-__all__ = ['DEFAULT_BACKEND', 'Backend', 'UIABackend', 'Win32Backend', 'Win32ElementInfo', 'TreeItem', 'ItemAtPoint',
-           'get_backend', 'backend_of', 'backend_names', 'parse_item_path', 'recorded_item_path', 'stable_class_name']
+__all__ = ['DEFAULT_BACKEND', 'Backend', 'UIABackend', 'Win32Backend', 'Win32ElementInfo', 'Win32TreeItem', 'TreeItem',
+           'ItemAtPoint', 'get_backend', 'backend_of', 'backend_names', 'parse_item_path', 'recorded_item_path',
+           'stable_class_name']
 
 DEFAULT_BACKEND = 'uia'
 """The name of the backend used when no backend is given."""
@@ -144,163 +148,17 @@ class Win32ElementInfo(HwndElementInfo):
 		return None
 
 
-ITEM_SEPARATOR = "\\"
-"""The separator of the levels of an item path, like r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"."""
-
-_ITEM_INDEX = re.compile(r"^(.*)#\[(\d+)\]$")
-_REGEX_PREFIX = "RegEx: "
-
-
-def parse_item_path(item):
+class Win32TreeItem(TreeItem):
 	"""
-	Returns the levels of an item path: the path of an item of a tree view, like
-	r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM".
-
-	The levels are the texts of the item and of its ancestors, from the root, separated by ITEM_SEPARATOR:
-
-	* '*' designates any item: as the first level, it designates the root whatever its text, like the name of the
-	  computer, the root of the Device Manager;
-	* a level that begins with 'RegEx: ' is a regular expression that must match the beginning of the text, as in the
-	  entries of the paths;
-	* any other level is the text of the item, compared exactly;
-	* #[n] at the end of a level designates the n-th item, from 0, among the items of the level that match it.
-
-	:param item: The item path
-	:return: The list of the levels: (text of the level, compiled regular expression or None, index or None)
-	:raises ValueError: if the item path is empty, or if a regular expression is not valid
+	An item of a tree view of win32. The attributes that a TreeItem does not have are the ones of the item of pywinauto:
+	text(), expand(), collapse(), select(), is_expanded(), children()...
 	"""
-	if not isinstance(item, str) or not item:
-		raise ValueError("The item path " + repr(item) + " is not a non-empty string.")
-	levels = []
-	for level in item.split(ITEM_SEPARATOR):
-		index = None
-		match = _ITEM_INDEX.match(level)
-		if match:
-			level, index = match.group(1), int(match.group(2))
-		if level.startswith(_REGEX_PREFIX):
-			try:
-				pattern = re.compile(level[len(_REGEX_PREFIX):])
-			except re.error as e:
-				raise ValueError("The regular expression of the level '" + level + "' of the item path '" + item +
-				                 "' is not valid: " + str(e)) from None
-		else:
-			pattern = None
-		levels.append((level, pattern, index))
-	return levels
-
-
-def _item_level_matches(level, text):
-	"""Returns True if the text of an item matches a level returned by parse_item_path."""
-	level_text, pattern, _ = level
-	if pattern is not None:
-		return pattern.match(text) is not None
-	return level_text == '*' or text == level_text
-
-
-def _regex_character(character):
-	"""
-	Returns a character in a regular expression of an item path, which cannot have a backslash: it is the separator of
-	the levels. A special character is put in a set, like '[.]'; '\\', '^' and '[' cannot be: '.' replaces them.
-	"""
-	if character in '\\^[':
-		return '.'
-	if character in '.$*+?{}]|()':
-		return '[' + character + ']'
-	return character
-
-
-def _item_level(text):
-	"""
-	Returns the level of an item path that designates the items of a text (see parse_item_path): the text itself, or a
-	regular expression when the text would be read otherwise, like '*', a text with ITEM_SEPARATOR, a text that ends
-	with #[n], or an empty text.
-
-	:param text: The text of the item
-	:return: (the level, the level as parse_item_path returns it)
-	"""
-	if not text or text == '*' or ITEM_SEPARATOR in text or text.startswith(_REGEX_PREFIX) or _ITEM_INDEX.match(text):
-		expression = ''.join(_regex_character(character) for character in text) + '$'
-		return _REGEX_PREFIX + expression, (_REGEX_PREFIX + expression, re.compile(expression), None)
-	return text, (text, None, None)
-
-
-_MAX_ITEMS = 100000
-"""
-The maximum number of items read in a level of a tree view, and of levels: a tree view that is changing is not read
-forever.
-"""
-
-
-def recorded_item_path(tree, item):
-	"""
-	Returns the item path of an item of a tree view, as the Recorder writes it (see parse_item_path): the texts of the
-	item and of its ancestors, from the root, separated by ITEM_SEPARATOR, with:
-
-	* '*' for the root of a tree view that has a single root, like the name of the computer in the Device Manager: the
-	  script works on the other computers;
-	* #[n] after a level that designates several items of the same parent, like 2 monitors of the same model.
-
-	:param tree: The tree view: an object with the methods parent(item), children(item), which gives the roots for the
-		item 0, and text(item), like _Win32TreeView
-	:param item: The item
-	:return: The item path
-	"""
-	levels = []
-	while item and len(levels) < _MAX_ITEMS:
-		parent = tree.parent(item)
-		siblings = tree.children(parent)
-		texts = [tree.text(sibling) for sibling in siblings]
-		if not parent and siblings == [item]:
-			levels.append('*')
-		else:
-			text = texts[siblings.index(item)] if item in siblings else tree.text(item)
-			level, parsed_level = _item_level(text)
-			matching = [sibling for sibling, sibling_text in zip(siblings, texts)
-			            if _item_level_matches(parsed_level, sibling_text)]
-			if len(matching) > 1 and item in matching:
-				level += '#[' + str(matching.index(item)) + ']'
-			levels.append(level)
-		item = parent
-	return ITEM_SEPARATOR.join(reversed(levels))
-
-
-ItemAtPoint = namedtuple('ItemAtPoint', ['path', 'rectangle', 'exact'])
-ItemAtPoint.__doc__ = """
-The item of an element at a point of the screen, given by Backend.item_from_point: its item path (see
-recorded_item_path), the rectangle of its text in pixels of the screen, and exact=True when the point is not on the
-text or on the icon of the item, but on the button that expands it or on its check box for example: a click there does
-not do what a click on the text does, so the Recorder writes its position."""
-
-
-class TreeItem(object):
-	"""
-	An item of a tree view of win32, found with an item path (see parse_item_path and Backend.find_items).
-
-	The items of a tree view are not windows, so not elements of the paths. A TreeItem has the interface of a wrapper
-	that the Player uses: rectangle() in pixels of the screen, is_enabled(), is_visible(), click(), parent(),
-	top_level_parent(), and the backend, the element_info and the handle of its tree view. The other attributes are the
-	ones of the item of pywinauto: text(), expand(), collapse(), select(), is_expanded(), children()...
-	"""
-
-	def __init__(self, tree, item, path):
-		self.tree = tree
-		"""The wrapper of the tree view."""
-		self.item = item
-		"""The item of pywinauto (common_controls._treeview_element)."""
-		self.path = path
-		"""The texts of the item and of its ancestors, from the root, separated by ITEM_SEPARATOR."""
-		self.backend = tree.backend
-		self.element_info = tree.element_info
-		self.handle = tree.handle
 
 	def __getattr__(self, name):
 		# Called only for the attributes that a TreeItem does not have: those of the item of pywinauto
 		if name in ('tree', 'item') or name.startswith('__'):
 			raise AttributeError(name)
 		return getattr(self.item, name)
-
-	def __repr__(self):
-		return "<TreeItem " + repr(self.path) + ">"
 
 	def rectangle(self):
 		"""
@@ -317,31 +175,10 @@ class TreeItem(object):
 		right, bottom = win32gui.ClientToScreen(self.handle, (rect.right, rect.bottom))
 		return RECT(left, top, right, bottom)
 
-	def is_enabled(self):
-		return self.tree.is_enabled()
-
-	def is_visible(self):
-		return self.tree.is_visible()
-
 	def click(self, button="left", double=False):
 		"""Clicks on the item with messages, without moving the mouse cursor."""
 		self.item.click(button=button, double=double)
 		return self
-
-	def draw_outline(self, colour='green', thickness=2, fill=None, rect=None):
-		"""
-		Draws a rectangle around the item on the screen, like the draw_outline of the wrappers of pywinauto: the code
-		copied by the Recorder calls it.
-		"""
-		options = {} if fill is None else {'fill': fill}
-		self.tree.draw_outline(colour=colour, thickness=thickness, rect=rect or self.rectangle(), **options)
-
-	def parent(self):
-		"""Returns the wrapper of the parent of the tree view: the item is in the tree view, not in its parent."""
-		return self.tree.parent()
-
-	def top_level_parent(self):
-		return self.tree.top_level_parent()
 
 
 _TVM_GETITEMRECT, _TVM_GETNEXTITEM, _TVM_HITTEST, _TVM_GETITEMW = 0x1104, 0x110A, 0x1111, 0x113E
@@ -498,7 +335,7 @@ class _Win32TreeView(object):
 		"""Returns the children of an item, or the roots for the item 0: the items created, even if it is collapsed."""
 		children = []
 		child = self._next_item(_TVGN_CHILD, item) if item else self._next_item(_TVGN_ROOT)
-		while child and len(children) < _MAX_ITEMS:
+		while child and len(children) < MAX_ITEMS:
 			children.append(child)
 			child = self._next_item(_TVGN_NEXT, child)
 		return children
@@ -581,12 +418,23 @@ class Backend(object):
 		"""Returns the type of an element in its entry (the part after '||'), or None if the element vanished."""
 		raise NotImplementedError()
 
+	def recorded_from_point(self, x, y):
+		"""
+		Returns the element at a point of the screen that the Recorder records: the element at the point, or the tree that
+		contains it when the element is an item that the argument item= of the Player designates (see item_from_point).
+
+		:param x: The x coordinate of the point, in pixels of the screen
+		:param y: The y coordinate of the point, in pixels of the screen
+		:return: The wrapper of the element, or None if there is none
+		"""
+		return self.from_point(x, y)
+
 	def item_from_point(self, wrapper, x, y):
 		"""
 		Returns the item of an element at a point of the screen, like the item of a tree view of win32 under the mouse
 		cursor: the Recorder records it with the argument item= of the Player.
 
-		:param wrapper: The wrapper of the element at the point
+		:param wrapper: The wrapper of the element at the point, given by recorded_from_point
 		:param x: The x coordinate of the point, in pixels of the screen
 		:param y: The y coordinate of the point, in pixels of the screen
 		:return: The ItemAtPoint, or None if the element has no item at this point
@@ -648,9 +496,7 @@ class Backend(object):
 		:return: The TreeItem objects of the items, in the order of the tree
 		:raises ValueError: if the backend, or the element, has no items, or if the item path is not valid
 		"""
-		raise ValueError(
-			"item= designates the items of the tree views of the backend win32. With the backend '" + self.name +
-			"', the items of a tree are elements, designated by their path, like '*->Network adapters||TreeItem'.")
+		raise NotImplementedError()
 
 	def process_id(self, element_info):
 		"""Returns the id of the process of an element."""
@@ -678,8 +524,35 @@ class UIABackend(Backend):
 
 	name = 'uia'
 
+	def __init__(self):
+		super().__init__()
+		self._qt_items = qt_trees.ItemFinder()
+
 	def wrap(self, element_info):
 		return UIAWrapper(element_info)
+
+	def recorded_from_point(self, x, y):
+		# The rows of a tree of Qt are elements of the tree without hierarchy: the Recorder records the tree, and the path
+		# of the row in the tree with item= (see qt_trees)
+		wrapper = self.from_point(x, y)
+		tree_info = None if wrapper is None else self._qt_items.tree_of_row(wrapper.element_info)
+		return wrapper if tree_info is None else self.wrap(tree_info)
+
+	def item_from_point(self, wrapper, x, y):
+		"""Returns the item of a tree of Qt at a point, or None for the other elements (see qt_trees)."""
+		return self._qt_items.item_at(wrapper.element_info, x, y)
+
+	def find_items(self, wrapper, item):
+		"""
+		Returns the items of a tree of Qt that match an item path (see qt_trees.find_items). The items of the trees of the
+		other applications are elements, designated by their path.
+		"""
+		if not qt_trees.is_qt_tree(getattr(wrapper, 'element_info', None)):
+			raise ValueError(
+				"item= designates an item of a tree view of the backend 'win32', or of a tree of a Qt application with the "
+				"backend 'uia', and the element is neither of them. With the backend 'uia', the items of a tree are "
+				"elements, designated by their path, like '*->Network adapters||TreeItem'.")
+		return qt_trees.find_items(wrapper, item)
 
 	def entry_type(self, element_info):
 		return element_info.control_type
@@ -715,7 +588,7 @@ The types of the windows of win32 whose text is a content that changes: an edit 
 picker, an IP address and a status bar.
 """
 
-_ANY_NAME = _REGEX_PREFIX + '.*'
+_ANY_NAME = REGEX_PREFIX + '.*'
 """The name of an entry that matches any name: a regular expression."""
 
 
@@ -875,18 +748,9 @@ class Win32Backend(Backend):
 		found = []
 
 		def search(candidates, depth, texts):
-			level = levels[depth]
-			matches = []
-			for candidate in candidates:
-				text = candidate.text()
-				if _item_level_matches(level, text):
-					matches.append((candidate, text))
-			index = level[2]
-			if index is not None:
-				matches = matches[index:index + 1]
-			for candidate, text in matches:
+			for candidate, text in matching_items(levels[depth], candidates, [item.text() for item in candidates]):
 				if depth == len(levels) - 1:
-					found.append(TreeItem(wrapper, candidate, ITEM_SEPARATOR.join(texts + [text])))
+					found.append(Win32TreeItem(wrapper, candidate, ITEM_SEPARATOR.join(texts + [text])))
 				else:
 					candidate.expand()
 					search(candidate.children(), depth + 1, texts + [text])
