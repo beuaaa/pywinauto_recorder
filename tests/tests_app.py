@@ -3005,7 +3005,9 @@ def test_loop_searches_again_when_the_elements_are_the_ones_of_a_previous_search
 	monkeypatch.setattr(recorder, "_is_cursor_in", lambda rectangle: True)
 	monkeypatch.setattr(recorder, "_backend_icons", {"uia": 76})
 	monkeypatch.setattr(recorder.win32api, "GetCursorPos", lambda: (70, 10))
-	wrapper = types.SimpleNamespace(handle=5, parent=lambda: None, rectangle=lambda: under_the_cursor)
+	wrapper = types.SimpleNamespace(
+		handle=5, parent=lambda: None, rectangle=lambda: under_the_cursor,
+		element_info=types.SimpleNamespace(control_type="Button"))
 	fake_recorder = _recorder_for_the_loop(wrapper)
 	search = recorder._ElementSearch()
 	fake_recorder._Recorder__loop(search, 1)  # Strategy.unique_path: the elements are searched again, 2 elements

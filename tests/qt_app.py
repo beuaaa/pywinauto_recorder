@@ -8,6 +8,7 @@ It writes an event in JSON on a line of its standard output when the user clicks
 --scroll-per-pixel   the tree "Explorer" scrolls by pixels instead of rows
 --animated           the tree "Explorer" animates the expansion of its items
 --wide               the column of the tree "Explorer" is wider than the tree, which has a horizontal scroll bar
+--long-texts         the tree "Explorer" has 2000 more items of 100 characters at the first level
 """
 
 import json
@@ -70,6 +71,8 @@ def explorer(options):
 	"""Returns the dock "Explorer": a tree whose items are mostly collapsed."""
 	model = ExplorerModel()
 	add_items(model.invisibleRootItem(), TREE)
+	if "--long-texts" in options:
+		add_items(model.invisibleRootItem(), [("Item %d " % number + "x" * 90, []) for number in range(2000)])
 	view = ExplorerView()
 	view.setModel(model)
 	view.setHeaderHidden(True)
@@ -120,7 +123,7 @@ def main():
 	window.addDockWidget(QtCore.Qt.LeftDockWidgetArea, dock)
 	window.setCentralWidget(options_tree())
 	available = app.primaryScreen().availableGeometry()
-	window.setGeometry(available.left() + 20, available.top() + 40, 600, 400)
+	window.setGeometry(available.left() + 20, available.top() + 40, 600, min(550, available.height() - 60))
 	window.resizeDocks([dock], [300], QtCore.Qt.Horizontal)
 	window.show()
 	window.raise_()
