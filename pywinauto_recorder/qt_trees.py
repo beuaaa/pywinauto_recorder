@@ -26,8 +26,11 @@ from .items import ITEM_SEPARATOR, MAX_ITEMS, ItemAtPoint, TreeItem, matching_it
 
 __all__ = ['ItemFinder', 'QtTreeItem', 'ShownRows', 'find_items', 'is_qt_tree']
 
-_COLLAPSED, _EXPANDED = 0, 1
-"""The states of a row given by UI Automation (ExpandCollapseState). An item without children has the state 3."""
+_COLLAPSED, _EXPANDED, _LEAF = 0, 1, 3
+"""
+The states of a row given by UI Automation (ExpandCollapseState): _LEAF is the state of an item without children. Qt 5
+gives it for all the items.
+"""
 
 Row = namedtuple('Row', ['text', 'left', 'top', 'right', 'bottom', 'state'])
 Row.__doc__ = """
@@ -38,8 +41,8 @@ _ITEM_PATH_LIFETIME = 1.0
 """The time in seconds during which the item path of the row under the mouse cursor is not checked again."""
 _ROWS_LIFETIME = 10.0
 """The time in seconds after which the Recorder reads the rows of a tree again, even if the tree looks the same."""
-_MAX_RECORDED_ROWS = 3000
-"""The Recorder does not read the rows of a larger tree, which lasts more than a second: it records their elements."""
+_MAX_RECORDED_ROWS = 2000
+"""The Recorder does not read the rows of a larger tree, which lasts about a second: it records their elements."""
 
 _DISPLAY_TIMEOUT = 2.0
 """The maximum duration, in seconds, of the wait for the display of an item whose ancestors have just been expanded."""
@@ -110,12 +113,13 @@ class ShownRows(object):
 		"""
 		self.rows = rows
 		self._parents, self._children = [None], [[]]
+		states_are_known = any(row.state != _LEAF for row in rows)
 		ancestors = [self.root]
 		for item, row in enumerate(rows, 1):
 			while ancestors[-1] and self.row(ancestors[-1]).left >= row.left:
 				ancestors.pop()
 			parent = ancestors[-1]
-			if parent and self.row(parent).state != _EXPANDED:
+			if parent and states_are_known and self.row(parent).state != _EXPANDED:
 				raise RuntimeError("The tree is changing: the parent of the item '" + row.text + "' is not expanded.")
 			self._parents.append(parent)
 			self._children.append([])
@@ -215,8 +219,9 @@ class ItemFinder(object):
 	"""
 	Finds the item of a tree of Qt under the mouse cursor, for the Recorder and for its tooltip.
 
-	The hierarchy of an item needs all the rows, and reading a row lasts about 0.3 ms: they are read again only when the
-	tree changed (see ShownRows.still_shows), or after _ROWS_LIFETIME.
+	The hierarchy of an item needs all the rows. Reading a row lasts from 0.3 to 0.7 ms, and the application keeps about
+	200 bytes for each row read until its end, with Qt 6.5: the rows are read again only when the tree changed (see
+	ShownRows.still_shows), or after _ROWS_LIFETIME.
 	"""
 
 	def __init__(self):

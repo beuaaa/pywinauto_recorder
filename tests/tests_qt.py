@@ -135,6 +135,7 @@ def test_items_not_found(qt_application, monkeypatch):
 	with pytest.raises(ValueError, match="'win32', or of a tree of a Qt application"):
 		player.find("Qt test application||Window", item="*")
 	application.close()
+	player.find_cache_clear()
 	application = qt_application("--expand-all")
 	monkeypatch.setattr(qt_server, "_MINIMUM_QT_VERSION", (7, 0, 0))
 	tree = player.find(EXPLORER)
