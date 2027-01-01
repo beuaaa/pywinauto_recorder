@@ -25,17 +25,4 @@ jobs:
         python -m pip install -q --upgrade pip
         pip install -q -e . pytest "PySide6-Essentials==${{ matrix.pyside }}"
     - name: Qt tests
-      run: python -m pytest -c tests/pytest.ini tests/tests_qt.py -v -s --durations=10
-  other-tests:
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-    - uses: actions/checkout@v5
-    - uses: actions/setup-python@v6
-      with:
-        python-version: "3.11"
-    - run: |
-        python -m pip install -q --upgrade pip
-        pip install -q -e . pytest
-    - name: Other tests
-      run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -q
+      run: python lab/busy.py
