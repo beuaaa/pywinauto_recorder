@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete): a script of measures
+# Experiments on a Windows runner (branch to delete): the executable of the release
 name: Qt lab
 on:
   push:
@@ -6,23 +6,43 @@ on:
 permissions:
   contents: read
 jobs:
-  measure:
+  exe:
     runs-on: windows-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - python-version: "3.8"
-        - python-version: "3.11"
-          pyside6-version: "==6.5.3"
+    timeout-minutes: 90
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
-        python-version: ${{ matrix.python-version }}
-    - run: |
-        python -m pip install -q --upgrade pip
-        pip install -q -e . "PySide6-Essentials${{ matrix.pyside6-version }}"
-    - name: Measure
-      run: python lab/run_measure.py
+        python-version: "3.12"
+    - name: Build
+      shell: cmd
+      run: |
+        set BUILD_PYTHON=python
+        call bin\Make_ALL.bat < nul
+    - name: What the installer installs
+      shell: pwsh
+      run: |
+        Start-Process -Wait bin\Pywinauto_recorder_installer.exe -ArgumentList "/S"
+        $folder = "$env:LOCALAPPDATA\Programs\Pywinauto recorder"
+        (Get-Item bin\Pywinauto_recorder_installer.exe).Length
+        (Get-Item "$folder\pywinauto_recorder.exe").VersionInfo | Format-List ProductName, ProductVersion, FileVersion, FileDescription
+        Get-ChildItem "$folder\pywinauto_recorder\qt6" | Select-Object Name, Length | Format-Table
+        (Get-FileHash "$folder\pywinauto_recorder\qt6\qt6_srv.dll").Hash
+    - name: Replay a script with the installed executable
+      shell: pwsh
+      run: |
+        pip install -q PySide6-Essentials
+        python lab/replay_with_exe.py "$env:LOCALAPPDATA\Programs\Pywinauto recorder\pywinauto_recorder.exe"
+    - name: Antivirus
+      if: always()
+      shell: pwsh
+      continue-on-error: true
+      run: |
+        $defender = (Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe", "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+        $defender
+        Get-MpComputerStatus | Format-List AMRunningMode, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+        & $defender -SignatureUpdate
+        foreach ($path in "$PWD\bin\Pywinauto_recorder_installer.exe", "$env:LOCALAPPDATA\Programs\Pywinauto recorder") {
+          & $defender -Scan -ScanType 3 -File $path -DisableRemediation
+          "$path -> exit code $LASTEXITCODE (0: nothing found, 2: threats found or error)"
+        }
