@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete): the executable of the release
+# Experiments on a Windows runner (branch to delete): the published installer
 name: Qt lab
 on:
   push:
@@ -6,43 +6,43 @@ on:
 permissions:
   contents: read
 jobs:
-  exe:
+  published:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 20
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
         python-version: "3.12"
-    - name: Build
-      shell: cmd
-      run: |
-        set BUILD_PYTHON=python
-        call bin\Make_ALL.bat < nul
-    - name: What the installer installs
+    - name: Install the published version
       shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        Start-Process -Wait bin\Pywinauto_recorder_installer.exe -ArgumentList "/S"
-        $folder = "$env:LOCALAPPDATA\Programs\Pywinauto recorder"
-        (Get-Item bin\Pywinauto_recorder_installer.exe).Length
-        (Get-Item "$folder\pywinauto_recorder.exe").VersionInfo | Format-List ProductName, ProductVersion, FileVersion, FileDescription
-        Get-ChildItem "$folder\pywinauto_recorder\qt6" | Select-Object Name, Length | Format-Table
-        (Get-FileHash "$folder\pywinauto_recorder\qt6\qt6_srv.dll").Hash
-    - name: Replay a script with the installed executable
+        gh release download 0.10.0 --repo beuaaa/pywinauto_recorder --pattern Pywinauto_recorder_installer.exe
+        Start-Process -Wait Pywinauto_recorder_installer.exe -ArgumentList "/S"
+        (Get-Item "$env:LOCALAPPDATA\Programs\Pywinauto recorder\pywinauto_recorder.exe").VersionInfo | Format-List ProductVersion, FileDescription
+    - name: Replay a script with it
       shell: pwsh
       run: |
         pip install -q PySide6-Essentials
         python lab/replay_with_exe.py "$env:LOCALAPPDATA\Programs\Pywinauto recorder\pywinauto_recorder.exe"
+    - name: Replay a script with the package of PyPI
+      shell: pwsh
+      run: |
+        mkdir empty | Out-Null
+        Copy-Item lab/replay_with_exe.py, tests/qt_app.py empty
+        cd empty
+        mkdir tests | Out-Null
+        Move-Item qt_app.py tests
+        pip install -q pywinauto-recorder==0.10.0
+        python -c "import pywinauto_recorder; print(pywinauto_recorder.__version__, pywinauto_recorder.__file__)"
+        python replay_with_exe.py (Get-Command pywinauto-recorder).Source
     - name: Antivirus
       if: always()
       shell: pwsh
       continue-on-error: true
       run: |
-        $defender = (Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe", "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-        $defender
-        Get-MpComputerStatus | Format-List AMRunningMode, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
-        & $defender -SignatureUpdate
-        foreach ($path in "$PWD\bin\Pywinauto_recorder_installer.exe", "$env:LOCALAPPDATA\Programs\Pywinauto recorder") {
-          & $defender -Scan -ScanType 3 -File $path -DisableRemediation
-          "$path -> exit code $LASTEXITCODE (0: nothing found, 2: threats found or error)"
-        }
+        $defender = (Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" | Select-Object -First 1).FullName
+        & $defender -Scan -ScanType 3 -File "$PWD\Pywinauto_recorder_installer.exe" -DisableRemediation
+        "exit code $LASTEXITCODE"
