@@ -94,6 +94,57 @@ def test_part_of_a_row_in_the_view():
 	assert qt_trees._is_height_in_view(row, view) and not qt_trees._is_height_in_view(row, view, margin=20)
 
 
+class _FakeTree:
+	"""A tree whose rows are read one by one: the reading of a row lasts 0.125 s."""
+
+	element_info = types.SimpleNamespace(rectangle=types.SimpleNamespace(left=100))
+
+	def __init__(self, clock, *rows):
+		self.clock, self.rows, self.numbers_read = clock, _rows(*rows), []
+
+	def count(self):
+		return len(self.rows)
+
+	def row(self, number):
+		self.clock[0] += 0.125
+		self.numbers_read.append(number)
+		return self.rows[number]
+
+
+def test_rows_read_in_several_times_by_the_recorder(monkeypatch):
+	"""
+	Tests the rows read for the Recorder: in several times if the application is busy, again if the row under the mouse
+	cursor or one of its ancestors changed, if the number of rows changed, or after a while.
+	"""
+	clock = [1000.0]
+	monkeypatch.setattr(qt_trees, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+	finder, tree = qt_trees.ItemFinder(), _FakeTree(clock, *_SCENE)
+
+	def numbers_read(item, tree_id="id"):
+		tree.numbers_read = []
+		try:
+			rows = finder._shown_rows(tree, tree_id, item)
+			assert items.recorded_item_path(rows, item) == (r"*\Car\Wheel" if item == 6 else r"*\Truck")
+		except RuntimeError as error:
+			assert "not all read" in str(error)
+		return tree.numbers_read
+
+	# The first row is read to know if the tree changed since the last time
+	in_three_times = [[0, 0, 1, 2], [0, 3, 4, 5], [0, 6]]
+	assert [numbers_read(6) for _ in range(3)] == in_three_times
+	assert [numbers_read(6), numbers_read(2)] == [[5, 4, 0], [1, 0]]  # the item and its ancestors
+	assert numbers_read(6, "other id") == [0, 0, 1, 2]
+	assert [numbers_read(6) for _ in range(3)] == in_three_times
+	tree.rows[4] = tree.rows[4]._replace(text="Lorry")
+	assert numbers_read(6) == [5, 4, 0, 0, 1, 2]
+	tree.rows[4] = tree.rows[4]._replace(text="Car")
+	assert [numbers_read(6) for _ in range(2)] == in_three_times[1:]
+	clock[0] += 30
+	assert numbers_read(6) == [5, 4, 0]  # the reading lasted 0.875 s: the rows are kept during 44 s
+	clock[0] += 30
+	assert numbers_read(6) == [0, 0, 1, 2]
+
+
 # ------------------------------------------ Qt server ------------------------------------------
 
 class _FakeServer:

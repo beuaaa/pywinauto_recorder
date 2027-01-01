@@ -535,7 +535,7 @@ class UIABackend(Backend):
 		# The rows of a tree of Qt are elements of the tree without hierarchy: the Recorder records the tree, and the path
 		# of the row in the tree with item= (see qt_trees)
 		wrapper = self.from_point(x, y)
-		tree_info = None if wrapper is None else self._qt_items.tree_of_row(wrapper.element_info)
+		tree_info = None if wrapper is None else self._qt_items.find(wrapper.element_info, x, y)
 		return wrapper if tree_info is None else self.wrap(tree_info)
 
 	def item_from_point(self, wrapper, x, y):

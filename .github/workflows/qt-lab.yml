@@ -8,21 +8,27 @@ permissions:
 jobs:
   qt:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        python-version: ["3.8", "3.10", "3.11", "3.12", "3.13", "3.14"]
         include:
-        - { python: "3.11", pyside: "6.5.3" }
-        - { python: "3.8", pyside: "6.6.3.1" }
-        - { python: "3.13", pyside: "6.12.1" }
+        - python-version: "3.11"
+          pyside6-version: "==6.5.3"
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
-        python-version: ${{ matrix.python }}
+        python-version: ${{ matrix.python-version }}
     - run: |
         python -m pip install -q --upgrade pip
-        pip install -q -e . pytest "PySide6-Essentials==${{ matrix.pyside }}"
+        pip install -q -e ".[dev]" "PySide6-Essentials${{ matrix.pyside6-version }}"
+        pip list | findstr /i "pyside pywinauto pywin32 comtypes injectlib"
+    - name: Other tests
+      run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -q
     - name: Qt tests
-      run: python lab/variants.py
+      if: always()
+      run: |
+        python -m pytest -c tests/pytest.ini tests/tests_qt.py -v --durations=5
+        python -m pytest -c tests/pytest.ini tests/tests_qt.py -q

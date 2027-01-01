@@ -37,12 +37,15 @@ Row.__doc__ = """
 A row of a tree: the text of its first cell, the sides of this cell in pixels of the screen, and its state. The left side
 depends on the level of the item: the cell begins after the indentation and the button that expands the item."""
 
-_ITEM_PATH_LIFETIME = 1.0
-"""The time in seconds during which the item path of the row under the mouse cursor is not checked again."""
+_ITEM_LIFETIME = 1.0
+"""The time in seconds during which the item under the mouse cursor, or its item path, is not read again."""
+_READING_TIME = 0.3
+"""The maximum duration, in seconds, of the reading of the rows of a tree in a loop of the Recorder."""
 _ROWS_LIFETIME = 10.0
-"""The time in seconds after which the Recorder reads the rows of a tree again, even if the tree looks the same."""
-_MAX_RECORDED_ROWS = 2000
-"""The Recorder does not read the rows of a larger tree, which lasts about a second: it records their elements."""
+"""
+The time in seconds after which the Recorder reads the rows of a tree again, even if the tree looks the same. It is at
+least 50 times the duration of their reading.
+"""
 
 _DISPLAY_TIMEOUT = 2.0
 """The maximum duration, in seconds, of the wait for the display of an item whose ancestors have just been expanded."""
@@ -215,33 +218,76 @@ class _DisplayedTree(object):
 		return view
 
 
+class _Reading(object):
+	"""
+	The rows of a tree read by the Recorder, in several times if the tree is large or if the application is busy: a row is
+	read in 0.3 to 0.7 ms, but an application that displays images without pause only answers between 2 images.
+	"""
+
+	def __init__(self, tree_id, count, left):
+		self.key = (tree_id, count, left)
+		"""The runtime id of the tree, its number of rows, and the left side of its first row."""
+		self.rows = []
+		self._duration = 0.0
+		self._end = time.monotonic()
+
+	def is_recent(self):
+		"""Returns False if the rows must be read again, even if the tree looks the same."""
+		return time.monotonic() - self._end < max(_ROWS_LIFETIME, 50 * self._duration)
+
+	def read(self, tree):
+		"""
+		Reads the next rows of the tree, during _READING_TIME at most.
+
+		:raises RuntimeError: if the rows are not all read after this time
+		"""
+		start = time.monotonic()
+		try:
+			while len(self.rows) < self.key[1]:
+				if time.monotonic() - start > _READING_TIME:
+					raise RuntimeError("The rows of the tree are not all read.")
+				self.rows.append(tree.row(len(self.rows)))
+		finally:
+			self._end = time.monotonic()
+			self._duration += self._end - start
+
+
 class ItemFinder(object):
 	"""
 	Finds the item of a tree of Qt under the mouse cursor, for the Recorder and for its tooltip.
 
-	The hierarchy of an item needs all the rows. Reading a row lasts from 0.3 to 0.7 ms, and the application keeps about
-	200 bytes for each row read until its end, with Qt 6.5: the rows are read again only when the tree changed (see
-	ShownRows.still_shows), or after _ROWS_LIFETIME.
+	The hierarchy of an item needs all the rows. They are read again only when the tree changed (see
+	ShownRows.still_shows), or after a while: with Qt 6.5, an application keeps about 200 bytes in memory for each row read.
 	"""
 
 	def __init__(self):
-		self._rows = None
-		"""The rows of the last tree: (runtime id of the tree, time, ShownRows)."""
+		self._reading = None
+		"""The _Reading of the last tree, and its ShownRows, or None if its rows are not all read."""
 		self._path = None
-		"""The last item path: ((runtime id of the tree, number of the row, text), time, item path)."""
+		"""The last item path: ((runtime id of the tree, number of the row, text, left side), time, item path)."""
+		self._last = None
+		"""The last item given by find: ((x, y), time, element_info of the tree, ItemAtPoint)."""
 
-	def tree_of_row(self, element_info):
+	def find(self, element_info, x, y):
 		"""
-		Returns the element_info of the tree that displays a row, or None if the element is not a row that item= can
-		designate: it is not in the first column of a tree of Qt, or the hierarchy of the rows is unknown.
+		Returns the element_info of the tree that displays the row under the mouse cursor.
+
+		:param element_info: The element_info of the element at the point
+		:return: None if the element is not a row that item= can designate: it is not in the first column of a tree of Qt,
+			or the hierarchy of the rows is unknown, or not read yet
 		"""
+		self._last = None
 		try:
 			if element_info.control_type != 'TreeItem' or element_info.framework_id != 'Qt':
 				return None
 			tree_info = element_info.parent
-			return None if self._item(tree_info, element_info) is None else tree_info
+			item = self._item(tree_info, element_info, x)
 		except Exception:
-			return None  # the element vanished, or its application is busy
+			return None  # the element vanished, its rows are not all read, or its application is busy
+		if item is None:
+			return None
+		self._last = ((x, y), time.monotonic(), tree_info, item)
+		return tree_info
 
 	def item_at(self, tree_info, x, y):
 		"""
@@ -250,6 +296,10 @@ class ItemFinder(object):
 		:param tree_info: The element_info of the tree, or of another element
 		:return: The ItemAtPoint, or None if there is no item of a tree of Qt at this point
 		"""
+		if self._last is not None:
+			position, last_time, last_tree_info, item = self._last
+			if position == (x, y) and last_tree_info is tree_info and time.monotonic() - last_time < _ITEM_LIFETIME:
+				return item
 		try:
 			if not is_qt_tree(tree_info):
 				return None
@@ -260,46 +310,54 @@ class ItemFinder(object):
 		except Exception:
 			return None
 
-	def _item(self, tree_info, element_info, x=None):
+	def _item(self, tree_info, element_info, x):
 		"""Returns the ItemAtPoint of a cell of a tree, or None if the cell is not in the first column."""
 		cell = element_info.element.BuildUpdatedCache(_cache_request(
 			'Name', 'BoundingRectangle', 'GridItemRow', 'GridItemColumn', 'IsGridItemPatternAvailable',
 			'IsTogglePatternAvailable'))
 		has_position, number, column, has_check_box = (cell.GetCachedPropertyValue(_property_id(name)) for name in (
 			'IsGridItemPatternAvailable', 'GridItemRow', 'GridItemColumn', 'IsTogglePatternAvailable'))
-		if not has_position or column != 0:
+		if not has_position or column != 0 or number < 0:
 			return None
 		row = cell.CachedBoundingRectangle
 		path = self._item_path(tree_info, number, cell.CachedName or '', row.left)
 		# The button that expands the item is on the left of the cell, and its check box at the beginning of the cell
 		text_side = row.left + (row.bottom - row.top) * 1.5 if has_check_box else row.left
-		return ItemAtPoint(path, _intersection(row, tree_info.rectangle), x is not None and x < text_side)
+		return ItemAtPoint(path, _intersection(row, tree_info.rectangle), x < text_side)
 
 	def _item_path(self, tree_info, number, text, left):
-		"""Returns the item path of a row, checked again after _ITEM_PATH_LIFETIME only (see recorded_item_path)."""
+		"""Returns the item path of a row, checked again after _ITEM_LIFETIME only (see recorded_item_path)."""
 		tree_id = tree_info.runtime_id
 		key, now = (tree_id, number, text, left), time.monotonic()
 		if self._path is not None:
 			cached_key, cached_time, path = self._path
-			if cached_key == key and now - cached_time < _ITEM_PATH_LIFETIME:
+			if cached_key == key and now - cached_time < _ITEM_LIFETIME:
 				return path
-		rows = self._shown_rows(_DisplayedTree(tree_info), tree_id, number + 1, now)
+		rows = self._shown_rows(_DisplayedTree(tree_info), tree_id, number + 1)
 		if (rows.text(number + 1), rows.row(number + 1).left) != (text, left):
 			raise RuntimeError("The tree is changing.")
 		path = recorded_item_path(rows, number + 1)
-		self._path = (key, now, path)
+		self._path = (key, time.monotonic(), path)
 		return path
 
-	def _shown_rows(self, tree, tree_id, item, now):
-		"""Returns the rows of a tree: the last ones read if the tree did not change."""
-		if self._rows is not None:
-			rows_id, rows_time, rows = self._rows
-			if rows_id == tree_id and now - rows_time < _ROWS_LIFETIME and rows.still_shows(tree, item):
-				return rows
-		if tree.count() > _MAX_RECORDED_ROWS:
-			raise RuntimeError("The tree has too many rows.")
-		rows = tree.rows()
-		self._rows = (tree_id, now, rows)
+	def _shown_rows(self, tree, tree_id, item):
+		"""
+		Returns the rows of a tree: the last ones read if the tree did not change.
+
+		:raises RuntimeError: if the rows are not all read: the next call will read the following ones
+		"""
+		reading, rows = self._reading or (None, None)
+		is_recent = reading is not None and reading.key[0] == tree_id and reading.is_recent()
+		if is_recent and rows is not None and rows.still_shows(tree, item):
+			return rows
+		count = tree.count()
+		key = (tree_id, count, tree.row(0).left if count else None)
+		if not is_recent or rows is not None or reading.key != key:
+			reading = _Reading(*key)
+			self._reading = (reading, None)
+		reading.read(tree)
+		rows = ShownRows(reading.rows, tree.element_info.rectangle.left)
+		self._reading = (reading, rows)
 		return rows
 
 
