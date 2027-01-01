@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete)
+# Experiments on a Windows runner (branch to delete): the executable
 name: Qt lab
 on:
   push:
@@ -6,29 +6,23 @@ on:
 permissions:
   contents: read
 jobs:
-  qt:
+  exe:
     runs-on: windows-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.8", "3.10", "3.11", "3.12", "3.13", "3.14"]
-        include:
-        - python-version: "3.11"
-          pyside6-version: "==6.5.3"
+    timeout-minutes: 90
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
-        python-version: ${{ matrix.python-version }}
-    - run: |
-        python -m pip install -q --upgrade pip
-        pip install -q -e ".[dev]" "PySide6-Essentials${{ matrix.pyside6-version }}"
-        pip list | findstr /i "pyside pywinauto pywin32 comtypes injectlib"
-    - name: Other tests
-      run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -q
-    - name: Qt tests
-      if: always()
+        python-version: "3.12"
+    - name: Build
+      shell: cmd
       run: |
-        python -m pytest -c tests/pytest.ini tests/tests_qt.py -v --durations=5
-        python -m pytest -c tests/pytest.ini tests/tests_qt.py -q
+        set BUILD_PYTHON=python
+        call bin\Make_ALL.bat < nul
+        dir bin
+        dir bin\pywinauto_recorder.dist\pywinauto_recorder bin\pywinauto_recorder.dist\pywinauto_recorder\qt6
+        certutil -hashfile bin\pywinauto_recorder.dist\pywinauto_recorder\qt6\qt6_srv.dll SHA256
+    - name: Replay a script with the executable
+      run: |
+        pip install -q PySide6-Essentials
+        python lab/replay_with_exe.py bin/pywinauto_recorder.dist/pywinauto_recorder.exe
