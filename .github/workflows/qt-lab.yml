@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete): the executable
+# Experiments on a Windows runner (branch to delete): a script of measures
 name: Qt lab
 on:
   push:
@@ -6,29 +6,23 @@ on:
 permissions:
   contents: read
 jobs:
-  exe:
+  measure:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - python-version: "3.8"
+        - python-version: "3.11"
+          pyside6-version: "==6.5.3"
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
-        python-version: "3.12"
-    - name: Build
-      shell: cmd
-      run: |
-        set BUILD_PYTHON=python
-        call bin\Make_ALL.bat < nul
-    - name: What the installer installs
-      shell: pwsh
-      run: |
-        Start-Process -Wait bin\Pywinauto_recorder_installer.exe -ArgumentList "/S"
-        $folder = "$env:LOCALAPPDATA\Programs\Pywinauto recorder"
-        Get-ChildItem $folder | Select-Object Name, Length | Format-Table
-        Get-ChildItem "$folder\pywinauto_recorder\qt6" | Select-Object Name, Length | Format-Table
-        (Get-FileHash "$folder\pywinauto_recorder\qt6\qt6_srv.dll").Hash
-    - name: Replay a script with the installed executable
-      shell: pwsh
-      run: |
-        pip install -q PySide6-Essentials
-        python lab/replay_with_exe.py "$env:LOCALAPPDATA\Programs\Pywinauto recorder\pywinauto_recorder.exe"
+        python-version: ${{ matrix.python-version }}
+    - run: |
+        python -m pip install -q --upgrade pip
+        pip install -q -e . "PySide6-Essentials${{ matrix.pyside6-version }}"
+    - name: Measure
+      run: python lab/run_measure.py
