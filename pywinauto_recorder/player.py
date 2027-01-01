@@ -54,15 +54,19 @@ class PywinautoRecorderException(Exception):
 
 
 class FailedSearch(PywinautoRecorderException):
-	"""FailedSearch is a subclass of *PywinautoRecorderException* that is raised when a search for a control fails."""
+	"""
+	FailedSearch is a subclass of *PywinautoRecorderException* that is raised when a search for a control fails.
+
+	The attribute 'not_found' is the full path, or the item path, that designates nothing, or None if the search failed for
+	another reason, like several elements with the same path.
+	"""
 
 	def __init__(self, message="", not_found=None):
 		"""
 		Creates a FailedSearch.
 
 		:param message: The message of the exception
-		:param not_found: The full path, or the item path, that designates nothing, or None if the search failed for
-			another reason, like several elements with the same path
+		:param not_found: The full path, or the item path, that designates nothing, or None
 		"""
 		super().__init__(message)
 		self.not_found = not_found

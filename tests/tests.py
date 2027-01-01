@@ -1,3 +1,4 @@
+import ast
 import builtins
 import contextlib
 import ctypes
@@ -2465,6 +2466,10 @@ PAINT, NOTEPAD = "Untitled - Paint||Window", "Untitled - Notepad||Window"
 	# Entries without type
 	([PAINT], "*->tools->Fill||%(0,0)", [PAINT], "*->Tools->Fill||%(0,0)"),
 	([PAINT], "*->Tools->fill||%(0,0)", [PAINT], "*->Tools->Fill||%(0,0)"),
+	# A level added: '*' replaces it, unless the path has an index, which depends on the elements that match the path
+	([PAINT], "||Pane->Fill||Button", [PAINT], "||Pane->*->Fill||Button"),
+	([PAINT], "||Custom->||Pane->RegEx: .*||Edit#[0,1]",
+	 [PAINT], "||Custom->Resize and Skew||Window->||Pane->RegEx: .*||Edit#[0,1]"),
 	# Without window
 	([], "*->Pencl||Button", [], "*->Pencil||Button"),
 	([], PAINT + "->||Pane->Tool||Group->Fill||Button", [], PAINT + "->||Pane->Tools||Group->Fill||Button"),
@@ -2528,6 +2533,9 @@ def test_several_suggested_corrections(changed_applications):
 		"Several elements are close to it. In the script:",
 		'- replace "*->Color||Group" with "*->Color 1||Group" and replace "Edits||Button" with "Edit||Button"',
 		'- replace "*->Color||Group" with "*->Color 2||Group" and replace "Edits||Button" with "Edit||Button"']
+	assert _suggestion([PAINT], "||Pane->Edit||Button").splitlines() == [
+		'Several elements are close to it. In the script, replace "||Pane->Edit||Button" with:',
+		'- "||Pane->Color 1||Group->Edit||Button"', '- "||Pane->Color 2||Group->Edit||Button"']
 	# The same element twice: the operator [] designates one of them
 	lines = _suggestion([PAINT], "*->Edits||Button").splitlines()
 	assert lines[0] == 'Suggestion: in the script, replace "*->Edits||Button" with "*->Edit||Button".'
@@ -2650,9 +2658,11 @@ def test_the_suggestion_of_an_item_of_a_menu(changed_applications, monkeypatch):
 		with UIPath(NOTEPAD), pytest.raises(FailedSearch) as e:
 			player.menu_click(menu_path, timeout=0.01)
 		assert str(e.value).splitlines()[1] == suggestion
-	_add_elements(changed_applications.root, {"File||Menu": {"Open...||MenuItem": {}, "Save as||MenuItem": {}}})
-	assert repair.menu_suggestion("*->Save As...||MenuItem", "File->Save As...", 1) == \
-		'Suggestion: in the script, replace "File->Save As..." with "File->Save as".'
+	_add_elements(changed_applications.root, {"File||Menu": {
+		"Open...\tCtrl+O||MenuItem": {}, "Save\tCtrl+S||MenuItem": {}, "Save As...\tCtrl+Shift+S||MenuItem": {}}})
+	for name, new_name in (("Save", r"Save\tCtrl+S"), ("Save as", r"Save As...\tCtrl+Shift+S")):
+		assert repair.menu_suggestion("*->" + name + "||MenuItem", "File->" + name, 1) == \
+			'Suggestion: in the script, replace "File->' + name + '" with "File->' + new_name + '".'
 
 
 def test_the_suggestions_with_the_backend_win32(win32_desktop, monkeypatch):
@@ -2674,7 +2684,7 @@ def test_the_suggestions_with_the_backend_win32(win32_desktop, monkeypatch):
 			 r'Suggestion: in the script, replace item=r"*\Carte réseau\WAN Miniport (IP)" with '
 			 r'item=r"*\Cartes réseau\WAN Miniport (IP)".'),
 			(["PC-DE-TEST", "MONITEURS"],
-			 "Suggestion: in the script, replace item=['PC-DE-TEST', 'MONITEURS'] with item=['PC-DE-TEST', 'Moniteurs']."),
+			 'Suggestion: in the script, replace item=["PC-DE-TEST", "MONITEURS"] with item=["PC-DE-TEST", "Moniteurs"].'),
 			(r"*\Claviers\Clavier standard",
 			 "'Claviers' is not found in '*', whose items are: 'Cartes réseau', 'Moniteurs', 'Processeurs', 'Caché'."),
 			("Mon PC", "'Mon PC' is not found in the first level of the tree, whose items are: 'PC-DE-TEST'."),
@@ -2734,8 +2744,22 @@ def test_all_the_elements_are_only_read_if_the_application_is_fast(
 	assert ("with \"*->Text editor||Document\"" in _suggestion([NOTEPAD], "Text Editor||Edit")) == (name is not None)
 
 
+@pytest.mark.parametrize("text, string", [
+	("*->Save As...||Button", '"*->Save As...||Button"'),
+	("D:\\a\\b \"c\" 'd'\t||Text", '"D:\\\\a\\\\b \\"c\\" \'d\'\\t||Text"'),
+	("Propriétés\xa0:||Text", '"Propriétés\\xa0:||Text"'),
+])
+def test_the_strings_of_the_suggestions(text, string):
+	"""Tests that the message gives the paths as strings that can be copied in a script."""
+	assert repair._in_script(text) == string
+	assert ast.literal_eval(string) == text
+	for item in ("*\\" + text, ["*", text], "*\\Scene\\"):
+		assert ast.literal_eval(repair._item_in_script(item)[len("item="):]) == item
+
+
 @pytest.mark.parametrize("old_name, new_name, minimum, maximum", [
 	("Save", "Save", 1.0, 1.0),
+	("Save", "Save\tCtrl+S", 0.99, 0.99),
 	("Save As...", "Save as", 0.95, 0.95),
 	("Resize", "Resize and skew", 0.9, 0.9),
 	("Skew", "Resize and skew", 0.8, 0.8),

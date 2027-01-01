@@ -39,7 +39,7 @@ _QUICK_SEARCH_DURATION = 3.0
 The maximum duration, in seconds, of the searches of the elements that have the same type or the same name, to read then
 all the elements of the windows: they are much more numerous, and this reading cannot be interrupted.
 """
-_MAX_CANDIDATES = 200
+_MAX_CANDIDATES = 100
 """The maximum number of elements whose path is read: the ones whose name is the closest."""
 _MAX_CHECKS = 8
 """The maximum number of corrected paths searched with the Player."""
@@ -55,11 +55,12 @@ _MAX_NAME_LENGTH, _MAX_TEXT_LENGTH = 50, 1000
 
 _MINIMUM_SIMILARITY = 0.75
 """The part of the letters in common below which two names are unrelated, like 'Name' and 'Surname'."""
-_SAME_WORDS, _SAME_BEGINNING, _ONE_IN_THE_OTHER, _SAME_APPLICATION, _OTHER_NUMBERS = 0.95, 0.9, 0.8, 0.7, 0.6
+_OTHER_SHORTCUT, _SAME_WORDS, _SAME_BEGINNING, _ONE_IN_THE_OTHER, _SAME_APPLICATION, _OTHER_NUMBERS = \
+	0.99, 0.95, 0.9, 0.8, 0.7, 0.6
 """
-The similarity of two names that have the same words, or when one begins with the words of the other one, or contains
-them, the one of two titles of windows that have the same application, and the one of two names that only differ by their
-numbers.
+The similarity of two names that only differ by the keyboard shortcut of a menu item, or that have the same words, or when
+one begins with the words of the other one, or contains them, the one of two titles of windows that have the same
+application, and the one of two names that only differ by their numbers.
 """
 
 _UNRELATED_NAME, _NAME_ADDED, _OTHER_TYPE = 2.5, 1.5, 1.5
@@ -131,6 +132,8 @@ def name_similarity(old_name, new_name):
 		return 1.0
 	if max(len(old_name), len(new_name)) > _MAX_TEXT_LENGTH:
 		return 0.0
+	if old_name.partition('\t')[0] == new_name.partition('\t')[0] != '':
+		return _OTHER_SHORTCUT  # a tab separates them in the menus of win32: 'Save As...\tCtrl+Shift+S'
 	old_words, new_words = _words(old_name), _words(new_name)
 	if not old_words or not new_words:
 		return 0.0
@@ -392,6 +395,14 @@ class _Correction(object):
 		return replacements
 
 
+def _found_elements(search, *args, **criteria):
+	"""Returns the elements given by a search, or [] if their type does not exist, like 'Buton': pywinauto raises KeyError."""
+	try:
+		return search(*args, **criteria)
+	except KeyError:
+		return []
+
+
 class _SearchedPath(object):
 	"""A path that designates nothing: the search of its correction."""
 
@@ -410,7 +421,7 @@ class _SearchedPath(object):
 	def _find(self, path, **criteria):
 		"""Returns the element_info objects that the Player finds with a path."""
 		self._clock.check()
-		return [wrapper.element_info for wrapper in core.find_elements(path, **criteria)]
+		return [wrapper.element_info for wrapper in _found_elements(core.find_elements, path, **criteria)]
 
 	def _path(self, texts):
 		return core.add_backend_prefix(core.path_separator.join(texts), self.backend_name)
@@ -465,8 +476,8 @@ class _SearchedPath(object):
 		for window in windows:
 			for criteria in searches:
 				self._clock.check()
-				elements = [window.element_info] if len(self.entries) == 1 else self._backend.find_elements(
-					parent=window, top_level_only=False, **criteria)
+				elements = [window.element_info] if len(self.entries) == 1 else _found_elements(
+					self._backend.find_elements, parent=window, top_level_only=False, **criteria)
 				for info in elements:
 					self._clock.check()
 					cost = self._cost_of_element(info, **criteria)
@@ -555,11 +566,14 @@ class _SearchedPath(object):
 		return len(found) if any(other == info for other in found) else 0
 
 	def _checked_correction(self, alignment, element_entries, info):
-		"""Returns the _Correction that makes the searched path designate an element, and the number of elements found."""
-		correction = self._correction(alignment, element_entries, False)
+		"""
+		Returns the _Correction that makes the searched path designate an element, and the number of elements found. '*'
+		replaces the entries added, unless it designates other elements too: it would change the meaning of an index.
+		"""
+		correction = self._correction(alignment, element_entries, with_added_entries=self.has_index())
 		n_found = self._designates(correction, info)
 		if n_found > 1 and any(alignment.added) and not self.has_index():
-			correction = self._correction(alignment, element_entries, True)
+			correction = self._correction(alignment, element_entries, with_added_entries=True)
 			n_found = self._designates(correction, info)
 		if n_found == 1:
 			correction.with_regex = self._correction_with_regex(correction, element_entries[0], info)
@@ -654,25 +668,32 @@ class _SearchedPath(object):
 
 # ------------------------------------------------ what the message suggests ------------------------------------------------
 
+def _escaped(text):
+	"""Returns a text whose special characters, like a tab or a no-break space, are escaped as in a string of a script."""
+	return ''.join(repr(character)[1:-1] for character in text)
+
+
 def _in_script(path):
-	"""Returns a path as a script gives it: between quotes, with the special characters escaped."""
-	return repr(path) if '"' in path or '\\' in path or not path.isprintable() else '"' + path + '"'
+	"""Returns a path as the scripts of the Recorder give it: between quotation marks."""
+	return '"' + _escaped(path).replace('"', '\\"') + '"'
 
 
 def _item_in_script(item):
 	"""Returns an item path as a script gives it: a raw string like in the documentation, if possible, or a list."""
-	if not isinstance(item, str) or '"' in item or item.endswith('\\') or not item.isprintable():
-		return 'item=' + repr(item)
+	if not isinstance(item, str):
+		return 'item=[' + ', '.join(_in_script(level) for level in item) + ']'
+	if '"' in item or item.endswith('\\') or not item.isprintable():
+		return 'item=' + _in_script(item)
 	return 'item=r"' + item + '"'
 
 
 def _list_of_names(names, searched_name):
 	"""Returns names separated by commas: only the closest ones to the searched name if there are many."""
 	texts = [name if len(name) <= _MAX_NAME_LENGTH else name[:_MAX_NAME_LENGTH] + "..." for name in names]
-	if len(texts) <= _MAX_NAMES:
-		return ", ".join("'" + text + "'" for text in texts)
-	texts = difflib.get_close_matches(searched_name, texts, _MAX_NAMES, 0.0)
-	return ", ".join("'" + text + "'" for text in texts) + " and " + str(len(names) - len(texts)) + " others"
+	if len(names) > _MAX_NAMES:
+		texts = difflib.get_close_matches(searched_name, texts, _MAX_NAMES, 0.0)
+	n_others = len(names) - len(texts)
+	return ", ".join("'" + _escaped(text) + "'" for text in texts) + (" and " + str(n_others) + " others" if n_others else "")
 
 
 def _replacements_text(replacements):
@@ -788,18 +809,17 @@ def menu_suggestion(full_path, menu_path, index):
 	"""
 	def suggestion(clock):
 		searched = _SearchedPath(full_path, clock)
+		menu_names = menu_path.split(core.path_separator)
 		paths = []
 		for correction, _ in searched.corrections():
-			new_beginning = correction.changes[-1][1]
-			if new_beginning:
-				names = menu_path.split(core.path_separator)
-				names[index] = core.get_entry(new_beginning)[0]
-				paths.append(_in_script(core.path_separator.join(names)))
+			new_name, new_type, _, _ = core.get_entry(correction.changes[-1][1] or '')
+			if new_type == searched.entries[-1].type:  # menu_click only finds the elements of the type MenuItem
+				new_names = menu_names[:index] + [new_name] + menu_names[index + 1:]
+				paths.append(_in_script(core.path_separator.join(new_names)))
 		if paths:
 			return "Suggestion: in the script, replace " + _in_script(menu_path) + " with " + " or ".join(paths) + "."
 		names = searched.names_at(-1)
-		searched_name = menu_path.split(core.path_separator)[index]
-		return "The menu items found are: " + _list_of_names(names, searched_name) + "." if names else ""
+		return "The menu items found are: " + _list_of_names(names, menu_names[index]) + "." if names else ""
 
 	return _with_time_limit(suggestion)
 

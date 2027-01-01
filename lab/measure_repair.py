@@ -76,6 +76,10 @@ def notepad():
         message([window], "*->Fichier||MenuItem")
         message([window], "*->Settings||Button")
         message(["Solitaire||Window"], "*->New game||Button")
+        message([window], "*->Text Editor||Edti")
+        message([window], "||Edti")
+        message([window], "*->Blah||Edti")
+        message([window], "*->Application||Barre->File||MenuItem")
         message([window + "->Save as||Window"], "*->Save||Button")
         with UIPath(window):
             find().set_focus()
@@ -109,6 +113,8 @@ def paint():
         message([window], "*->Shapes||Group->Size||Button")
         message([window], "*->Using Line tool on Canvas||Group")
         message([window], "*->Brush||Button")
+        message([window], "*->Size||Buton")
+        message([window], "*->Shapes||Group->Crop||Buton")
         message([window], "*->Eraser tool||Button")
     finally:
         process.kill()
@@ -139,7 +145,7 @@ window.setCentralWidget(area)
 window.show()
 app.exec()
 '''
-    for n in (1000, 5000, 20000):
+    for n in (1000, 5000):
         process = subprocess.Popen([sys.executable, "-c", code, str(n)])
         try:
             deadline = time.time() + 60
@@ -183,8 +189,26 @@ def explorer():
         message([path], "*->Blah||Button")
 
 
+def qt_app():
+    print("\n================ tests/qt_app.py")
+    process = subprocess.Popen([sys.executable, "tests/qt_app.py"])
+    time.sleep(6)
+    try:
+        window = "Qt test application||Window"
+        tree(window)
+        message([window], "Explorer->||Tre")
+        message([window], "Explorer->||List")
+        message([window, "Explorer||Dock"], "||Tree")
+        message([window, "Exploreur||Window"], "||Tree")
+        message([window, "||Window"], "||Tree")
+        message([window], "||Tree->Alph||TreeItem")
+        message([window], "||Tree->Alpha||DataItem")
+    finally:
+        process.kill()
+
+
 PlayerSettings.repair_mode = RepairMode.suggest
-for function in (notepad, paint, many_widgets, explorer):
+for function in (notepad, paint, many_widgets, qt_app):
     try:
         function()
     except Exception as error:
