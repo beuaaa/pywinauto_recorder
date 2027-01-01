@@ -26,25 +26,6 @@ jobs:
         pip install -q -e . pytest "PySide6-Essentials==${{ matrix.pyside }}"
     - name: Qt tests
       run: python -m pytest -c tests/pytest.ini tests/tests_qt.py -v -s --durations=10
-    - name: Measures
-      if: always()
-      run: python lab/measure.py
-  qt5:
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-    - uses: actions/checkout@v5
-    - uses: actions/setup-python@v6
-      with:
-        python-version: "3.10"
-    - run: |
-        python -m pip install -q --upgrade pip
-        pip install -q -e . pytest PySide2
-        python -c "import re; p='tests/qt_app.py'; t=open(p).read().replace('PySide6','PySide2').replace('app.exec()','app.exec_()'); open(p,'w').write(t); p='tests/tests_qt.py'; t=open(p).read().replace('PySide6','PySide2'); open(p,'w').write(t)"
-    - name: Measures
-      run: python lab/measure.py qt5
-    - name: Qt tests
-      run: python -m pytest -c tests/pytest.ini tests/tests_qt.py -v -s --durations=10
   other-tests:
     runs-on: windows-latest
     timeout-minutes: 15

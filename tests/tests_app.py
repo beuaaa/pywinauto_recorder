@@ -3491,6 +3491,43 @@ def test_process_events_click_on_an_item():
 		recorder.ClickEvent("left", 1, _TREE_VIEW_PATH, (200 - 210) / 59, 0.0, 1.1, _KEYBOARD)]
 
 
+def test_process_events_click_on_an_item_of_a_tree_found_without_item():
+	"""
+	Tests the item of a click when the mouse moved quickly from the empty part of a tree to an item: the last element event
+	before the press is the tree, without item. The item is found after the press. An item found before the press is kept.
+	"""
+	tree_view = _Rectangle((120, 160, 880, 680))
+	without_item = recorder.ElementEvent(None, tree_view, _TREE_VIEW_PATH)
+	with_item = recorder.ElementEvent(None, tree_view, _TREE_VIEW_PATH, _KEYBOARD)
+	for before, after in ((without_item, with_item), (with_item, without_item)):
+		events = [_move(200, 600), before, _move(200, 208), _button("down"), after, _button("up", 1.1)]
+		recorder._process_events(events)
+		assert [e.item for e in events if isinstance(e, recorder.ClickEvent)] == [_KEYBOARD]
+
+
+def test_script_of_a_drag_and_drop_of_items(default_mouse_thresholds):
+	"""
+	Tests the script of a drag and drop from an item to another one, item1= and item2=, and to an element without item.
+	The positions are in the items.
+	"""
+	monitors = backends.ItemAtPoint(r"*\Moniteurs", _Rectangle((150, 180, 230, 196)), False)
+	tree_view = _Rectangle((120, 160, 880, 680))
+	events = [
+		_move(200, 188), recorder.ElementEvent(None, tree_view, _TREE_VIEW_PATH, monitors), _button("down"),
+		_move(230, 208), recorder.ElementEvent(None, tree_view, _TREE_VIEW_PATH, _KEYBOARD), _button("up", 2.0)]
+	recorder._process_events(events)
+	event, = [event for event in events if isinstance(event, recorder.DragAndDropEvent)]
+	assert event == recorder.DragAndDropEvent(
+		_TREE_VIEW_PATH, 10 / 39, 0.0, _TREE_VIEW_PATH, 20 / 59, 0.0, monitors, _KEYBOARD)
+	script = recorder._get_script([event, recorder.DragAndDropEvent(
+		_TREE_VIEW_PATH, 0.0, 0.0, "win32::Gestionnaire de périphériques||MMCMainFrame->||MDIClient", 0.0, 0.0, monitors)])
+	assert script.endswith(
+		'\n\nwith UIPath(u"Gestionnaire de périphériques||MMCMainFrame", backend="win32"):\n'
+		'\tdrag_and_drop(u"||MDIClient->||MMCChildFrm->||TreeView", u"||MDIClient->||MMCChildFrm->||TreeView", '
+		'item1=r"*\\Moniteurs", item2=r"*\\Claviers\\Clavier PS/2 standard")\n'
+		'\tdrag_and_drop(u"||MDIClient->||MMCChildFrm->||TreeView", u"||MDIClient", item1=r"*\\Moniteurs")\n')
+
+
 def test_script_of_a_recording_with_the_backend_win32():
 	"""
 	Tests the script of a recording with the backend win32: the UIPath block of its window has backend="win32", the

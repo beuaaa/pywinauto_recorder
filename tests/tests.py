@@ -1970,8 +1970,14 @@ def test_parse_item_path():
 	levels = backends.parse_item_path(r"*\Cartes réseau\RegEx: Intel.*#[1]")
 	assert [(text, pattern is not None, index) for text, pattern, index in levels] == \
 		[("*", False, None), ("Cartes réseau", False, None), ("RegEx: Intel.*", True, 1)]
-	with pytest.raises(ValueError, match="is not a non-empty string"):
-		backends.parse_item_path("")
+	# A level of a list can have a backslash, and an item can have a text on several lines
+	levels = backends.parse_item_path(["*", "a\\b", r"RegEx: \d+$", "1\n2#[3]", ""])
+	assert [(text, pattern and pattern.pattern, index) for text, pattern, index in levels] == \
+		[("*", None, None), ("a\\b", None, None), (r"RegEx: \d+$", r"\d+$", None), ("1\n2", None, 3), ("", None, None)]
+	assert backends.parse_item_path(("*", "a")) == backends.parse_item_path(r"*\a")
+	for item in ("", [], ["*", 1], None):
+		with pytest.raises(ValueError, match="is not a non-empty string, nor a non-empty list of strings"):
+			backends.parse_item_path(item)
 	with pytest.raises(ValueError, match="is not valid"):
 		backends.parse_item_path(r"*\RegEx: (")
 
@@ -1997,6 +2003,8 @@ def test_win32_find_items(win32_desktop):
 		assert player.find("*->||TreeView", item=r"*\Processeurs\Intel(R) Core(TM) i7-8650U").text() == \
 			"Intel(R) Core(TM) i7-8650U"
 		assert player.exists("*->||TreeView", item=r"*\Moniteurs").text() == "Moniteurs"
+		assert player.find("*->||TreeView", item=["*", "Cartes réseau", r"RegEx: Intel\(R\) "]).path == \
+			"PC-DE-TEST\\Cartes réseau\\Intel(R) Ethernet Connection I219-LM"
 	assert ("expand", "Processeurs") in win32_desktop.tree_events  # its children are created when it is expanded
 
 
@@ -2009,10 +2017,25 @@ def test_win32_items_not_found(win32_desktop, monkeypatch):
 		with pytest.raises(FailedSearch, match=r"No item found with the item path '\*\\Imprimantes'"):
 			player.find("*->||TreeView", item=r"*\Imprimantes", timeout=0.01)
 		assert player.exists("*->||TreeView", item=r"*\Imprimantes", timeout=0.01) is None
+		with pytest.raises(FailedSearch, match=r"No item found with the item path \['\*', 'Imprimantes'\] in the element"):
+			player.find("*->||TreeView", item=["*", "Imprimantes"], timeout=0.01)
 	with pytest.raises(ValueError, match="the element is a 'Button', not a 'TreeView'"):
 		player.find("Propriétés||Dialog->OK||Button", backend="win32", item="*")
 	with pytest.raises(ValueError, match="With the backend 'uia', the items of a tree are elements"):
 		backends.get_backend("uia").find_items(object(), "*")
+
+
+def test_find_an_item_of_an_element_of_the_cache_that_vanished(win32_desktop, monkeypatch):
+	"""Tests that an item is searched in the tree view that replaced the one of the cache of 'find'."""
+	monkeypatch.setattr(PlayerSettings, "use_cache", True)
+	player.find_cache_clear()
+	path = "Gestionnaire de périphériques||MMCMainFrame->*->||TreeView"
+	assert player.find(path, backend="win32").handle == 103
+	win32_desktop.windows[103].destroyed = True
+	win32_desktop.windows[102].children.remove(103)
+	win32_desktop.add(105, "", "SysTreeView32", "TreeView", 102, (120, 160, 880, 680))
+	win32_desktop.windows[105].tree_roots = [win32_desktop.tree_item("PC-DE-TEST")]
+	assert player.find(path, backend="win32", item="PC-DE-TEST").handle == 105
 
 
 def test_win32_click_on_an_item(win32_desktop, monkeypatch):
@@ -2506,6 +2529,16 @@ def test_drag_and_drop_sequence(monkeypatch):
 		("mouse at", (300, 100)),
 		("pause", pause),
 		player.MOUSEEVENTF_LEFTUP]
+
+
+def test_drag_and_drop_of_items(monkeypatch):
+	"""Tests that 'drag_and_drop' moves the mouse cursor to an item of its source, then to an item of its destination."""
+	_FakeMouse(monkeypatch, {})
+	items = []
+	monkeypatch.setattr(player, "move", lambda element_path, item=None, **kwargs: items.append((element_path, item)))
+	player.drag_and_drop("||Tree", "||Tree", duration=-1, item1=r"*\Camion", item2=["*", "Voiture"])
+	player.drag_and_drop("||Button", "||Pane", duration=-1)
+	assert items == [("||Tree", r"*\Camion"), ("||Tree", ["*", "Voiture"]), ("||Button", None), ("||Pane", None)]
 
 
 def test_drag_and_drop_moves_back_and_forth_on_the_path(monkeypatch):
