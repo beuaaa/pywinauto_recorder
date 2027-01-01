@@ -748,7 +748,8 @@ class Win32Backend(Backend):
 		found = []
 
 		def search(candidates, depth, texts):
-			for candidate, text in matching_items(levels[depth], candidates, [item.text() for item in candidates]):
+			candidate_texts = [candidate.text() for candidate in candidates]
+			for candidate, text in matching_items(levels[depth], candidates, candidate_texts):
 				if depth == len(levels) - 1:
 					found.append(Win32TreeItem(wrapper, candidate, ITEM_SEPARATOR.join(texts + [text])))
 				else:

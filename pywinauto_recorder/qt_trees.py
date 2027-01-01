@@ -41,6 +41,11 @@ _ITEM_LIFETIME = 1.0
 """The time in seconds during which the item under the mouse cursor, or its item path, is not read again."""
 _READING_TIME = 0.3
 """The maximum duration, in seconds, of the reading of the rows of a tree in a loop of the Recorder."""
+_MAX_READING_TIME = 3.0
+"""
+The maximum duration, in seconds, of the whole reading of the rows of a tree. The Player reads them for each click: the
+items of a tree that is slower to read are recorded as elements.
+"""
 _ROWS_LIFETIME = 10.0
 """
 The time in seconds after which the Recorder reads the rows of a tree again, even if the tree looks the same. It is at
@@ -145,7 +150,13 @@ class ShownRows(object):
 		return self._children[item]
 
 	def searched_children(self, item, unique):
-		"""Returns the children of an item that matches a level of an item path (see _search)."""
+		"""
+		Returns the children of an item that matches a level of an item path (see _search).
+
+		:param item: The item
+		:param unique: True if it is the only one that matches: see _ServerTree.searched_children
+		:raises _CollapsedItem: if the item is collapsed
+		"""
 		if item and self.row(item).state == _COLLAPSED:
 			raise _CollapsedItem(self.text(item))
 		return self.children(item)
@@ -239,8 +250,10 @@ class _Reading(object):
 		"""
 		Reads the next rows of the tree, during _READING_TIME at most.
 
-		:raises RuntimeError: if the rows are not all read after this time
+		:raises RuntimeError: if the rows are not all read after this time, or if they are too long to read
 		"""
+		if self._duration > _MAX_READING_TIME:
+			raise RuntimeError("The rows of the tree are too long to read.")
 		start = time.monotonic()
 		try:
 			while len(self.rows) < self.key[1]:
@@ -270,11 +283,13 @@ class ItemFinder(object):
 
 	def find(self, element_info, x, y):
 		"""
-		Returns the element_info of the tree that displays the row under the mouse cursor.
+		Finds the tree that displays the row under the mouse cursor.
 
-		:param element_info: The element_info of the element at the point
-		:return: None if the element is not a row that item= can designate: it is not in the first column of a tree of Qt,
-			or the hierarchy of the rows is unknown, or not read yet
+		:param element_info: The element_info of the element under the mouse cursor
+		:param x: The x coordinate of the mouse cursor, in pixels of the screen
+		:param y: The y coordinate of the mouse cursor, in pixels of the screen
+		:return: The element_info of the tree, or None if the element is not a row that item= can designate: it is not in
+			the first column of a tree of Qt, or the hierarchy of the rows is unknown, not read yet, or too long to read
 		"""
 		self._last = None
 		try:
@@ -449,7 +464,7 @@ class _ServerTree(object):
 		left, top, width, height = self._child_widget('qt_scrollarea_viewport')['rect']
 		left = self._rectangle.left + (left - self._left) * self._scale
 		top = self._rectangle.top + (top - self._top) * self._scale
-		return _rectangle(left, top, width * self._scale, height * self._scale)
+		return _rounded_rectangle(left, top, width * self._scale, height * self._scale)
 
 	def scroll_to(self, number, row, view):
 		"""
@@ -503,7 +518,7 @@ class _ServerTree(object):
 		return True
 
 
-def _rectangle(left, top, width, height):
+def _rounded_rectangle(left, top, width, height):
 	return RECT(int(round(left)), int(round(top)), int(round(left + width)), int(round(top + height)))
 
 
@@ -517,7 +532,7 @@ def _to_pixels(rectangle, screen):
 	"""
 	left, top, width, height = rectangle
 	(screen_left, screen_top), scale = screen['geom'][:2], screen['dpr']
-	return _rectangle(
+	return _rounded_rectangle(
 		screen_left + (left - screen_left) * scale, screen_top + (top - screen_top) * scale, width * scale, height * scale)
 
 
@@ -696,7 +711,8 @@ class QtTreeItem(TreeItem):
 				if time.perf_counter() - start > _DISPLAY_TIMEOUT:
 					raise RuntimeError("The tree does not display the item '" + self.path + "': the application may hide it.")
 				time.sleep(0.02)
-				number = self._row_number(tree)
+				with contextlib.suppress(RuntimeError):  # the tree is changing
+					number = self._row_number(tree)
 		row, view = self._show(tree, number)
 		rectangle = _intersection(row, view)
 		if rectangle.width() < _MINIMUM_SIZE or rectangle.height() < _MINIMUM_SIZE:
@@ -759,7 +775,8 @@ def find_items(wrapper, item):
 	Returns the items of a tree of Qt that match an item path.
 
 	They are searched among the rows that the tree displays. If an item of the path is collapsed, they are searched again in
-	the whole tree with the Qt server, without expanding anything.
+	the whole tree with the Qt server, without expanding it (except an item whose children are not created yet, see
+	_ServerTree.searched_children).
 
 	:param wrapper: The wrapper of the tree
 	:param item: The item path (see parse_item_path)

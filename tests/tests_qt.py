@@ -145,6 +145,24 @@ def test_rows_read_in_several_times_by_the_recorder(monkeypatch):
 	assert numbers_read(6) == [0, 0, 1, 2]
 
 
+def test_tree_too_long_to_read_for_the_recorder(monkeypatch):
+	"""Tests that the Recorder gives up the reading of a large tree, or of a busy application, for some minutes."""
+	clock = [1000.0]
+	monkeypatch.setattr(qt_trees, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+	finder, tree = qt_trees.ItemFinder(), _FakeTree(clock, *[(0, "Item", LEAF)] * 100)
+
+	def read():
+		tree.numbers_read = []
+		with pytest.raises(RuntimeError) as exc_info:
+			finder._shown_rows(tree, "id", 50)
+		return str(exc_info.value), tree.numbers_read[-1]
+
+	assert [read() for _ in range(9)] == [("The rows of the tree are not all read.", 3 * i + 2) for i in range(9)]
+	assert [read() for _ in range(2)] == [("The rows of the tree are too long to read.", 0)] * 2
+	clock[0] += 200
+	assert read() == ("The rows of the tree are not all read.", 2)
+
+
 # ------------------------------------------ Qt server ------------------------------------------
 
 class _FakeServer:
