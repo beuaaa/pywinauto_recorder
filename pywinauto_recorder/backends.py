@@ -462,9 +462,9 @@ class Backend(object):
 		"""
 		raise NotImplementedError()
 
-	def find_elements(self, name=None, name_re=None, entry_type=None, parent=None, top_level_only=True):
+	def find_elements(self, name=None, name_re=None, entry_type=None, parent=None, top_level_only=True, visible=True):
 		"""
-		Returns the visible elements that match an entry of a path.
+		Returns the elements that match an entry of a path.
 
 		:param name: The name of the elements, or None
 		:param name_re: A regular expression that the name of the elements must match, or None. When it is given, name
@@ -472,6 +472,7 @@ class Backend(object):
 		:param entry_type: The type of the elements in their entry, or None for any type
 		:param parent: The wrapper or the element_info of the element whose descendants are searched, or None
 		:param top_level_only: True to search the top level windows, False to search the descendants of parent
+		:param visible: True to search the visible elements, or None for all the elements
 		:return: The element_info objects of the elements
 		"""
 		raise NotImplementedError()
@@ -562,8 +563,8 @@ class UIABackend(Backend):
 			return self.desktop.windows(name_re=name_re, control_type=entry_type, active_only=False, handle=handle)
 		return self.desktop.windows(name=name, control_type=entry_type, active_only=False, handle=handle)
 
-	def find_elements(self, name=None, name_re=None, entry_type=None, parent=None, top_level_only=True):
-		criteria = dict(backend=self.name, visible=True, parent=parent, top_level_only=top_level_only)
+	def find_elements(self, name=None, name_re=None, entry_type=None, parent=None, top_level_only=True, visible=True):
+		criteria = dict(backend=self.name, visible=visible, parent=parent, top_level_only=top_level_only)
 		criteria.update(_name_criteria(name, name_re))
 		if entry_type is not None:
 			criteria['control_type'] = entry_type
@@ -712,8 +713,8 @@ class Win32Backend(Backend):
 			return windows  # the window of the handle, whatever its type, as with UI Automation
 		return [window for window in windows if self._entry_type_of(window) == entry_type]
 
-	def find_elements(self, name=None, name_re=None, entry_type=None, parent=None, top_level_only=True):
-		criteria = dict(backend=self.name, visible=True, parent=parent, top_level_only=top_level_only)
+	def find_elements(self, name=None, name_re=None, entry_type=None, parent=None, top_level_only=True, visible=True):
+		criteria = dict(backend=self.name, visible=visible, parent=parent, top_level_only=top_level_only)
 		criteria.update(_name_criteria(name, name_re))
 		element_infos = [Win32ElementInfo(element_info.handle) for element_info in findwindows.find_elements(**criteria)]
 		if entry_type is None:
