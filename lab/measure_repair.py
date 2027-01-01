@@ -56,7 +56,16 @@ def notepad():
     process = subprocess.Popen(["notepad.exe"])
     time.sleep(4)
     try:
-        tree("RegEx: .* - Notepad$||Window")
+        for menu_path in ("Files->Save", "File->Save as", "File->Blah", "Format->Fonts"):
+            print("\n### menu_click", menu_path)
+            try:
+                with UIPath("Untitled - Notepad||Window"):
+                    find().set_focus()
+                    player.menu_click(menu_path, timeout=0.5)
+            except FailedSearch as error:
+                print(error)
+            player.send_keys("{ESC}{ESC}")
+            time.sleep(0.5)
         window = "Untitled - Notepad||Window"
         message([window], "*->Text editor||Document")
         message([window], "Text Editor||Edit")
@@ -74,7 +83,6 @@ def notepad():
             player.send_keys("{VK_CONTROL down}s{VK_CONTROL up}")
         time.sleep(3)
         window = core.get_wrapper_path(core.find_elements("RegEx: .* - Notepad$||Window")[0])
-        tree(window + "->RegEx: Save||Window")
         message([window + "->Save as||Window"], "*->Save||Button")
         message([window + "->Save as||Window"], None)
         message([window, "Save as||Window"], "*->File name||ComboBox->File name:||Edit")
@@ -95,7 +103,6 @@ def paint():
         return
     time.sleep(6)
     try:
-        tree("RegEx: .* - Paint$||Window")
         window = "Untitled - Paint||Window"
         message([window], "*->Resize and skew||Button")
         message([window], "*->Line||Button")
@@ -115,35 +122,33 @@ from PySide6 import QtCore, QtWidgets
 app = QtWidgets.QApplication([])
 window = QtWidgets.QMainWindow()
 window.setWindowTitle("Big application - file.xml")
-tabs = QtWidgets.QTabWidget()
-n = int(sys.argv[1])
-for tab in range(n // 250 or 1):
-    page = QtWidgets.QWidget()
-    layout = QtWidgets.QGridLayout(page)
-    for group in range(5):
-        box = QtWidgets.QGroupBox("Group %d.%d" % (tab, group))
-        box_layout = QtWidgets.QGridLayout(box)
-        for row in range(10):
-            for column, widget in enumerate((
-                    QtWidgets.QLabel("Label %d" % row), QtWidgets.QLineEdit("value"), QtWidgets.QPushButton("Button %d %d %d" % (tab, group, row)),
-                    QtWidgets.QCheckBox("Option %d" % row), QtWidgets.QComboBox())):
-                box_layout.addWidget(widget, row, column)
-        layout.addWidget(box, group // 3, group % 3)
-    tabs.addTab(page, "Tab %d" % tab)
-window.setCentralWidget(tabs)
+page = QtWidgets.QWidget()
+layout = QtWidgets.QGridLayout(page)
+for group in range(int(sys.argv[1]) // 50):
+    box = QtWidgets.QGroupBox("Group %d" % group)
+    box_layout = QtWidgets.QGridLayout(box)
+    for row in range(10):
+        for column, widget in enumerate((
+                QtWidgets.QLabel("Label %d" % row), QtWidgets.QLineEdit("value"), QtWidgets.QPushButton("Button %d %d" % (group, row)),
+                QtWidgets.QCheckBox("Option %d" % row), QtWidgets.QComboBox())):
+            box_layout.addWidget(widget, row, column)
+    layout.addWidget(box, group // 3, group % 3)
+area = QtWidgets.QScrollArea()
+area.setWidget(page)
+window.setCentralWidget(area)
 window.show()
 app.exec()
 '''
-    for n in (250, 1000, 4000):
+    for n in (1000, 5000, 20000):
         process = subprocess.Popen([sys.executable, "-c", code, str(n)])
         try:
-            deadline = time.time() + 30
+            deadline = time.time() + 60
             while not core.find_elements("Big application - file.xml||Window") and time.time() < deadline:
                 time.sleep(0.5)
-            time.sleep(1)
+            time.sleep(3)
             window = core.find_elements("Big application - file.xml||Window")[0]
             uia = backends.get_backend("uia")
-            for criteria in (dict(entry_type="Button"), dict(name="Button 0 1 2"), dict(), dict(visible=None), dict(name_re="Button")):
+            for criteria in (dict(entry_type="Button"), dict(name="Button 1 2"), dict(), dict(visible=None)):
                 t0 = time.perf_counter()
                 elements = uia.find_elements(parent=window, top_level_only=False, **criteria)
                 t1 = time.perf_counter()
@@ -152,16 +157,14 @@ app.exec()
                 t2 = time.perf_counter()
                 print(n, criteria, len(elements), "elements, search %.2f s, names %.2f s" % (t1 - t0, t2 - t1))
             window = "Big application - file.xml||Window"
-            message([window], "*->Group 0.1||Group->Buton 0 1 2||Button")
-            message([window], "*->Groupe 0.1||Group->Button 0 1 2||Button")
-            message([window], "*->Group 0.1||Group->Button 0 1 2||CheckBox")
-            message([window], "*->Group 0.1||Group->BUTTON 0 1 2||CheckBox")
+            message([window], "*->Group 1||Group->Buton 1 2||Button")
+            message([window], "*->Group 1||Group->Button 1 2||CheckBox")
+            message([window], "*->Group 1||Group->BUTTON 1 2||CheckBox")
             message([window], "*->Something else||Slider")
             message([window], "*->Something else||Button")
-            message([window], "*->Group 0.1||Group->||Edit#[0,0]")
-            message([window], "*->Group 0.1||Group->||Spinner#[0,0]")
+            message([window], "*->Group 1||Group->||Spinner#[0,0]")
             message(["Big application - other.xml||Window"], "*->Option 3||CheckBox#[0,0]")
-            message([window], "*->Button 1 1 2||Button")
+            message([window], "*->Button 9999 2||Button")
         finally:
             process.kill()
 
@@ -175,7 +178,6 @@ def explorer():
     windows = core.find_elements("RegEx: Windows||Window")
     if windows:
         path = core.get_wrapper_path(windows[0])
-        tree(path)
         message([path], "*->System 32||ListItem")
         message([path], "*->Addresses||ToolBar")
         message([path], "*->Blah||Button")

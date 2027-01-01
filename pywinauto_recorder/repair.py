@@ -8,7 +8,7 @@ is added between two elements, or the title of a window gives the name of anothe
 without LLM, after the search of the Player failed:
 
 * The elements that may be the searched one are read in the windows of the path: the ones of its type whose name is the
-  same or a close one (see name_similarity), or else the ones of another type that have its name.
+  same or a close one (see name_similarity), and the ones of another type that have its name.
 * The entries of the path of each of them are aligned with the ones of the searched path (see _align). The alignment
   gives what changed: the entries replaced, added and removed, and the cost of these changes. The element that has the
   lowest cost is the searched one, unless another one is almost as close.
@@ -44,14 +44,17 @@ _MAX_CANDIDATES = 200
 _MAX_CHECKS = 8
 """The maximum number of corrected paths searched with the Player."""
 _MAX_CORRECTIONS = 3
-"""The maximum number of corrections suggested when several elements are close to the searched one."""
+"""
+The maximum number of corrections suggested when several elements are close to the searched one. Nothing tells which one
+is the searched element if there are more, like the buttons of a list that only differ by their number.
+"""
 _MAX_NAMES = 8
 """The maximum number of names listed when no element is close to the searched one."""
-_MAX_NAME_LENGTH = 50
-"""The maximum length of a name listed: the name of an element can be a whole text."""
+_MAX_NAME_LENGTH, _MAX_TEXT_LENGTH = 50, 1000
+"""The maximum length of a name listed, and of a name compared with another one: the longer ones are whole texts."""
 
-_MINIMUM_SIMILARITY = 0.6
-"""The similarity below which two names are unrelated."""
+_MINIMUM_SIMILARITY = 0.75
+"""The part of the letters in common below which two names are unrelated, like 'Name' and 'Surname'."""
 _SAME_WORDS, _SAME_BEGINNING, _ONE_IN_THE_OTHER, _SAME_APPLICATION, _OTHER_NUMBERS = 0.95, 0.9, 0.8, 0.7, 0.6
 """
 The similarity of two names that have the same words, or when one begins with the words of the other one, or contains
@@ -76,10 +79,15 @@ _FRAME_TYPES = ('TitleBar', 'ScrollBar')
 The types of the parts of the frame of a window: their elements are not the searched one, unless its path has this type.
 The button Close of a title bar closes the application, it is not the one of a dialog box that is not open.
 """
+_LABEL_TYPES = ('Text', 'Static')
+"""
+The types of the labels, with the backends uia and win32: an element of another type does not become a label, but the
+label of an edit box often has the same name as the edit box.
+"""
 _MAX_OTHER_CHANGES = 3.0
 """
-The maximum cost of the changes of the other entries when the last one changed too: an element that has a close name
-somewhere else in the window is not the searched one.
+The changes of the entries before the last one must cost less, unless a single element has the name of the searched one:
+an element that has a close name somewhere else in the window is not the searched one.
 """
 _MARGIN, _SIMILARITY_MARGIN = 0.4, 0.08
 """The difference of cost, and the one of similarity, below which two elements are as close to the searched one."""
@@ -121,6 +129,8 @@ def name_similarity(old_name, new_name):
 	"""
 	if old_name == new_name:
 		return 1.0
+	if max(len(old_name), len(new_name)) > _MAX_TEXT_LENGTH:
+		return 0.0
 	old_words, new_words = _words(old_name), _words(new_name)
 	if not old_words or not new_words:
 		return 0.0
@@ -235,7 +245,7 @@ class _Entry(object):
 	def _cost(self, name, entry_type):
 		similarity = self.similarity(name)
 		if self.type and self.type != entry_type:
-			if similarity < _SAME_WORDS:
+			if similarity < _SAME_WORDS or entry_type in _LABEL_TYPES:
 				return None
 			return _OTHER_TYPE if similarity == 1.0 else _OTHER_TYPE + 1.0
 		if similarity == 1.0:
@@ -443,34 +453,45 @@ class _SearchedPath(object):
 		"""Returns the same _SearchedPath in the window whose title is close to the searched one (see close_window)."""
 		return _SearchedPath(self._path([self.close_window] + [entry.text for entry in self.entries[1:]]), self._clock)
 
-	def _close_elements(self, windows, **criteria):
+	def _close_elements(self, windows, searches):
 		"""
 		Returns the elements whose name is close to the searched one, from the closest one.
 
 		:param windows: The windows where they are searched
-		:param criteria: The criteria of Backend.find_elements
+		:param searches: The criteria of each search (see Backend.find_elements)
 		:return: The list of (cost of the last entry, window, element_info)
 		"""
-		if len(self.entries) == 1:
-			elements = [(window, window.element_info) for window in windows]
-		else:
-			elements = []
-			for window in windows:
-				self._clock.check()
-				elements += [(window, info) for info in self._backend.find_elements(
-					parent=window, top_level_only=False, **criteria)]
 		close = []
-		for window, info in elements:
-			self._clock.check()
-			name = self._backend.entry_name(info)
-			if name is None or not (self._element.similarity(name) or self._element.accepts_any_name()):
-				continue
-			entry_type = criteria.get('entry_type') or self._backend.entry_type(info)
-			cost = None if entry_type is None else self._element.cost(name + core.type_separator + entry_type)
-			if cost is not None:
-				close.append((cost, len(close), window, info))
+		for window in windows:
+			for criteria in searches:
+				self._clock.check()
+				elements = [window.element_info] if len(self.entries) == 1 else self._backend.find_elements(
+					parent=window, top_level_only=False, **criteria)
+				for info in elements:
+					self._clock.check()
+					cost = self._cost_of_element(info, **criteria)
+					if cost is not None:
+						close.append((cost, len(close), window, info))
 		close.sort(key=lambda item: item[:2])
 		return [(cost, window, info) for cost, _, window, info in close]
+
+	def _cost_of_element(self, info, name=None, entry_type=None):
+		"""
+		Returns the cost of the replacement of the last entry by the one of an element, or None (see _Entry.cost).
+
+		:param info: The element_info of the element
+		:param name: The name of the element if it was searched with its name: the ones of the type of the last entry were
+			already found with their type
+		:param entry_type: The type of the element if it was searched with its type
+		"""
+		if name is None:
+			name = self._backend.entry_name(info)
+			if name is None or not (self._element.similarity(name) or self._element.accepts_any_name()):
+				return None  # the type is not read: it is a request to the application
+		elif self._backend.entry_type(info) == self._element.type:
+			return None
+		entry_type = entry_type or self._backend.entry_type(info)
+		return None if entry_type is None else self._element.cost(name + core.type_separator + entry_type)
 
 	def _candidates(self, close_elements):
 		"""
@@ -480,7 +501,11 @@ class _SearchedPath(object):
 		:return: The list of (_Alignment of the searched path and of the one of the element, entries of the element,
 			element_info)
 		"""
-		is_alone = self._element.name and [cost for cost, _, _ in close_elements].count(0.0) == 1
+		costs = [cost for cost, _, _ in close_elements]
+		# The only element that has the name of the searched one: with the same type, or with another one
+		cost_if_alone = next((cost for cost in (0.0, _OTHER_TYPE) if cost in costs), None)
+		if not self._element.name or costs.count(cost_if_alone) != 1:
+			cost_if_alone = None
 		other_types = set(_FRAME_TYPES) - {entry.type for entry in self.entries}
 		candidates = []
 		for cost, window, info in close_elements[:_MAX_CANDIDATES]:
@@ -490,15 +515,20 @@ class _SearchedPath(object):
 			if not path or any(core.get_entry(entry)[1] in other_types for entry in entries):
 				continue
 			alignment = _align(self.entries, entries)
-			if alignment is None:
-				continue
-			other_changes = alignment.cost - cost
-			if self.close_window is not None and len(self.entries) > 1:
-				other_changes -= self.entries[0].cost(entries[0]) or 0.0  # the title changed, whatever the element is
-			# The only element of the same name and of the same type is the searched one, wherever it is in the window
-			if (is_alone and cost == 0.0) or other_changes <= _MAX_OTHER_CHANGES:
+			if alignment is not None and (cost == cost_if_alone or self._is_at_the_same_place(alignment, entries)):
 				candidates.append((alignment, entries, info))
 		return sorted(candidates, key=lambda candidate: candidate[0].cost)
+
+	def _is_at_the_same_place(self, alignment, element_entries):
+		"""Returns True if the ancestors of an element are close enough to the ones of the searched one."""
+		if len(self.entries) == 1:
+			return True  # a window
+		other_changes = alignment.cost - self._element.cost(element_entries[-1])
+		if self.close_window is not None:
+			other_changes -= self.entries[0].cost(element_entries[0]) or 0.0  # the title changed, whatever the element is
+		if not self._element.name and self._element.type not in (None, core.get_entry(element_entries[-1])[1]):
+			return other_changes == 0.0  # it has neither a name nor the same type: only its place designates it
+		return other_changes < _MAX_OTHER_CHANGES
 
 	def _correction(self, alignment, element_entries, with_added_entries):
 		"""
@@ -555,15 +585,18 @@ class _SearchedPath(object):
 		return core.get_entry(self._element.text)[2] is not None
 
 	def _searches(self):
-		"""Gives the criteria of the successive searches of the elements (see Backend.find_elements), the fastest first."""
+		"""
+		Gives the criteria of the searches of the elements (see Backend.find_elements): the elements that have the same type
+		or the same name, and then all the elements of the windows.
+		"""
 		if len(self.entries) > 1:
-			if self._element.type:
-				yield {'entry_type': self._element.type}
+			searches = [{'entry_type': self._element.type}] if self._element.type else []
 			if self._element.name and not self._element.is_regex:
-				yield {'name': self._element.name}
+				searches.append({'name': self._element.name})
+			yield searches
 			if self._clock.duration() > _QUICK_SEARCH_DURATION:
 				return
-		yield {}
+		yield [{}]
 
 	def corrections(self):
 		"""
@@ -575,16 +608,16 @@ class _SearchedPath(object):
 		windows = self._windows()
 		if not windows:
 			return []
-		for criteria in self._searches():
-			candidates = self._candidates(self._close_elements(windows, **criteria))
+		for searches in self._searches():
+			candidates = self._candidates(self._close_elements(windows, searches))
 			corrections = []
 			for alignment, entries, info in candidates[:_MAX_CHECKS]:
-				if alignment.cost >= candidates[0][0].cost + _MARGIN or len(corrections) == _MAX_CORRECTIONS:
+				if alignment.cost >= candidates[0][0].cost + _MARGIN:
 					break
 				correction, n_found = self._checked_correction(alignment, entries, info)
 				if n_found and correction.path not in [other.path for other, _ in corrections]:
 					corrections.append((correction, n_found))
-			if len(corrections) > 1 and self._element.accepts_any_name():
+			if len(corrections) > (1 if self._element.accepts_any_name() else _MAX_CORRECTIONS):
 				return []  # nothing tells which one is the searched element
 			if corrections:
 				return corrections
@@ -633,11 +666,13 @@ def _item_in_script(item):
 	return 'item=r"' + item + '"'
 
 
-def _list_of_names(names):
-	"""Returns names separated by commas: the first ones if there are many."""
-	texts = [name if len(name) <= _MAX_NAME_LENGTH else name[:_MAX_NAME_LENGTH] + '...' for name in names[:_MAX_NAMES]]
-	n_others = len(names) - len(texts)
-	return ", ".join("'" + text + "'" for text in texts) + (" and " + str(n_others) + " others" if n_others else "")
+def _list_of_names(names, searched_name):
+	"""Returns names separated by commas: only the closest ones to the searched name if there are many."""
+	texts = [name if len(name) <= _MAX_NAME_LENGTH else name[:_MAX_NAME_LENGTH] + "..." for name in names]
+	if len(texts) <= _MAX_NAMES:
+		return ", ".join("'" + text + "'" for text in texts)
+	texts = difflib.get_close_matches(searched_name, texts, _MAX_NAMES, 0.0)
+	return ", ".join("'" + text + "'" for text in texts) + " and " + str(len(names) - len(texts)) + " others"
 
 
 def _replacements_text(replacements):
@@ -698,7 +733,9 @@ def _explanation(searched):
 	message = "'" + entries[missing] + "' is not found in '" + core.path_separator.join(entries[:n]) + "'"
 	names = searched.names_at(missing)
 	if names:
-		message += ", where the elements of the type '" + searched.entries[missing].type + "' are: " + _list_of_names(names)
+		missing_entry = searched.entries[missing]
+		message += ", where the elements of the type '" + missing_entry.type + "' are: " + \
+			_list_of_names(names, missing_entry.name)
 	return message + "."
 
 
@@ -761,7 +798,8 @@ def menu_suggestion(full_path, menu_path, index):
 		if paths:
 			return "Suggestion: in the script, replace " + _in_script(menu_path) + " with " + " or ".join(paths) + "."
 		names = searched.names_at(-1)
-		return "The menu items found are: " + _list_of_names(names) + "." if names else ""
+		searched_name = menu_path.split(core.path_separator)[index]
+		return "The menu items found are: " + _list_of_names(names, searched_name) + "." if names else ""
 
 	return _with_time_limit(suggestion)
 
@@ -809,6 +847,6 @@ def item_suggestion(backend, wrapper, item):
 				return "Suggestion: in the script, replace " + _item_in_script(item) + " with " + _item_in_script(new_item) + "."
 		place = "'" + ITEM_SEPARATOR.join(levels[:n]) + "'" if n else "the first level of the tree"
 		message = "'" + levels[n] + "' is not found in " + place
-		return message + (", whose items are: " + _list_of_names(names) + "." if names else ", which has no items.")
+		return message + (", whose items are: " + _list_of_names(names, levels[n]) + "." if names else ", which has no items.")
 
 	return _with_time_limit(suggestion)

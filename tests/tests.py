@@ -2524,15 +2524,15 @@ def test_several_suggested_corrections(changed_applications):
 	assert _suggestion([PAINT], "*->Color||Group->Edit||Button").splitlines() == [
 		'Several elements are close to it. In the script, replace "*->Color||Group->Edit||Button" with:',
 		'- "*->Color 1||Group->Edit||Button"', '- "*->Color 2||Group->Edit||Button"']
-	assert _suggestion([PAINT, "*->Color||Group"], "Edition||Button").splitlines() == [
+	assert _suggestion([PAINT, "*->Color||Group"], "Edits||Button").splitlines() == [
 		"Several elements are close to it. In the script:",
-		'- replace "*->Color||Group" with "*->Color 1||Group" and replace "Edition||Button" with "Edit||Button"',
-		'- replace "*->Color||Group" with "*->Color 2||Group" and replace "Edition||Button" with "Edit||Button"']
+		'- replace "*->Color||Group" with "*->Color 1||Group" and replace "Edits||Button" with "Edit||Button"',
+		'- replace "*->Color||Group" with "*->Color 2||Group" and replace "Edits||Button" with "Edit||Button"']
 	# The same element twice: the operator [] designates one of them
-	lines = _suggestion([PAINT], "*->Edition||Button").splitlines()
-	assert lines[0] == 'Suggestion: in the script, replace "*->Edition||Button" with "*->Edit||Button".'
+	lines = _suggestion([PAINT], "*->Edits||Button").splitlines()
+	assert lines[0] == 'Suggestion: in the script, replace "*->Edits||Button" with "*->Edit||Button".'
 	assert lines[2] == "2 elements have this path: add #[row,column] at its end to designate one of them."
-	assert len(_suggestion([PAINT], "*->Edition||Button#[0,1]").splitlines()) == 2
+	assert len(_suggestion([PAINT], "*->Edits||Button#[0,1]").splitlines()) == 2
 
 
 @pytest.mark.parametrize("blocks, path, explanation", [
@@ -2563,13 +2563,36 @@ def test_the_explanation_when_no_element_is_close(changed_applications, blocks, 
 	assert _suggestion(blocks, path) == explanation
 
 
-def test_the_explanation_gives_the_first_names(changed_applications):
-	"""Tests that the message does not give all the names of a long list, nor the end of a very long name."""
-	group = changed_applications.element("Untitled - Paint->->Tools")
-	_add_elements(group, {"Tool " + "x" * number + "||Button": {} for number in (100, 2, 3, 4, 5, 6, 7)})
-	assert _suggestion([PAINT, "||Pane->Tools||Group"], "Blah||Button").endswith(
-		"'Button' are: 'Pencil', 'Fill', 'Tool " + "x" * 45 + "...', 'Tool xx', 'Tool xxx', 'Tool xxxx', 'Tool xxxxx', "
-		"'Tool xxxxxx' and 1 others.")
+def test_the_explanation_gives_the_closest_names(changed_applications):
+	"""Tests that the message gives the closest names of a long list, and the beginning of a very long name."""
+	names = ["Brush", "Eraser", "Fill with the color 1", "Magnifier", "Pick a color", "Selection", "Text", "Fill" * 50]
+	_add_elements(changed_applications.element("Untitled - Paint->->Tools"), {name + "||Button": {} for name in names})
+	explanation = _suggestion([PAINT, "||Pane->Tools||Group"], "Color picker||Button")
+	assert explanation.startswith(
+		"'Color picker||Button' is not found in 'Untitled - Paint||Window->||Pane->Tools||Group', where the elements of the "
+		"type 'Button' are: 'Pick a color', ")
+	assert explanation.endswith("' and 2 others.")
+	assert _suggestion([PAINT, "||Pane->Tools||Group"], "Fill" * 25 + "||Button").split(" are: ")[1].startswith(
+		"'" + "Fill" * 12 + "Fi...', ")
+
+
+def test_the_elements_that_look_like_the_searched_one(changed_applications):
+	"""Tests the elements that are not suggested, because they have little in common with the searched one."""
+	_add_elements(changed_applications.root, {"Form||Window": {
+		"Home||ToolBar": {"Resize||Button": {}, "Size||SplitButton": {}},
+		"||Group": {"Name:||Text": {}, "Address:||Edit": {}, "||List": {}},
+		"Channels||Group": {"Channel %d||CheckBox" % number: {} for number in range(1, 5)}}})
+	# Size has another type, but Resize has another name
+	assert '"*->Size||SplitButton"' in _suggestion(["Form||Window"], "*->Shapes||Group->Size||Button")
+	# The label of an edit box is not the edit box
+	assert _suggestion(["Form||Window"], "*->Name:||Edit") == (
+		"'Name:||Edit' is not found in 'Form||Window', where the elements of the type 'Edit' are: 'Address:'.")
+	# The names of many elements only differ by their number
+	assert _suggestion(["Form||Window"], "*->Channel 8||CheckBox").endswith(
+		"where the elements of the type 'CheckBox' are: 'Channel 1', 'Channel 2', 'Channel 3', 'Channel 4'.")
+	# An element that has neither a name nor the same type is only designated by its place
+	assert '"||Group->||List"' in _suggestion(["Form||Window"], "||Group->||Tree")
+	assert _suggestion(["Form||Window"], "||Pane->||Tree") == "'||Pane' is not found in 'Form||Window'."
 
 
 def test_the_explanation_of_a_window_that_is_filtered(changed_applications, monkeypatch):
@@ -2720,7 +2743,9 @@ def test_all_the_elements_are_only_read_if_the_application_is_fast(
 	("Propriétés", "Propriété", 0.9, 1.0),
 	("Channel 1", "Channel 2", 0.6, 0.6),
 	("Cut", "Out", 0.0, 0.0),
+	("Name", "Surname", 0.0, 0.0),
 	("OK", "Cancel", 0.0, 0.0),
+	("Name" * 300, "Name" * 299, 0.0, 0.0),
 	("...", "---", 0.0, 0.0),
 	("", "Cancel", 0.0, 0.0),
 ])
