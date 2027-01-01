@@ -25,4 +25,4 @@ jobs:
         python -m pip install -q --upgrade pip
         pip install -q -e . pytest "PySide6-Essentials==${{ matrix.pyside }}"
     - name: Qt tests
-      run: python lab/busy.py
+      run: python lab/variants.py
