@@ -2671,8 +2671,8 @@ def test_the_script_drags_with_the_recorded_mouse_button(default_mouse_threshold
 	button_events = []
 	monkeypatch.setattr(player, "move", lambda *args, **kwargs: None)
 	monkeypatch.setattr(player, "win32api_GetCursorPos", lambda: (0, 0))
-	monkeypatch.setattr(player, "_move_back_and_forth", lambda *args: None)
 	monkeypatch.setattr(player, "_DRAG_AND_DROP_PAUSE", 0)
+	monkeypatch.setattr(player, "_wait_before_the_drop", lambda *args: None)
 	monkeypatch.setattr(player, "win32api_mouse_event", lambda event, x, y: button_events.append(event))
 	exec(recorder._get_script(events), {})
 	name = "MOUSEEVENTF_" + button.upper()

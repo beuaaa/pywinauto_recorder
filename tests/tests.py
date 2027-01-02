@@ -2956,22 +2956,40 @@ def test_menu_click_fails_when_a_menu_item_is_not_found(monkeypatch, no_sleep, n
 
 class _FakeMouse:
 	"""
-	Replaces 'move', the mouse events, the mouse cursor position and 'time.sleep' in the tests of 'drag_and_drop'.
+	Replaces 'move', the mouse events, the mouse cursor position, the clock, and the messages sent to the windows, in the
+	tests of 'drag_and_drop'.
 
-	'log' is the sequence of what 'drag_and_drop' did.
+	'log' is the sequence of what 'drag_and_drop' did. The handle of the window at a point is the point itself. The windows
+	answer to the messages after the durations of 'answers', and then at once. None is a window that does not answer.
 	"""
 
 	SCREEN_SIZE = (1920, 1080)
 
-	def __init__(self, monkeypatch, positions):
+	def __init__(self, monkeypatch, positions, answers=()):
 		self.positions = positions  # {element path: position of the element}
 		self.cursor_pos = (0, 0)
+		self.answers = list(answers)
+		self.clock = 1000.0
 		self.log = []
 		monkeypatch.setattr(player, "move", self.move)
 		monkeypatch.setattr(player, "win32api_mouse_event", self.mouse_event)
 		monkeypatch.setattr(player, "win32api_GetCursorPos", lambda: self.cursor_pos)
 		monkeypatch.setattr(player, "win32api_GetSystemMetrics", lambda index: self.SCREEN_SIZE[index])
-		monkeypatch.setattr(time, "sleep", lambda seconds: self.log.append(("pause", seconds)))
+		monkeypatch.setattr(player, "win32gui_WindowFromPoint", lambda point: point)
+		monkeypatch.setattr(player, "win32gui_SendMessageTimeout", self.send_message)
+		monkeypatch.setattr(time, "time", lambda: self.clock)
+		monkeypatch.setattr(time, "sleep", self.sleep)
+
+	def sleep(self, seconds):
+		self.clock += seconds
+		self.log.append(("pause", seconds))
+
+	def send_message(self, handle, message, wparam, lparam, flags, timeout):
+		self.log.append(("message to", handle))
+		answer = self.answers.pop(0) if self.answers else 0.0
+		self.clock += min(answer or 0.0, timeout / 1000)
+		if answer is None or answer > timeout / 1000:
+			raise OSError("SendMessageTimeout")
 
 	def move(self, element_path, duration=None, **kwargs):
 		if element_path not in self.positions:
@@ -2998,23 +3016,69 @@ def test_drag_and_drop_sequence(monkeypatch):
 	"""
 	Tests the sequence of 'drag_and_drop'.
 
-	The button is pressed on the source, then there is a pause, the move to the destination, a small move back and
-	forth on the path that was followed, and a pause before the release.
+	The button is pressed on the source, then there is a pause, and the move to the destination. Then there is 2 times a
+	small move back and forth on the path that was followed, a pause, and a message to the windows of the source and of the
+	destination, before the release.
 	Some applications ignore the drop when the button is released as soon as the mouse arrives on the destination.
 	"""
 	mouse = _FakeMouse(monkeypatch, {"Source||Pane": (100, 100), "Destination||Pane": (300, 100)})
 	pause = player._DRAG_AND_DROP_PAUSE
 	assert pause > 0
 	assert player.drag_and_drop("Source||Pane", "Destination||Pane", duration=0) == "Destination||Pane"
-	assert mouse.log == [
+	messages = [entry for entry in mouse.log if isinstance(entry, tuple) and entry[0] == "message to"]
+	assert sorted(messages) == [("message to", (100, 100))] * 2 + [("message to", (300, 100))] * 2
+	assert [entry for entry in mouse.log if entry not in messages] == [
 		("move to", "Source||Pane"),
 		player.MOUSEEVENTF_LEFTDOWN,
 		("pause", pause),
 		("move to", "Destination||Pane"),
 		("mouse at", (298, 100)),
 		("mouse at", (300, 100)),
-		("pause", pause),
+		("pause", pause / 2),
+		("mouse at", (298, 100)),
+		("mouse at", (300, 100)),
+		("pause", pause / 2),
 		player.MOUSEEVENTF_LEFTUP]
+
+
+@pytest.mark.parametrize("answers, nb_messages", [
+	([], 2), ([1.5], 3), ([0.0, 0.7, 0.0, 2.0], 6), ([0.05, 0.05], 2), ([None], 2),
+], ids=["ready", "slow to start", "slow several times", "almost ready", "closed window"])
+def test_drag_and_drop_waits_for_the_application(monkeypatch, answers, nb_messages):
+	"""
+	Tests that the button is released when the application answers at once to 2 messages in a row, and that the mouse moves
+	over the destination before each message.
+
+	Before, an application that needed 0.5 s to start the drag missed the drop: the button was already released.
+	"""
+	mouse = _FakeMouse(monkeypatch, {"Source||Pane": (100, 100), "Destination||Pane": (300, 100)}, answers)
+	monkeypatch.setattr(player, "win32gui_WindowFromPoint", lambda point: 1)  # the same window
+	player.drag_and_drop("Source||Pane", "Destination||Pane", duration=0)
+	before_a_message = [("mouse at", (298, 100)), ("mouse at", (300, 100)), ("pause", 0.1), ("message to", 1)]
+	assert mouse.log[4:] == before_a_message * nb_messages + [player.MOUSEEVENTF_LEFTUP]
+
+
+def test_drag_and_drop_waits_for_the_application_of_the_destination(monkeypatch):
+	"""Tests that the application of the destination is waited for too, when it is not the one of the source."""
+	mouse = _FakeMouse(monkeypatch, {"Source||Pane": (100, 100), "Destination||Pane": (300, 100)})
+	ready_at = mouse.clock + 4
+
+	def send_message(handle, *args):
+		if handle == (300, 100):
+			mouse.clock = max(mouse.clock, ready_at)
+
+	monkeypatch.setattr(player, "win32gui_SendMessageTimeout", send_message)
+	player.drag_and_drop("Source||Pane", "Destination||Pane", duration=0)
+	assert ready_at < mouse.clock < ready_at + 0.3
+
+
+def test_drag_and_drop_does_not_wait_forever(monkeypatch):
+	"""Tests that the button is released after about 10 s when the application is always busy."""
+	mouse = _FakeMouse(monkeypatch, {"Source||Pane": (100, 100), "Destination||Pane": (300, 100)}, [0.5] * 1000)
+	start = mouse.clock
+	player.drag_and_drop("Source||Pane", "Destination||Pane", duration=0)
+	assert 10 <= mouse.clock - start < 12
+	assert mouse.log[-1] == player.MOUSEEVENTF_LEFTUP
 
 
 def test_drag_and_drop_of_items(monkeypatch):
@@ -3031,7 +3095,7 @@ def test_drag_and_drop_moves_back_and_forth_on_the_path(monkeypatch):
 	"""Tests that the small move before the release goes 2 pixels back towards the source, whatever the direction."""
 	mouse = _FakeMouse(monkeypatch, {"Source||Pane": (500, 500), "Destination||Pane": (530, 540)})
 	player.drag_and_drop("Source||Pane", "Destination||Pane", duration=0, button=player.ButtonLocation.right)
-	assert mouse.positions_after_the_arrival() == [(529, 538), (530, 540)]
+	assert mouse.positions_after_the_arrival() == [(529, 538), (530, 540)] * 2
 	assert mouse.log[1] == player.MOUSEEVENTF_RIGHTDOWN
 	assert mouse.log[-1] == player.MOUSEEVENTF_RIGHTUP
 	assert mouse.cursor_pos == (530, 540)
