@@ -31,6 +31,7 @@ Usage
 - Press CTRL+ALT+r to switch to "Record" mode.
 - If the element below the mouse cursor can be uniquely identified, it will turn green or orange (see Colors_).
 - You can then click or perform another action on the user interface and it will be recorded in the generated Python script.
+  The left, middle and right buttons of the mouse are recorded, but not the other ones, like the button "back".
 - Repeat this process performing a few actions on the user interface and when you're done press CTRL+ALT+r to end recording.
 - The generated Python script is saved in the output folder, by default the "Pywinauto recorder" folder in your home
   folder (see Settings_), and copied in the clipboard.
