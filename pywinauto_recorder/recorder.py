@@ -24,7 +24,7 @@ from pathlib import Path
 from .core import path_separator, type_separator, Strategy, is_int, \
 	get_wrapper_path, get_entry_list, get_entry, get_sorted_rectangles, \
 	read_config_file, set_window_filtering, SPECIAL_CHARACTERS, ABSOLUTE_PATH_SUFFIX, COMError, split_backend_prefix, \
-	is_regex_entry
+	is_regex_entry, set_kept_parent
 from .core import find_elements as not_ttl_cached_find_elements
 from .backends import DEFAULT_BACKEND, get_backend, backend_of, backend_names
 from .player import playback, find_cache_clear
@@ -43,6 +43,9 @@ def find_elements(full_element_path=None, window_handle=None):
 	:param full_element_path: The full path of the elements
 	:param window_handle: The handle of the window where the elements are searched (see core.find_elements)
 	"""
+	# The last click may have changed the title of the window: the names of the ancestors are read again. Before, the
+	# elements that had the same parent as the last one were not found, and the clicks on them were recorded on the last one.
+	set_kept_parent()
 	return not_ttl_cached_find_elements(full_element_path=full_element_path, window_handle=window_handle)
 
 

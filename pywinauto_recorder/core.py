@@ -467,13 +467,35 @@ last_parent_backend = None
 """The backend of last_parent_element_info: the path of the parent is used only for the paths of the same backend."""
 
 
+def get_kept_parent():
+	"""
+	Returns what get_element_info_path keeps of the last element.
+
+	:return: The parent of this element, or None if nothing is kept, the path of this parent, the element from which this
+		path begins, and the backend
+	"""
+	return last_parent_element_info, last_parent_element_info_path, last_top_level_parent, last_parent_backend
+
+
+def set_kept_parent(element_info=None, path=None, top_level_parent=None, backend=None):
+	"""
+	Replaces what get_element_info_path keeps (see get_kept_parent).
+
+	Without argument, the parent is forgotten: the names of the ancestors of the next element are read again, because one
+	of them may have changed, like the title of the window.
+	"""
+	global last_parent_element_info, last_parent_element_info_path, last_top_level_parent, last_parent_backend
+	last_parent_element_info, last_parent_element_info_path = element_info, path
+	last_top_level_parent, last_parent_backend = top_level_parent, backend
+
+
 def get_element_info_path(element_info, element_info_top_level_parent=None, backend=None):
 	"""
 	Returns the path of an element_info object, from its top level parent to the element.
 
 	The path of the parent of the last element is kept: the path of the next element that has the same parent is
 	computed without reading the names and the types of their ancestors again, when the backend allows it (see
-	backends.Backend.keeps_parent_path).
+	backends.Backend.keeps_parent_path). See set_kept_parent to read them again.
 
 	:param element_info: The element_info object
 	:param element_info_top_level_parent: The element_info of the top level parent of the element, if it is known, or
@@ -542,7 +564,7 @@ def filter_with_match_entry_list(window, descendants, entry_list, relative=False
 	return result
 
 
-def _find_last_entry_elements(entry_list, parent, top_level_only, backend):
+def _find_last_entry_elements(entry_list, parent, top_level_only, backend, visible=True):
 	"""
 	Returns the element_info objects that match the last entry of a path.
 
@@ -550,14 +572,15 @@ def _find_last_entry_elements(entry_list, parent, top_level_only, backend):
 	:param parent: The window, or the element, among whose descendants the elements are searched, or None
 	:param top_level_only: True if the elements are searched among the top level windows
 	:param backend: The backend that searches the elements (see backends)
+	:param visible: True to search the visible elements, or None for all the elements
 	"""
+	criteria = dict(parent=parent, top_level_only=top_level_only, visible=visible)
 	if entry_list[-1] == '*':
-		return backend.find_elements(parent=parent, top_level_only=top_level_only)
+		return backend.find_elements(**criteria)
 	title, control_type, _, _ = get_entry(entry_list[-1])
 	if is_regex_entry(entry_list[-1]):
-		return backend.find_elements(
-			name_re=title, entry_type=control_type, parent=parent, top_level_only=top_level_only)
-	return backend.find_elements(name=title, entry_type=control_type, parent=parent, top_level_only=top_level_only)
+		return backend.find_elements(name_re=title, entry_type=control_type, **criteria)
+	return backend.find_elements(name=title, entry_type=control_type, **criteria)
 
 
 def get_window_candidates(root_entry, window_handle=None):
@@ -576,7 +599,7 @@ def get_window_candidates(root_entry, window_handle=None):
 	return filter_window_candidates(window_candidates)
 
 
-def find_elements(full_element_path=None, window_handle=None, window_candidates=None):
+def find_elements(full_element_path=None, window_handle=None, window_candidates=None, visible=True):
 	"""
 	It returns the elements (list of wrappers of the backend, see backends) that match the full_element_path.
 
@@ -588,6 +611,7 @@ def find_elements(full_element_path=None, window_handle=None, window_candidates=
 	:param window_candidates: The windows that match the first entry of the path, given by get_window_candidates, if
 		they are known: they are not searched again among the windows of the desktop. They must be windows of the
 		backend of the path.
+	:param visible: True to search the visible elements, as the Player does, or None for all the elements
 	:return: The elements found
 	"""
 	backend_name, full_element_path = split_backend_prefix(full_element_path)
@@ -612,7 +636,7 @@ def find_elements(full_element_path=None, window_handle=None, window_candidates=
 			candidates += find_ocr_elements(title, window, entry_list)
 			continue
 		top_level_only = len(entry_list) == 1 and entry_list[-1] != '*'
-		eis = _find_last_entry_elements(entry_list, None if top_level_only else window, top_level_only, backend)
+		eis = _find_last_entry_elements(entry_list, None if top_level_only else window, top_level_only, backend, visible)
 		candidates += filter_with_match_entry_list(window.element_info, eis, entry_list, backend=backend)
 	return [backend.wrap(ei) for ei in candidates]
 
