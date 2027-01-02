@@ -47,10 +47,21 @@ jobs:
       shell: pwsh
       run: |
         New-Item -ItemType Directory C:\scenario | Out-Null
+        Copy-Item lab\pages_*.py C:\scenario
         Copy-Item lab\buttons_*.py C:\scenario
         Copy-Item lab\windows_*.py C:\scenario
         Set-Location C:\scenario
-        foreach ($action in "middle", "middle_double", "right", "right_double", "right_drag") {
+        foreach ($scenario in "NPN jump", "NPN gap", "NPN move", "NNP move", "NNN jump", "PNN move") {
+          echo "#### RECORDING $scenario"
+          python pages_record.py record $scenario.Split(" ")
+          python pages_record.py replay
+        }
+        foreach ($targets in "E:OK W:OK", "W:Details E:Details W:OK") {
+          echo "#### RECORDING $targets"
+          python windows_record.py record $targets.Split(" ")
+          python windows_record.py replay
+        }
+        foreach ($action in "middle", "right_double", "right_drag") {
           echo "#### RECORDING $action"
           python buttons_record.py $action
         }

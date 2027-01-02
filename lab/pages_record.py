@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 
+from windows_mouse import move_to, description
+
 sys.stdout.reconfigure(encoding="utf-8")
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAMES = {"N": "Next", "P": "Previous"}
@@ -38,7 +40,7 @@ def record(buttons, way):
         points = {letter: rectangles[letter].mid_point() for letter in NAMES}
         gap = ((rectangles["P"].right + rectangles["N"].left) // 2, points["N"][1])
         x, y = points[buttons[0]]
-        win32api.SetCursorPos((x - 30, y - 100))
+        move_to((x - 30, y - 100))
         recorder = Recorder()
         time.sleep(5)
         recorder.start_recording()
@@ -46,19 +48,20 @@ def record(buttons, way):
             x, y = points[letter][0] + 4 * i, points[letter][1]
             if i and letter != buttons[i - 1]:
                 if way == "gap":  # the mouse stays one second between the two buttons
-                    win32api.SetCursorPos(gap)
+                    move_to(gap)
                     time.sleep(1)
                 elif way == "move":  # an ordinary move, in 0.4 s
                     x0, y0 = win32api.GetCursorPos()
                     for step in range(1, 21):
-                        win32api.SetCursorPos((x0 + (x - x0) * step // 20, y0 + (y - y0) * step // 20))
+                        move_to((x0 + (x - x0) * step // 20, y0 + (y - y0) * step // 20))
                         time.sleep(0.02)
             for step in range(-3, 1):
-                win32api.SetCursorPos((x + step, y))
+                move_to((x + step, y))
                 time.sleep(0.3)
             time.sleep(3)
             last = recorder.last_element_event
             print("BEFORE THE CLICK ON %s: the last element found is %s" % (NAMES[letter], last and last.path))
+            print("MOUSE:", description(recorder))
             win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0)
             time.sleep(0.05)
             win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0)

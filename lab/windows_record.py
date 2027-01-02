@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 
+from windows_mouse import move_to, description
+
 sys.stdout.reconfigure(encoding="utf-8")
 HERE = os.path.dirname(os.path.abspath(__file__))
 TITLES = {"E": "Error", "W": "Warning"}
@@ -38,15 +40,16 @@ def record(targets):
             window, name = target.split(":")
             with player.UIPath(TITLES[window] + "||Window"):
                 points.append(player.find("*->" + name + "||Button").rectangle().mid_point())
-        win32api.SetCursorPos((points[0][0] - 30, points[0][1] + 200))
+        move_to((points[0][0] - 30, points[0][1] + 200))
         recorder = Recorder()
         time.sleep(5)
         recorder.start_recording()
         for i, (x, y) in enumerate(points):
             for step in range(-3, 1):
-                win32api.SetCursorPos((x + 6 * i + step, y))
+                move_to((x + 6 * i + step, y))
                 time.sleep(0.3)
             time.sleep(3)
+            print("MOUSE:", description(recorder))
             win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0)
             time.sleep(0.05)
             win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0)
