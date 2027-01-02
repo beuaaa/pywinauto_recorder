@@ -524,24 +524,11 @@ def test_recorded_items_of_a_tree_with_columns(qt_application, monkeypatch):
 
 
 def test_drag_and_drop_of_items(qt_application):
-	"""
-	Tests a drag and drop from an item to another one.
-
-	The first one since the start of Windows is slower, because Windows loads what it needs: in the CI, the button is sometimes
-	released before the application is ready. The drag and drop is then done again more slowly.
-	"""
+	"""Tests a drag and drop from an item to another one."""
 	application = qt_application()
-
-	def drag_and_drop(duration):
-		item = player.drag_and_drop(OPTIONS, OPTIONS, item1=r"Alpha\Child of Alpha", item2="Gamma", duration=duration)
-		assert item.text() == "Gamma"
-		return application.event("inserted")["parent"]
-
-	try:
-		parent = drag_and_drop(0.5)
-	except queue.Empty:
-		parent = drag_and_drop(3)
-	assert parent == "Gamma"
+	item = player.drag_and_drop(OPTIONS, OPTIONS, item1=r"Alpha\Child of Alpha", item2="Gamma", duration=0.5)
+	assert item.text() == "Gamma"
+	assert application.event("inserted")["parent"] == "Gamma"
 
 
 def test_methods_of_an_item(qt_application):
@@ -561,6 +548,18 @@ def test_methods_of_an_item(qt_application):
 	scene.draw_outline()
 	with pytest.raises(AttributeError):
 		scene.select()
+
+
+def test_drag_and_drop_in_a_slow_application(qt_application):
+	"""
+	Tests a drag and drop in an application that needs 1 s to start it: the button is released when it is ready.
+
+	Before, the button was released too early, and the application missed the drop. It happened sometimes in the CI with an
+	application that is not slow: the first drag and drop since the start of Windows is slower than the next ones.
+	"""
+	application = qt_application("--slow-drag")
+	player.drag_and_drop(OPTIONS, OPTIONS, item1=r"Alpha\Child of Alpha", item2="Gamma", duration=0.5)
+	assert application.event("inserted")["parent"] == "Gamma"
 
 
 _CONNECTION = """

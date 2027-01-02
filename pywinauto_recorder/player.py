@@ -6,6 +6,7 @@ from enum import Enum
 from typing import Optional, Sequence, Union, NewType
 import time
 import re
+import contextlib
 import inspect
 import ntpath
 import pathlib
@@ -24,9 +25,11 @@ from win32gui import MoveWindow as win32gui_MoveWindow
 from win32gui import ShowWindow as win32gui_ShowWindow
 from win32gui import IsIconic as win32gui_IsIconic
 from win32gui import SetWindowPos as win32gui_SetWindowPos
+from win32gui import SendMessageTimeout as win32gui_SendMessageTimeout
+from win32gui import WindowFromPoint as win32gui_WindowFromPoint
 from win32con import IDC_WAIT, MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, \
 	MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, \
-	WHEEL_DELTA, SW_RESTORE,HWND_NOTOPMOST, HWND_TOPMOST
+	WHEEL_DELTA, SW_RESTORE,HWND_NOTOPMOST, HWND_TOPMOST, SMTO_ABORTIFHUNG, WM_NULL
 from .core import type_separator, path_separator, get_entry, get_entry_list, find_elements, find_elements_in, \
 	get_window_candidates, get_sorted_region, get_wrapper_path, is_int, is_absolute_path, set_native_window_handle, \
 	get_native_window_handle, find_window_candidates, SPECIAL_CHARACTERS, get_element_entry, split_backend_prefix, \
@@ -507,6 +510,12 @@ _SEARCH_AGAIN_PAUSE = 1.0
 
 _DRAG_AND_DROP_PAUSE = 0.2
 """Pause (in seconds) of drag_and_drop after the button is pressed, and before it is released."""
+
+_DRAG_AND_DROP_TIMEOUT = 10.0
+"""Maximum duration (in seconds) of the wait of drag_and_drop, before the release, for an application that is busy."""
+
+_QUICK_ANSWER = 0.1
+"""Maximum duration (in seconds) of the answer to a message of an application that is not busy."""
 
 _PROGRESS_ASCII_SYMBOLS = {"🔎": "?", "🔴": ".", "🟢": "!"}
 """Symbols printed instead of the search progress symbols when the encoding of stdout cannot display them."""
@@ -1439,6 +1448,9 @@ def drag_and_drop(
 		item2: Optional[Item_Path] = None) -> PYWINAUTO_Wrapper:
 	"""
 	Drags and drops from element_path1 to element_path2.
+
+	The button is released when the application is ready for the drop: an application that is slow to start the drag is
+	waited for, up to 10 seconds.
 	
 	:param element_path1: source element path
 	:param element_path2: destination element path
@@ -1459,6 +1471,7 @@ def drag_and_drop(
 	duration = PlayerSettings._apply_settings(mouse_move_duration=duration)["mouse_move_duration"]
 	move(element_path1, duration=duration, mode=mode, timeout=timeout, backend=backend, item=item1)
 	x_source, y_source = win32api_GetCursorPos()
+	source_window_handle = win32gui_WindowFromPoint((x_source, y_source))
 	if button == ButtonLocation.left:
 		event_down = MOUSEEVENTF_LEFTDOWN
 		event_up = MOUSEEVENTF_LEFTUP
@@ -1473,11 +1486,10 @@ def drag_and_drop(
 		# The application must take the press into account before the mouse moves
 		time.sleep(_DRAG_AND_DROP_PAUSE)
 		unique_element = move(element_path2, duration=duration, timeout=timeout, backend=backend, item=item2)
-		# Some applications ignore the drop when the button is released as soon as the mouse arrives on the
-		# destination: they need mouse moves over the destination and some time to take them into account.
-		if duration != -1:
-			_move_back_and_forth(x_source, y_source)
-		time.sleep(_DRAG_AND_DROP_PAUSE)
+		if duration == -1:
+			time.sleep(_DRAG_AND_DROP_PAUSE)
+		else:
+			_wait_before_the_drop(source_window_handle, x_source, y_source)
 	finally:
 		# Release the button even if the destination element is not found
 		win32api_mouse_event(event_up, 0, 0)
@@ -1487,6 +1499,47 @@ def drag_and_drop(
 left_drag_and_drop = wrapped_partial(drag_and_drop, button=ButtonLocation.left)
 middle_drag_and_drop = wrapped_partial(drag_and_drop, button=ButtonLocation.middle)
 right_drag_and_drop = wrapped_partial(drag_and_drop, button=ButtonLocation.right)
+
+
+def _answers_at_once(window_handle, timeout):
+	"""
+	Returns True if the application of a window is not busy: it answers at once to a message that does nothing.
+
+	:param window_handle: The handle of the window
+	:param timeout: The maximum duration of the wait for the answer, in seconds
+	"""
+	t0 = time.time()
+	with contextlib.suppress(Exception):  # the window was closed, or the application hangs: it is not waited for
+		win32gui_SendMessageTimeout(window_handle, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, max(1, int(1000 * timeout)))
+	return time.time() - t0 < _QUICK_ANSWER
+
+
+def _wait_before_the_drop(source_window_handle, x_source, y_source):
+	"""
+	Waits until the button of a drag and drop can be released: the mouse cursor has just arrived on the destination.
+
+	Some applications ignore the drop when the button is released as soon as the mouse arrives on the destination: they
+	need mouse moves over the destination, and some time to take them into account.
+
+	An application that is slow to start the drag misses the drop if the button is already released. Then the next click,
+	somewhere else, does the drop. In the meantime, the application does not answer to the messages: the button can be
+	released when the applications of the source and of the destination answer at once, 2 times in a row. The mouse moves
+	before each message, because Qt needs a move after the start of the drag: the first answer may come just before it.
+
+	:param source_window_handle: The handle of the window where the button was pressed
+	:param x_source: The x coordinate of the press
+	:param y_source: The y coordinate of the press
+	"""
+	windows = {source_window_handle, win32gui_WindowFromPoint(win32api_GetCursorPos())}
+	deadline = time.time() + _DRAG_AND_DROP_TIMEOUT
+	n_quick_answers = 0
+	while n_quick_answers < 2 and time.time() < deadline:
+		_move_back_and_forth(x_source, y_source)
+		time.sleep(_DRAG_AND_DROP_PAUSE / 2)
+		if all([_answers_at_once(window, deadline - time.time()) for window in windows]):
+			n_quick_answers += 1
+		else:
+			n_quick_answers = 0
 
 
 def _nearest_perimeter_point(rect, point):
