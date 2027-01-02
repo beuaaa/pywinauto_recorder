@@ -260,3 +260,42 @@ Other ways to identify an element
   ``menu_click("File->New")``.
 - :func:`~pywinauto_recorder.player.focus_on_application` restricts the search to the window of an application.
 - A path dictionary gives names to the paths, so that the scripts do not repeat them (see :doc:`path_dictionary`).
+
+When an application changes
+---------------------------
+
+After a change of the application, a path can designate nothing any more: a button has another name, an element has
+another type, or a new element contains it. The player then raises a ``FailedSearch`` exception after the timeout, and
+the message of this exception also gives what to change in the script. For example, a script recorded with the Paint of
+Windows 10 gives this message with the one of Windows 11:
+
+.. code-block:: text
+
+    No element found with the UIPath 'Untitled - Paint||Window->*->Resize||Button' after 10 s of searching.
+    Suggestion: in the script, replace "*->Resize||Button" with "*->Resize and skew||Button".
+    The closest element has the path 'Untitled - Paint||Window->*->Resize and skew||Button'.
+
+- The action is not done, and the script is not modified: check that the closest element is the right one before
+  correcting the script.
+- The closest element has a name close to the searched one, or the same name and another type, and its ancestors are
+  almost the same. The player finds it with the suggested path. When several elements are as close, the message gives
+  their paths.
+- When the title of the window changed, the message also gives a regular expression that designates the window whatever
+  its document is, like ``RegEx: .* - Notepad$||Window``.
+- When no element is close, the message gives the part of the path that is found, and the names of the elements that are
+  there: a dialog box that did not open, or a page that is not displayed, is easy to recognize. An element that exists
+  but that is not visible is reported too.
+- The items of the trees (see `The items of a tree view`_) and the paths of
+  :func:`~pywinauto_recorder.player.menu_click` are corrected in the same way.
+- The correction is searched after the timeout. This lasts less than a second for most of the windows, a few seconds for
+  a window that has thousands of elements, and it is given up after about 10 seconds. To test if an element exists, call
+  :func:`~pywinauto_recorder.player.exists`, which never searches a correction, rather than catching the exception.
+
+To only get the path that is not found, without searching a correction, write these lines at the beginning of the script,
+or once for all the tests in the file ``conftest.py`` of pytest:
+
+.. code-block:: python
+
+    from pywinauto_recorder.player import PlayerSettings, RepairMode
+
+    PlayerSettings.repair_mode = RepairMode.off

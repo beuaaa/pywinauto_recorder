@@ -29,9 +29,10 @@ from win32con import IDC_WAIT, MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE, MOUSEEVEN
 from .core import type_separator, path_separator, get_entry, get_entry_list, find_elements, find_elements_in, \
 	get_window_candidates, get_sorted_region, get_wrapper_path, is_int, is_absolute_path, set_native_window_handle, \
 	get_native_window_handle, find_window_candidates, SPECIAL_CHARACTERS, get_element_entry, split_backend_prefix, \
-	add_backend_prefix
+	add_backend_prefix, get_element_info_path, get_kept_parent, set_kept_parent
 from .backends import backend_of, get_backend, TreeItem
 from .items import displayed_item_path
+from . import repair
 from functools import partial, update_wrapper
 from cachetools import func
 import math
@@ -53,13 +54,26 @@ class PywinautoRecorderException(Exception):
 
 
 class FailedSearch(PywinautoRecorderException):
-	"""FailedSearch is a subclass of *PywinautoRecorderException* that is raised when a search for a control fails."""
+	"""
+	FailedSearch is a subclass of *PywinautoRecorderException* that is raised when a search for a control fails.
 
-	...
+	The attribute 'not_found' is the full path, or the item path, that designates nothing, or None if the search failed for
+	another reason, like several elements with the same path.
+	"""
+
+	def __init__(self, message="", not_found=None):
+		"""
+		Creates a FailedSearch.
+
+		:param message: The message of the exception
+		:param not_found: The full path, or the item path, that designates nothing, or None
+		"""
+		super().__init__(message)
+		self.not_found = not_found
 
 
 __all__ = [
-	'PlayerSettings', 'MoveMode', 'ButtonLocation', 'load_dictionary', 'shortcut', 'full_definition', 'UIPath',
+	'PlayerSettings', 'RepairMode', 'MoveMode', 'ButtonLocation', 'load_dictionary', 'shortcut', 'full_definition', 'UIPath',
 	'Window', 'Region', 'find', 'find_all', 'move_window', 'move', 'click', 'left_click', 'right_click',
 	'double_left_click', 'triple_left_click', 'double_click', 'triple_click',
 	'drag_and_drop', 'middle_drag_and_drop', 'right_drag_and_drop', 'menu_click',
@@ -73,6 +87,23 @@ def unescape_special_char(string):
 	for character, escaped in SPECIAL_CHARACTERS:
 		string = string.replace(escaped, character)
 	return string
+
+
+class RepairMode(str, Enum):
+	"""
+	The RepairMode class is an enumeration of what the player does when an element is not found.
+
+	The application may have changed since the script was written (see PlayerSettings.repair_mode). It is a 'str'
+	enumeration, so a mode is equal to its value: RepairMode.suggest == "suggest".
+	"""
+
+	off = "off"
+	"""The search fails: the message of the :class:`FailedSearch` gives the path that is not found."""
+
+	suggest = "suggest"
+	"""The default mode. The search fails too, but the message also suggests what to change in the script, if an element
+	is close to the searched one: its name, its type or its ancestors changed. Otherwise, it gives the part of the path
+	that is found. The correction is searched after the timeout, and this search is given up after about 10 seconds."""
 
 
 class PlayerSettings:
@@ -97,6 +128,11 @@ class PlayerSettings:
 	speed up the next searches of the block: a unique element, searched without the [] operator, is searched among
 	their descendants instead of all the windows of the desktop. When it is not found there, it is searched in all the
 	windows of the desktop, like when keep_block_elements is False. See :doc:`/element_paths`."""
+
+	repair_mode = RepairMode.suggest
+	"""What the player does when an element is not found after the timeout (see :class:`RepairMode`). By default, the
+	message of the error suggests a correction of the script. With RepairMode.off, it only gives the path that is not
+	found, and nothing is searched after the timeout. See :doc:`/element_paths`."""
 	
 	@staticmethod
 	def _apply_settings(
@@ -668,6 +704,25 @@ def _search_elements(full_element_path, one_element=False):
 		they are all needed by find_all and by the [] operator.
 	:return: The elements found
 	"""
+	parent, parent_path, top_level_parent, backend = get_kept_parent()
+	elements = _search_elements_once(full_element_path, one_element)
+	if elements or parent is None or not backend.keeps_parent_path(parent):
+		return elements
+	# The path kept for the parent of the last element found has an old name if, for example, the title of the window
+	# changed since: the elements of this parent are not found with the new title. They are searched again in this case.
+	kept_parent = get_kept_parent()
+	set_kept_parent()
+	try:
+		if get_element_info_path(parent, top_level_parent, backend) not in ("", parent_path):
+			elements = _search_elements_once(full_element_path, one_element)
+	finally:
+		if not elements:
+			set_kept_parent(*kept_parent)  # a search that finds nothing changes nothing for the next ones
+	return elements
+
+
+def _search_elements_once(full_element_path, one_element):
+	"""Returns the elements found with full_element_path, see _search_elements."""
 	levels = _open_blocks(full_element_path) if one_element and PlayerSettings.keep_block_elements else []
 	if not levels:
 		return find_elements(full_element_path)
@@ -692,6 +747,50 @@ def _find_elements_or(full_element_path, default, one_element=False):
 		return _search_elements(full_element_path, one_element)
 	except Exception:
 		return default
+
+
+def _add_suggestion(error, suggestion, *args):
+	"""
+	Adds to the message of a FailedSearch what RepairMode.suggest gives (see PlayerSettings.repair_mode and repair).
+
+	:param error: The FailedSearch. Nothing is added if the search failed for another reason (see FailedSearch.not_found).
+	:param suggestion: The function of the module repair that gives the text
+	:param args: The arguments of this function
+	"""
+	if PlayerSettings.repair_mode != RepairMode.suggest or not error.not_found:
+		return
+	kept_parent = get_kept_parent()
+	try:
+		text = suggestion(*args)
+	except Exception:
+		return  # the user interface is changing, or it cannot be read: only the search that failed matters
+	finally:
+		set_kept_parent(*kept_parent)  # the script may catch the error: this search changes nothing for the next ones
+	if text:
+		error.args = (str(error) + "\n" + text,)
+
+
+def _add_path_suggestion(error, full_element_path, script_path):
+	"""
+	Adds to the message of a FailedSearch the correction of the path that is not found (see repair.path_suggestion).
+
+	:param error: The FailedSearch. Nothing is added if the search failed for another reason, or if the element of a
+		wrapper vanished: it has no path.
+	:param full_element_path: The full path of the searched element
+	:param script_path: The path given by the script, relative to the UIPath blocks or not. None or '' for the element of
+		the block, and a wrapper if the script does not give a path.
+	"""
+	if not error.not_found:
+		return
+	if error.not_found != full_element_path:  # the reference element of the operator [] is not found
+		script_path = get_entry(get_entry_list(full_element_path)[-1])[2][0]
+	if script_path and not isinstance(script_path, str):
+		script_paths = []
+	elif script_path and is_absolute_path(script_path):
+		script_paths = [script_path]
+	else:
+		script_paths = UIPath._path_list + ([script_path] if script_path else [])
+	_add_suggestion(error, repair.path_suggestion, error.not_found, script_paths)
 
 
 def find_cache_clear():
@@ -739,7 +838,7 @@ def _find_item(wrapper, item, timeout):
 				get_wrapper_path(wrapper) + "' after " + str(timeout) + " s of searching."
 			if last_error is not None:
 				message += " Last error: " + repr(last_error)
-			raise FailedSearch(message)
+			raise FailedSearch(message, not_found=item)
 		time.sleep(min(_ITEM_SEARCH_PAUSE, max(0.0, timeout - (time.time() - t0))))
 
 
@@ -804,7 +903,7 @@ def _wait_for_elements(full_element_path, timeout, t0, one_element=False):
 	while not elements:
 		if (time.time() - t0) > timeout:
 			msg = "No element found with the UIPath '" + full_element_path + "' after " + str(timeout) + " s of searching."
-			raise FailedSearch(msg)
+			raise FailedSearch(msg, not_found=full_element_path)
 		try:
 			elements = _search_elements(full_element_path, one_element)
 			if not elements:
@@ -874,7 +973,7 @@ def _find_reference_element(full_element_path, full_smart_element_path):
 		elements_list = "\n".join(
 			get_element_entry(elem.element_info, backend_of(elem)) for elem in ref_unique_element)
 		msg += f"{len(ref_unique_element) } elements found with the UIPath '{full_smart_element_path}': \n{elements_list}"
-	raise FailedSearch(msg)
+	raise FailedSearch(msg, not_found=None if ref_unique_element else full_smart_element_path)
 
 
 def _failed_search(full_element_path, elements, index_error_message):
@@ -959,22 +1058,44 @@ def find(
 	if isinstance(element_path, TreeItem):
 		return element_path
 	t0 = time.time()
+	script_path = element_path
 	if element_path is None or isinstance(element_path, str):
 		if element_path is not None:
 			element_path = re.sub(r"%\([+-]?\d*.?\d*,\s?[+-]?\d*.?\d*\)$", "", element_path)  # remove "%(?, ?)"
 		full_element_path = UIPath.get_full_path(element_path, backend)
 	else:
 		full_element_path = get_wrapper_path(element_path)
-	if PlayerSettings.use_cache:
-		wrapper = _cached_find(full_element_path, get_native_window_handle(), timeout=timeout)
-		if item is not None and not _exists(wrapper.element_info):
-			# The element of the cache vanished: an item would be searched in vain in it
-			find_cache_clear()
-			wrapper = _find(full_element_path, timeout=timeout)
-	else:
-		wrapper = _find(full_element_path, timeout=timeout)
-	if item is not None:
+	try:
+		wrapper = _find_with_cache(full_element_path, timeout, is_for_item=item is not None)
+	except FailedSearch as error:
+		_add_path_suggestion(error, full_element_path, script_path)
+		raise
+	if item is None:
+		return wrapper
+	try:
 		return _find_item(wrapper, item, max(0.0, timeout - (time.time() - t0)))
+	except FailedSearch as error:
+		_add_suggestion(error, repair.item_suggestion, backend_of(wrapper), wrapper, item)
+		raise
+
+
+def _find_with_cache(full_element_path, timeout, is_for_item):
+	"""
+	Finds an element with its full path, in the cache of :func:`find` if it is used.
+
+	:param full_element_path: The full path of the element
+	:param timeout: The maximum duration of the search, in seconds
+	:param is_for_item: True to search an item in the element
+	:return: The wrapper of the element
+	:raises FailedSearch: if the element is not found
+	"""
+	if not PlayerSettings.use_cache:
+		return _find(full_element_path, timeout=timeout)
+	wrapper = _cached_find(full_element_path, get_native_window_handle(), timeout=timeout)
+	if is_for_item and not _exists(wrapper.element_info):
+		# The element of the cache vanished: an item would be searched in vain in it
+		find_cache_clear()
+		wrapper = _find(full_element_path, timeout=timeout)
 	return wrapper
 
 
@@ -1382,7 +1503,7 @@ def _distance(pt_1, pt_2):
 	return math.hypot(pt_2[0] - pt_1[0], pt_2[1] - pt_1[1])
 
 
-def _find_menu_items(menu_item_path, menu_path, timeout):
+def _find_menu_items(menu_item_path, menu_path, index, timeout):
 	"""
 	Finds the items of an open menu that match menu_item_path.
 
@@ -1391,6 +1512,7 @@ def _find_menu_items(menu_item_path, menu_path, timeout):
 
 	:param menu_item_path: The path of the items
 	:param menu_path: The path of the menu given to menu_click, for the message of the error
+	:param index: The index of the items in this path
 	:param timeout: The maximum duration of each search, in seconds
 	:return: The items found
 	:raises FailedSearch: if no item is found
@@ -1403,9 +1525,12 @@ def _find_menu_items(menu_item_path, menu_path, timeout):
 		time.sleep(1)
 		ws = find_all(menu_item_path, timeout=timeout)
 	if not ws:
-		raise FailedSearch(
-			"No menu item found with the UIPath '" + UIPath.get_full_path(menu_item_path) +
-			"' while clicking on the menu '" + menu_path + "'.")
+		full_path = UIPath.get_full_path(menu_item_path)
+		error = FailedSearch(
+			"No menu item found with the UIPath '" + full_path + "' while clicking on the menu '" + menu_path + "'.",
+			not_found=full_path)
+		_add_suggestion(error, repair.menu_suggestion, full_path, menu_path, index)
+		raise error
 	return ws
 
 
@@ -1465,7 +1590,7 @@ def menu_click(
 				UIPath._path_list = []
 			mouse_cursor_pos = win32api_GetCursorPos()
 			menu_item_path = str_menu + path_separator + menu_entry + type_separator + str_menu_item
-			ws = _find_menu_items(menu_item_path, menu_path, timeout)
+			ws = _find_menu_items(menu_item_path, menu_path, i, timeout)
 			ws.sort(key=lambda w: _distance(w.rectangle().mid_point(), mouse_cursor_pos))
 			w = ws[0]
 			if i == 0:
