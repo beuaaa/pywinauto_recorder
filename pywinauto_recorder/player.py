@@ -6,6 +6,7 @@ from enum import Enum
 from typing import Optional, Sequence, Union, NewType
 import time
 import re
+import inspect
 import ntpath
 import pathlib
 import warnings
@@ -74,8 +75,9 @@ class FailedSearch(PywinautoRecorderException):
 
 __all__ = [
 	'PlayerSettings', 'RepairMode', 'MoveMode', 'ButtonLocation', 'load_dictionary', 'shortcut', 'full_definition', 'UIPath',
-	'Window', 'Region', 'find', 'find_all', 'move_window', 'move', 'click', 'left_click', 'right_click',
+	'Window', 'Region', 'find', 'find_all', 'move_window', 'move', 'click', 'left_click', 'right_click', 'middle_click',
 	'double_left_click', 'triple_left_click', 'double_click', 'triple_click',
+	'double_right_click', 'triple_right_click', 'double_middle_click', 'triple_middle_click',
 	'drag_and_drop', 'middle_drag_and_drop', 'right_drag_and_drop', 'menu_click',
 	'mouse_wheel', 'send_keys', 'set_combobox', 'set_text', 'exists', 'select_file', 'playback',
 	'find_cache_clear', 'UIApplication', 'start_application', 'connect_application', 'focus_on_application',
@@ -1401,22 +1403,28 @@ def click(
 
 
 def wrapped_partial(func, *args, **kwargs):
+	"""Returns a partial function of func, whose docstring gives the values of its arguments before the one of func."""
 	partial_func = partial(func, *args, **kwargs)
 	update_wrapper(partial_func, func)
 	partial_func.__doc__ = "This function is a partial function derived from the :func:`" + func.__name__
-	partial_func.__doc__ += "` general function.\nThe parameters of the function are set with the following values:"
+	partial_func.__doc__ += "` general function.\nThe parameters of the function are set with the following values:\n"
 	for key in kwargs.keys():
-		partial_func.__doc__ += "\n    - " + str(key) + "=" + str(kwargs[key])
-	partial_func.__doc__ += "\n\n" + func.__doc__
+		partial_func.__doc__ += "\n- " + str(key) + "=" + str(kwargs[key])
+	partial_func.__doc__ += "\n\n" + inspect.cleandoc(func.__doc__ or "")
 	return partial_func
 
 
 left_click = wrapped_partial(click, button=ButtonLocation.left)
 right_click = wrapped_partial(click, button=ButtonLocation.right)
+middle_click = wrapped_partial(click, button=ButtonLocation.middle)
 double_left_click = wrapped_partial(click, button=ButtonLocation.left, click_count=2)
 double_click = wrapped_partial(click, button=ButtonLocation.left, click_count=2)
 triple_left_click = wrapped_partial(click, button=ButtonLocation.left, click_count=3)
 triple_click = wrapped_partial(click, button=ButtonLocation.left, click_count=3)
+double_right_click = wrapped_partial(click, button=ButtonLocation.right, click_count=2)
+triple_right_click = wrapped_partial(click, button=ButtonLocation.right, click_count=3)
+double_middle_click = wrapped_partial(click, button=ButtonLocation.middle, click_count=2)
+triple_middle_click = wrapped_partial(click, button=ButtonLocation.middle, click_count=3)
 
 
 def drag_and_drop(

@@ -58,7 +58,8 @@ ElementEvent = namedtuple('ElementEvent', ['strategy', 'rectangle', 'path', 'ite
 SendKeysEvent = namedtuple('SendKeysEvent', ['line'])
 MouseWheelEvent = namedtuple('MouseWheelEvent', ['delta'])
 DragAndDropEvent = namedtuple(
-	'DragAndDropEvent', ['path', 'dx1', 'dy1', 'path2', 'dx2', 'dy2', 'item1', 'item2'], defaults=(None, None))
+	'DragAndDropEvent', ['path', 'dx1', 'dy1', 'path2', 'dx2', 'dy2', 'item1', 'item2', 'button'],
+	defaults=(None, None, 'left'))
 ClickEvent = namedtuple('ClickEvent', ['button', 'click_count', 'path', 'dx', 'dy', 'time', 'item'], defaults=(None,))
 FindEvent = namedtuple('FindEvent', ['path', 'dx', 'dy', 'time', 'item'], defaults=(None,))
 MenuEvent = namedtuple('MenuEvent', ['path', 'menu_path'])
@@ -336,6 +337,15 @@ def _get_element_argument(path, dx, dy, common_path, relative_coordinate_mode, i
 	return _escape_special_char(_get_absolute_path(path)) + coordinates + ABSOLUTE_PATH_SUFFIX
 
 
+_PLAYER_BUTTONS = ('left', 'middle', 'right')
+"""The mouse buttons that the Player can press: a click of another one, like the button "back", is not recorded."""
+
+
+def _button_prefix(button):
+	"""Returns the beginning of the name of a function of the Player for a button: '' for the left one, or 'right_'."""
+	return '' if button == 'left' else button + '_'
+
+
 def _get_script_line(event, common_path, relative_coordinate_mode):
 	"""
 	Returns the line of the script that replays an event.
@@ -353,7 +363,7 @@ def _get_script_line(event, common_path, relative_coordinate_mode):
 		return 'menu_click(u"' + _escape_special_char(event.menu_path) + '")\n'
 	if isinstance(event, DragAndDropEvent):
 		backend_name = _backend_of_the_call([event.path, event.path2], common_path)
-		return 'drag_and_drop(u"' + _get_element_argument(
+		return _button_prefix(event.button) + 'drag_and_drop(u"' + _get_element_argument(
 			event.path, event.dx1, event.dy1, common_path, relative_coordinate_mode, event.item1, backend_name) + \
 			'", u"' + _get_element_argument(
 				event.path2, event.dx2, event.dy2, common_path, relative_coordinate_mode, event.item2, backend_name) + \
@@ -364,8 +374,8 @@ def _get_script_line(event, common_path, relative_coordinate_mode):
 	if isinstance(event, ClickEvent):
 		argument = _get_element_argument(
 			event.path, event.dx, event.dy, common_path, relative_coordinate_mode, event.item, backend_name)
-		button = '' if event.button == 'left' else event.button + '_'
-		return ['', '', 'double_', 'triple_'][event.click_count] + button + 'click(u"' + argument + arguments
+		click = ['', '', 'double_', 'triple_'][event.click_count] + _button_prefix(event.button) + 'click'
+		return click + '(u"' + argument + arguments
 	argument = _get_element_argument(
 		event.path, event.dx, event.dy, common_path, relative_coordinate_mode, backend_name=backend_name)
 	return 'wrapper = find(u"' + argument + arguments  # FindEvent
@@ -796,7 +806,8 @@ def _drag_and_drop_event(events, i_press, i, threshold):
 	dx1, dy1 = _position_in_element(start, _position_at(events, i_press))
 	dx2, dy2 = _position_in_element(end, _position_at(events, i))
 	return DragAndDropEvent(
-		path=start.path, dx1=dx1, dy1=dy1, path2=end.path, dx2=dx2, dy2=dy2, item1=start.item, item2=end.item)
+		path=start.path, dx1=dx1, dy1=dy1, path2=end.path, dx2=dx2, dy2=dy2, item1=start.item, item2=end.item,
+		button=events[i].button)
 
 
 def _remove_mouse_and_element_events(events, i1, i):
@@ -819,7 +830,8 @@ def _process_drag_and_drop_or_click_events(events, i, thresholds=DEFAULT_MOUSE_T
 	is a click at the position of the press: a double or triple click if the previous clicks were quick and near (see
 	_find_previous_click). The mouse button, mouse move and element events from the press to the release are removed.
 	A release without press is removed (see _find_press). A click or a drag and drop is removed, and a message is
-	printed, when no element was found under the mouse cursor: before, the recording was lost.
+	printed, when no element was found under the mouse cursor: before, the recording was lost. It is the same when the
+	Player cannot press the button (see _PLAYER_BUTTONS): before, the script called a function that does not exist.
 
 	:param events: The events of the recording
 	:param i: The index of a release of a mouse button
@@ -830,7 +842,10 @@ def _process_drag_and_drop_or_click_events(events, i, thresholds=DEFAULT_MOUSE_T
 	if i_press == -1:
 		del events[i]
 		return i
-	if _position_at(events, i_press) is None:
+	button, reason = events[i].button, "no element was found under the mouse cursor."
+	if button not in _PLAYER_BUTTONS:
+		event, reason = None, "the player cannot press the mouse button '" + button + "'."
+	elif _position_at(events, i_press) is None:
 		event = None  # no mouse move before the press, which is impossible after start_recording
 	elif _is_drag(events, i_press, i, thresholds.drag):
 		event = _drag_and_drop_event(events, i_press, i, thresholds.drag)
@@ -839,7 +854,7 @@ def _process_drag_and_drop_or_click_events(events, i, thresholds=DEFAULT_MOUSE_T
 		event = _click_event(events, i_press, i, click_count, thresholds.drag)
 	i = _remove_mouse_and_element_events(events, i_press, i)
 	if event is None:
-		print("A mouse click is not recorded: no element was found under the mouse cursor.")
+		print("A mouse click is not recorded: " + reason)
 		del events[i]
 	else:
 		events[i] = event
