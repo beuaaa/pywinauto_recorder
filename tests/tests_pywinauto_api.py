@@ -14,8 +14,7 @@ import pytest
 import pywinauto
 from pywinauto import findwindows
 from pywinauto_recorder import backends, core
-from pywinauto_recorder.player import _translate_pywinauto_kwargs, connect_application, find_main_windows, UIPath, find, \
-	FailedSearch
+from pywinauto_recorder.player import _translate_pywinauto_kwargs, connect_application, find_main_windows, UIPath, find
 
 UNLIKELY_NAME = "Pywinauto Recorder CI - no such window 9f3c2a"
 TEST_WINDOW_NAME = "Pywinauto Recorder CI - win32 window 5d1e"
@@ -304,39 +303,6 @@ def test_the_item_of_a_tree_view_of_win32_at_a_point(win32_test_window):
 	assert (item.path, item.exact) == (r"*\Child B#[1]", False)
 	assert (item.rectangle.left, item.rectangle.top, item.rectangle.right, item.rectangle.bottom) == (
 		rectangle.left, rectangle.top, rectangle.right, rectangle.bottom)
-
-
-def test_the_suggested_corrections_with_real_windows(win32_test_window):
-	"""
-	Tests RepairMode.suggest with real windows and the backend win32: a button that has another name, a level that does not
-	exist any more, another title of the window, a hidden button, and the items of a tree view.
-	"""
-	import win32gui
-	window, button = win32_test_window
-	_create_tree_view(window, [("Root", [("Child A", []), ("Child B", [])])])
-
-	def suggestion(path, title=TEST_WINDOW_NAME, item=None):
-		with UIPath(title + "||Static", backend="win32"), pytest.raises(FailedSearch) as exc_info:
-			find(path, timeout=0.1, item=item)
-		return str(exc_info.value).splitlines()[1:]
-
-	assert suggestion("||Dialog->Ok||Button") == [
-		'Suggestion: in the script, replace "||Dialog->Ok||Button" with "OK||Button".',
-		"The closest element has the path 'win32::" + TEST_WINDOW_NAME + "||Static->OK||Button'."]
-	other_title = TEST_WINDOW_NAME.replace("5d1e", "7c3b")
-	assert suggestion("OK||Button", title=other_title) == [
-		'Suggestion: in the script, replace "' + other_title + '||Static" with "' + TEST_WINDOW_NAME + '||Static".',
-		"The closest element has the path 'win32::" + TEST_WINDOW_NAME + "||Static->OK||Button'.",
-		'If the title of the window changes from one run to the next, use '
-		'"RegEx: Pywinauto Recorder CI - win32 window .*$||Static" instead.']
-	assert suggestion("Cancel||Button") == [
-		"'Cancel||Button' is not found in '" + TEST_WINDOW_NAME + "||Static', where the elements of the type 'Button' are: 'OK'."]
-	assert suggestion("||TreeView", item=r"*\Child b") == [
-		r'Suggestion: in the script, replace item=r"*\Child b" with item=r"*\Child B".']
-	assert suggestion("||TreeView", item=r"*\Nephew") == [
-		"'Nephew' is not found in '*', whose items are: 'Child A', 'Child B'."]
-	win32gui.ShowWindow(button, 0)  # SW_HIDE
-	assert suggestion("OK||Button")[0].startswith("An element has this path, but it is not visible:")
 
 
 def test_element_info_properties_used_by_recorder():

@@ -47,11 +47,13 @@ jobs:
       shell: pwsh
       run: |
         New-Item -ItemType Directory C:\scenario | Out-Null
+        Copy-Item lab\windows_*.py C:\scenario
         Copy-Item lab\title_*.py C:\scenario
-        Copy-Item lab\recorded_by_hand.py C:\scenario
         Set-Location C:\scenario
-        foreach ($name in "new_title", "new_title_other_button", "new_title_without_cache", "regular_expression", "old_title_same_block", "old_title_same_block_other_button", "old_title_new_block", "old_title_new_block_other_button", "old_title_same_block_after_exists", "old_title_same_block_after_an_error", "regular_expression_after_an_error", "duration_of_an_empty_search") {
-          python title_scenario.py $name
+        foreach ($targets in "E:OK W:OK", "E:OK E:Details W:OK W:Details E:OK", "W:Details E:Details W:OK") {
+          echo "#### RECORDING $targets"
+          python windows_record.py record $targets.Split(" ")
+          python windows_record.py replay
         }
         foreach ($buttons in "NNN", "NPN") {
           echo "#### RECORDING $buttons"

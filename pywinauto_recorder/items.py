@@ -14,7 +14,7 @@ import re
 
 
 __all__ = ['ITEM_SEPARATOR', 'MAX_ITEMS', 'REGEX_PREFIX', 'ItemAtPoint', 'TreeItem', 'displayed_item_path',
-           'item_level', 'matching_items', 'parse_item_path', 'recorded_item_path', 'regex_character']
+           'matching_items', 'parse_item_path', 'recorded_item_path']
 
 ITEM_SEPARATOR = "\\"
 """The separator of the levels of an item path, like r"*\\Network adapters\\Intel(R) Ethernet Connection I219-LM"."""
@@ -102,7 +102,7 @@ def matching_items(level, items, texts):
 	return matches if index is None else matches[index:index + 1]
 
 
-def regex_character(character):
+def _regex_character(character):
 	"""
 	Returns a character in a regular expression of an item path, which cannot have a backslash: it is the separator of
 	the levels. A special character is put in a set, like '[.]'; '\\', '^' and '[' cannot be: '.' replaces them.
@@ -114,7 +114,7 @@ def regex_character(character):
 	return character
 
 
-def item_level(text):
+def _item_level(text):
 	"""
 	Returns the level of an item path that designates the items of a text (see parse_item_path): the text itself, or a
 	regular expression when the text would be read otherwise, like '*', a text with ITEM_SEPARATOR, a text that ends
@@ -124,7 +124,7 @@ def item_level(text):
 	:return: (the level, the level as parse_item_path returns it)
 	"""
 	if not text or text == '*' or ITEM_SEPARATOR in text or text.startswith(REGEX_PREFIX) or _ITEM_INDEX.match(text):
-		expression = ''.join(regex_character(character) for character in text) + '$'
+		expression = ''.join(_regex_character(character) for character in text) + '$'
 		return REGEX_PREFIX + expression, (REGEX_PREFIX + expression, re.compile(expression), None)
 	return text, (text, None, None)
 
@@ -152,7 +152,7 @@ def recorded_item_path(tree, item):
 			levels.append('*')
 		else:
 			text = texts[siblings.index(item)] if item in siblings else tree.text(item)
-			level, parsed_level = item_level(text)
+			level, parsed_level = _item_level(text)
 			matching = [sibling for sibling, sibling_text in zip(siblings, texts)
 			            if _item_level_matches(parsed_level, sibling_text)]
 			if len(matching) > 1 and item in matching:

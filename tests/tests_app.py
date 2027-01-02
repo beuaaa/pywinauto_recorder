@@ -6,6 +6,7 @@ They need no application under test and no user interaction, so they run in the 
 """
 
 import ctypes
+import itertools
 import pathlib
 import re
 import warnings
@@ -2355,6 +2356,43 @@ def test_get_script():
 		'with UIPath(u"Untitled - Paint||Window"):\n'
 		'\tdrag_and_drop(u"Canvas||Pane%(-50.00,-50.00)", u"Canvas||Pane%(50.00,50.00)")\n'
 		'\tmenu_click(u"File->Save as")\n')
+
+
+def test_get_script_of_two_windows_with_the_same_region():
+	"""
+	Tests that the UIPath block of the region is written in the one of each window.
+
+	Before, it was not written in the second window when it was the same region as in the first one: the script of the
+	clicks in two message boxes could not be replayed.
+	"""
+	events = [
+		recorder.ClickEvent("left", 1, "Error||Window->||Group->OK||Button", 0.0, 0.0, 1.0),
+		recorder.ClickEvent("left", 1, "Warning||Window->||Group->OK||Button", 0.0, 0.0, 2.0)]
+	assert recorder._get_script(events).endswith(
+		'\n\nwith UIPath(u"Error||Window"):\n'
+		'\twith UIPath(u"||Group"):\n'
+		'\t\tclick(u"OK||Button")\n'
+		'\nwith UIPath(u"Warning||Window"):\n'
+		'\twith UIPath(u"||Group"):\n'
+		'\t\tclick(u"OK||Button")\n')
+
+
+def test_the_clicks_of_a_script_designate_the_recorded_elements(monkeypatch):
+	"""
+	Tests the UIPath blocks of all the sequences of three clicks in two windows that have the same regions.
+
+	Each script is run with a function 'click' that only notes the full path of its element.
+	"""
+	from pywinauto_recorder import player
+	clicked = []
+	monkeypatch.setattr(player, "click", lambda path: clicked.append(player.UIPath.get_full_path(path)))
+	paths = [
+		window + region + "->OK||Button"
+		for window in ("A||Window", "B||Window") for region in ("", "->||Group", "->||Group->Options||Group")]
+	for clicks in itertools.product(paths, repeat=3):
+		clicked.clear()
+		exec(recorder._get_script([recorder.ClickEvent("left", 1, path, 0.0, 0.0, 1.0) for path in clicks]), {})
+		assert tuple(clicked) == clicks
 
 
 def test_process_events_click():
