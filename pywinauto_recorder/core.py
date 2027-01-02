@@ -467,13 +467,22 @@ last_parent_backend = None
 """The backend of last_parent_element_info: the path of the parent is used only for the paths of the same backend."""
 
 
+def forget_parent_path():
+	"""
+	Forgets the path of the parent kept by get_element_info_path. It is called before each search: an ancestor of the
+	elements, like their window, may have another name since the last one.
+	"""
+	global last_parent_element_info, last_parent_element_info_path
+	last_parent_element_info, last_parent_element_info_path = None, None
+
+
 def get_element_info_path(element_info, element_info_top_level_parent=None, backend=None):
 	"""
 	Returns the path of an element_info object, from its top level parent to the element.
 
 	The path of the parent of the last element is kept: the path of the next element that has the same parent is
 	computed without reading the names and the types of their ancestors again, when the backend allows it (see
-	backends.Backend.keeps_parent_path).
+	backends.Backend.keeps_parent_path), until forget_parent_path is called.
 
 	:param element_info: The element_info object
 	:param element_info_top_level_parent: The element_info of the top level parent of the element, if it is known, or
@@ -528,6 +537,9 @@ def filter_with_match_entry_list(window, descendants, entry_list, relative=False
 	"""
 	result = []
 	ds = {}
+	# Before, the path of the last parent was kept from one search to the next one: after a change of the title of the
+	# window, an element that had the same parent as the last one found was not found, or was found with its old path
+	forget_parent_path()
 	for d in descendants:
 		wp = get_element_info_path(d, window, backend)
 		if wp not in ds:

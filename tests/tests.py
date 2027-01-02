@@ -1015,6 +1015,25 @@ def test_get_element_info_path_after_an_element_whose_name_has_a_path_separator(
 	assert core.get_element_info_path(two, calculator) == "Calculator||Window->||Custom->Number pad||Group->Two||Button"
 
 
+def test_an_element_whose_ancestors_have_another_name_is_found_again(desktop):
+	"""
+	Tests that an element is found with its new path, and no longer with the old one, when the title of its window or the
+	name of its group changes after it was found.
+
+	Before, the path of its parent was kept from one search to the next one: the button "Next" of a window whose title
+	gives the number of the page was clicked once, and then it was not found in the next page.
+	"""
+	calculator, number_pad = desktop.element("Calculator"), desktop.element("Calculator->->Number pad")
+	old_path = "RegEx: Calc||Window->||Custom->Number pad||Group->One||Button"
+	assert _names(core.find_elements("Calculator||Window->||Custom->Number pad||Group->One||Button")) == ["One"]
+	calculator._name = "Calculator - Scientific"
+	assert _names(core.find_elements("Calculator - Scientific||Window->*->One||Button")) == ["One"]
+	assert _names(core.find_elements(old_path)) == ["One"]
+	number_pad._name = "Keypad"
+	assert core.find_elements(old_path) == []
+	assert _names(core.find_elements("RegEx: Calc||Window->||Custom->Keypad||Group->One||Button")) == ["One"]
+
+
 def test_find_elements_after_the_search_of_a_window_with_a_regular_expression(desktop):
 	"""
 	Tests the search of an element after the search of its window with a regular expression.
