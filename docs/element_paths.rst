@@ -98,7 +98,15 @@ Python):
   unless the string is a raw string: ``r"RegEx: .* - Notepad\+\+$||Window"``.
 
 A name that changes, like the title of a window that contains the name of a file, is a typical use of a regular
-expression.
+expression. For example, when a recorded action changes the title of the window, the recorder writes the next actions in
+another ``UIPath`` block, with the new title. A single block is enough with a regular expression that matches these
+titles:
+
+.. code-block:: python
+
+    with UIPath("RegEx: Page .* - Application$||Window"):
+        click("||Group->Next||Button")  # the title was "Page 1 - Application"
+        click("||Group->Next||Button")  # the title was "Page 2 - Application"
 
 .. _re: https://docs.python.org/3/library/re.html
 
