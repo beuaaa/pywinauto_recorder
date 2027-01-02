@@ -265,17 +265,9 @@ When an application changes
 ---------------------------
 
 After a change of the application, a path can designate nothing any more: a button has another name, an element has
-another type, or a new element contains it. The player then raises a ``FailedSearch`` exception after the timeout. With
-``RepairMode.suggest``, the message of this exception also gives what to change in the script. Write these lines at the
-beginning of the script, or once for all the tests in the file ``conftest.py`` of pytest:
-
-.. code-block:: python
-
-    from pywinauto_recorder.player import PlayerSettings, RepairMode
-
-    PlayerSettings.repair_mode = RepairMode.suggest
-
-For example, a script recorded with the Paint of Windows 10 gives this message with the one of Windows 11:
+another type, or a new element contains it. The player then raises a ``FailedSearch`` exception after the timeout, and
+the message of this exception also gives what to change in the script. For example, a script recorded with the Paint of
+Windows 10 gives this message with the one of Windows 11:
 
 .. code-block:: text
 
@@ -298,3 +290,12 @@ For example, a script recorded with the Paint of Windows 10 gives this message w
 - The correction is searched after the timeout. This lasts less than a second for most of the windows, a few seconds for
   a window that has thousands of elements, and it is given up after about 10 seconds. To test if an element exists, call
   :func:`~pywinauto_recorder.player.exists`, which never searches a correction, rather than catching the exception.
+
+To only get the path that is not found, without searching a correction, write these lines at the beginning of the script,
+or once for all the tests in the file ``conftest.py`` of pytest:
+
+.. code-block:: python
+
+    from pywinauto_recorder.player import PlayerSettings, RepairMode
+
+    PlayerSettings.repair_mode = RepairMode.off

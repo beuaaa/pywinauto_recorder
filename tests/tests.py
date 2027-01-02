@@ -2417,9 +2417,8 @@ def _add_elements(parent, tree):
 def changed_applications(desktop, monkeypatch):
 	"""
 	Adds to the fake desktop a part of Paint and of Notepad of Windows 11, where the paths recorded with Windows 10
-	designate nothing any more, and activates RepairMode.suggest.
+	designate nothing any more.
 	"""
-	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
 	monkeypatch.setattr(core, "core_settings", core.CoreSettings())
 	monkeypatch.setattr(time, "sleep", lambda seconds: None)
 	monkeypatch.setattr(player, "_print_progress", lambda symbol: None)
@@ -2696,7 +2695,6 @@ def test_the_suggestion_of_an_item_of_a_menu(changed_applications, monkeypatch):
 
 def test_the_suggestions_with_the_backend_win32(win32_desktop, monkeypatch):
 	"""Tests the messages with the backend win32: for an element, and for an item of a tree view."""
-	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
 	monkeypatch.setattr(time, "sleep", lambda seconds: None)
 	monkeypatch.setattr(player, "_print_progress", lambda symbol: None)
 
@@ -2730,9 +2728,10 @@ def test_the_suggestions_with_the_backend_win32(win32_desktop, monkeypatch):
 
 def test_repair_mode_only_adds_a_text_to_the_error_of_a_search(changed_applications, monkeypatch):
 	"""
-	Tests that nothing is searched after the timeout by default, nor by exists and find_all, whose search may fail without
-	an error, and that an error of the search of a correction does not replace the FailedSearch.
+	Tests that a correction is searched by default, and that RepairMode.off does not search it, nor exists and find_all,
+	whose search may fail without an error. An error of the search of a correction does not replace the FailedSearch.
 	"""
+	assert PlayerSettings.repair_mode is RepairMode.suggest
 	suggestions = []
 
 	def path_suggestion(*args):

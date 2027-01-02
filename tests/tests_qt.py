@@ -20,7 +20,7 @@ import pytest
 import pywintypes
 
 from pywinauto_recorder import backends, items, player, qt_server, qt_trees, recorder
-from pywinauto_recorder.player import FailedSearch, PlayerSettings, RepairMode, UIPath
+from pywinauto_recorder.player import FailedSearch, PlayerSettings, UIPath
 from pywinauto_recorder.qt_trees import Row, ShownRows
 
 COLLAPSED, EXPANDED, LEAF = 0, 1, 3
@@ -440,13 +440,12 @@ def test_items_not_found(qt_application, monkeypatch):
 	assert not application.server_is_loaded()
 
 
-def test_suggested_corrections(qt_application, monkeypatch):
+def test_suggested_corrections(qt_application):
 	"""
 	Tests RepairMode.suggest with UI Automation and with the Qt server: the path of a tree whose dock has another name,
 	another title of the window, a level that does not exist, and the items of a collapsed item.
 	"""
 	qt_application()
-	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
 
 	def suggestion(window, path, item=None):
 		with UIPath(window), pytest.raises(FailedSearch) as exc_info:

@@ -4,7 +4,7 @@ import time
 import warnings
 import win32api
 from pywinauto_recorder.core import Strategy
-from pywinauto_recorder.player import find_cache_clear, PlayerSettings, RepairMode
+from pywinauto_recorder.player import find_cache_clear
 
 
 @pytest.fixture(autouse=True)
@@ -18,16 +18,12 @@ def run_around_tests():
 
 
 @pytest.fixture
-def start_kill_app(request, monkeypatch):
+def start_kill_app(request):
 	"""
 	`start_kill_app` starts an application and kills it when the test is done.
-
-	The applications change with the versions of Windows: when an element is not found any more, the message of the error
-	suggests what to change in the test.
 	
 	:param request: The request with the application name for the application to start and to kill.
 	"""
-	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
 	app_name = request.param
 	app = pywinauto.Application(backend="win32")
 	app.start(app_name)

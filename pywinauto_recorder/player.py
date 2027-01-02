@@ -91,19 +91,19 @@ def unescape_special_char(string):
 
 class RepairMode(str, Enum):
 	"""
-	The RepairMode class is an enumeration of what the player does when an element is not found any more, because the
-	application changed (see PlayerSettings.repair_mode).
+	The RepairMode class is an enumeration of what the player does when an element is not found.
 
-	It is a 'str' enumeration, so a mode is equal to its value: RepairMode.suggest == "suggest".
+	The application may have changed since the script was written (see PlayerSettings.repair_mode). It is a 'str'
+	enumeration, so a mode is equal to its value: RepairMode.suggest == "suggest".
 	"""
 
 	off = "off"
 	"""The search fails: the message of the :class:`FailedSearch` gives the path that is not found."""
 
 	suggest = "suggest"
-	"""The search fails too, but the message also suggests what to change in the script, if an element is close to the
-	searched one: its name, its type or its ancestors changed. Otherwise, it gives the part of the path that is found.
-	The correction is searched after the timeout, and this search is given up after about 10 seconds."""
+	"""The default mode. The search fails too, but the message also suggests what to change in the script, if an element
+	is close to the searched one: its name, its type or its ancestors changed. Otherwise, it gives the part of the path
+	that is found. The correction is searched after the timeout, and this search is given up after about 10 seconds."""
 
 
 class PlayerSettings:
@@ -129,9 +129,10 @@ class PlayerSettings:
 	their descendants instead of all the windows of the desktop. When it is not found there, it is searched in all the
 	windows of the desktop, like when keep_block_elements is False. See :doc:`/element_paths`."""
 
-	repair_mode = RepairMode.off
-	"""What the player does when an element is not found after the timeout (see :class:`RepairMode`). With
-	RepairMode.suggest, the message of the error suggests a correction of the script. See :doc:`/element_paths`."""
+	repair_mode = RepairMode.suggest
+	"""What the player does when an element is not found after the timeout (see :class:`RepairMode`). By default, the
+	message of the error suggests a correction of the script. With RepairMode.off, it only gives the path that is not
+	found, and nothing is searched after the timeout. See :doc:`/element_paths`."""
 	
 	@staticmethod
 	def _apply_settings(
