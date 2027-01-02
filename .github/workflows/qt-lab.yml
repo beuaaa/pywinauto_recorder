@@ -1,4 +1,4 @@
-# Test of the workflow build_qt.yml for injectlib: the same steps on several versions of the sources (branch to delete)
+# Use the DLLs kept by the workflow build_qt.yml of injectlib in the tests of pywinauto (branch to delete)
 name: Qt lab
 on:
   push:
@@ -12,19 +12,15 @@ env:
 
 jobs:
   build:
-    name: ${{matrix.sources.name}}, ${{matrix.build.backend}} ${{matrix.build.arch}} (Qt ${{matrix.build.qt}})
+    name: ${{matrix.backend}} ${{matrix.arch}} (Qt ${{matrix.qt}})
+    # windows-2025 has Visual Studio 2026 only
     runs-on: windows-2022
 
     strategy:
       # Show all the versions that fail, not only the first one
       fail-fast: false
       matrix:
-        sources:
-        - {name: master, repository: pywinauto/injectlib, ref: 8d0e6418116fbcfb7dee05aa9616d34dac75f78e, error: none}
-        - {name: one copy, repository: beuaaa/injectlib, ref: shared-qt-sources, error: none}
-        - {name: written for Qt6 only, repository: beuaaa/injectlib, ref: shared-qt-sources, error: qt6_only}
-        - {name: written for Qt5 only, repository: beuaaa/injectlib, ref: shared-qt-sources, error: qt5_only}
-        build:
+        include:
         - {backend: qt5, arch: x64, qt: 5.15.2, qt_arch: win64_msvc2019_64, platform: x64}
         - {backend: qt5, arch: x86, qt: 5.15.2, qt_arch: win32_msvc2019, platform: Win32}
         - {backend: qt6, arch: x64, qt: 6.9.3, qt_arch: win64_msvc2022_64, platform: x64}
@@ -32,30 +28,18 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
-        repository: ${{matrix.sources.repository}}
-        ref: ${{matrix.sources.ref}}
-
-    - name: Add an error
-      if: matrix.sources.error != 'none'
-      shell: bash
-      run: |
-        file=backends/qt/src/winmsg_listener/qt_utils.cpp
-        if [ ${{matrix.sources.error}} = qt6_only ]; then
-          sed -i 's/switch (value.userType())/switch (value.metaType().id())/' $file
-        else
-          sed -i 's/QDateTime::fromString(text, Qt::ISODate)/QDateTime::fromString(text, Qt::SystemLocaleDate)/' $file
-        fi
-        git diff --stat
+        repository: beuaaa/injectlib
+        ref: shared-qt-sources
 
     - name: Install Qt
       uses: jurplel/install-qt-action@v4
       with:
-        version: ${{matrix.build.qt}}
-        arch: ${{matrix.build.qt_arch}}
+        version: ${{matrix.qt}}
+        arch: ${{matrix.qt_arch}}
         archives: qtbase qtdeclarative
 
     - name: Configure CMake
-      run: cmake -G "Visual Studio 17 2022" -A ${{matrix.build.platform}} -S backends/${{matrix.build.backend}} -B build -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+      run: cmake -G "Visual Studio 17 2022" -A ${{matrix.platform}} -S backends/${{matrix.backend}} -B build -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
 
     - name: Build
       run: cmake --build build --config ${{env.BUILD_TYPE}}
@@ -63,6 +47,46 @@ jobs:
     - name: Collecting artifacts
       uses: actions/upload-artifact@v7
       with:
-        name: ${{matrix.sources.name}}_${{matrix.build.backend}}_${{matrix.build.arch}}
-        path: build/src/winmsg_listener/${{env.BUILD_TYPE}}/${{matrix.build.backend}}_srv.dll
+        name: ${{matrix.backend}}_${{matrix.arch}}
+        path: build/src/winmsg_listener/${{env.BUILD_TYPE}}/${{matrix.backend}}_srv.dll
         if-no-files-found: error
+
+  use:
+    name: use ${{matrix.backend}} ${{matrix.arch}}
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - {backend: qt5, arch: x64}
+        - {backend: qt5, arch: x86}
+        - {backend: qt6, arch: x64}
+    steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: "3.12"
+        architecture: ${{matrix.arch}}
+    - uses: actions/download-artifact@v7
+      with:
+        name: ${{matrix.backend}}_${{matrix.arch}}
+        path: artifact
+    - name: Tests of pywinauto with this DLL
+      shell: bash
+      run: |
+        pip install -q pywin32 psutil comtypes mock pytest pytest-timeout injectlib==0.0.3
+        target=$(python -c "import injectlib, os; print(os.path.dirname(injectlib.__file__))")/libs/${{matrix.backend}}/${{matrix.arch}}/${{matrix.backend}}_srv.dll
+        python - <<'PY'
+        import glob, struct
+        for name in glob.glob('artifact/*.dll'):
+            data = open(name, 'rb').read()
+            offset = struct.unpack_from('<I', data, 0x3c)[0]
+            print(name, len(data), {0x8664: 'x64', 0x14c: 'x86'}[struct.unpack_from('<H', data, offset + 4)[0]])
+        PY
+        sha256sum "$target" artifact/*.dll | cut -c1-16
+        cp artifact/${{matrix.backend}}_srv.dll "$target"
+        git clone -q --depth 1 https://github.com/pywinauto/pywinauto /c/pywinauto
+        cd /c/pywinauto
+        PYTHONPATH="C:\\pywinauto" python -m pytest -q -p no:cacheprovider --timeout 120 pywinauto/unittests/test_${{matrix.backend}}_element_info.py pywinauto/unittests/test_${{matrix.backend}}wrapper_info.py 2>&1 | tail -6
+        test ${PIPESTATUS[0]} = 0
