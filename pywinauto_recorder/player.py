@@ -1512,9 +1512,12 @@ def _wait_before_the_drop(source_window_handle, x_source, y_source):
 	Waits until the button of a drag and drop can be released: the mouse cursor has just arrived on the destination.
 
 	Some applications ignore the drop when the button is released as soon as the mouse arrives on the destination: they
-	need mouse moves over the destination, and some time to take them into account. And an application that is slow to
-	start the drag misses the drop if the button is already released. In the meantime, it does not answer to the messages:
-	the button can be released when the applications of the source and of the destination answer at once, 2 times in a row.
+	need mouse moves over the destination, and some time to take them into account.
+
+	An application that is slow to start the drag misses the drop if the button is already released. Then the next click,
+	somewhere else, does the drop. In the meantime, the application does not answer to the messages: the button can be
+	released when the applications of the source and of the destination answer at once, 2 times in a row. The mouse moves
+	before each message, because Qt needs a move after the start of the drag: the first answer may come just before it.
 
 	:param source_window_handle: The handle of the window where the button was pressed
 	:param x_source: The x coordinate of the press
@@ -1522,14 +1525,13 @@ def _wait_before_the_drop(source_window_handle, x_source, y_source):
 	"""
 	windows = {source_window_handle, win32gui_WindowFromPoint(win32api_GetCursorPos())}
 	deadline = time.time() + _DRAG_AND_DROP_TIMEOUT
-	_move_back_and_forth(x_source, y_source)
 	n_quick_answers = 0
 	while n_quick_answers < 2 and time.time() < deadline:
+		_move_back_and_forth(x_source, y_source)
 		time.sleep(_DRAG_AND_DROP_PAUSE / 2)
 		if all([_answers_at_once(window, deadline - time.time()) for window in windows]):
 			n_quick_answers += 1
 		else:
-			_move_back_and_forth(x_source, y_source)
 			n_quick_answers = 0
 
 

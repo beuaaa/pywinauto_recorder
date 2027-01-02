@@ -2999,9 +2999,9 @@ def test_drag_and_drop_sequence(monkeypatch):
 	"""
 	Tests the sequence of 'drag_and_drop'.
 
-	The button is pressed on the source, then there is a pause, the move to the destination, a small move back and
-	forth on the path that was followed, and a pause before the release. In the middle of this pause and at its end, the
-	windows of the source and of the destination answer to a message.
+	The button is pressed on the source, then there is a pause, and the move to the destination. Then there is 2 times a
+	small move back and forth on the path that was followed, a pause, and a message to the windows of the source and of the
+	destination, before the release.
 	Some applications ignore the drop when the button is released as soon as the mouse arrives on the destination.
 	"""
 	mouse = _FakeMouse(monkeypatch, {"Source||Pane": (100, 100), "Destination||Pane": (300, 100)})
@@ -3018,31 +3018,27 @@ def test_drag_and_drop_sequence(monkeypatch):
 		("mouse at", (298, 100)),
 		("mouse at", (300, 100)),
 		("pause", pause / 2),
+		("mouse at", (298, 100)),
+		("mouse at", (300, 100)),
 		("pause", pause / 2),
 		player.MOUSEEVENTF_LEFTUP]
 
 
-@pytest.mark.parametrize("answers, expected", [
-	([], "moves pause message pause message"),
-	([1.5], "moves pause message moves pause message pause message"),
-	([0.0, 0.7, 0.0, 2.0], "moves pause message pause message moves pause message pause message moves pause message pause message"),
-	([0.05, 0.05], "moves pause message pause message"),
-	([None], "moves pause message pause message"),
+@pytest.mark.parametrize("answers, nb_messages", [
+	([], 2), ([1.5], 3), ([0.0, 0.7, 0.0, 2.0], 6), ([0.05, 0.05], 2), ([None], 2),
 ], ids=["ready", "slow to start", "slow several times", "almost ready", "closed window"])
-def test_drag_and_drop_waits_for_the_application(monkeypatch, answers, expected):
+def test_drag_and_drop_waits_for_the_application(monkeypatch, answers, nb_messages):
 	"""
 	Tests that the button is released when the application answers at once to 2 messages in a row, and that the mouse moves
-	again over the destination after a slow answer.
+	over the destination before each message.
 
 	Before, an application that needed 0.5 s to start the drag missed the drop: the button was already released.
 	"""
 	mouse = _FakeMouse(monkeypatch, {"Source||Pane": (100, 100), "Destination||Pane": (300, 100)}, answers)
 	monkeypatch.setattr(player, "win32gui_WindowFromPoint", lambda point: 1)  # the same window
 	player.drag_and_drop("Source||Pane", "Destination||Pane", duration=0)
-	names = {"pause": "pause", "message to": "message", "mouse at": "moves"}
-	sequence = [names[entry[0]] for entry in mouse.log[4:-1] if entry != ("mouse at", (300, 100))]
-	assert " ".join(sequence) == expected
-	assert mouse.log[-1] == player.MOUSEEVENTF_LEFTUP
+	before_a_message = [("mouse at", (298, 100)), ("mouse at", (300, 100)), ("pause", 0.1), ("message to", 1)]
+	assert mouse.log[4:] == before_a_message * nb_messages + [player.MOUSEEVENTF_LEFTUP]
 
 
 def test_drag_and_drop_waits_for_the_application_of_the_destination(monkeypatch):
@@ -3082,7 +3078,7 @@ def test_drag_and_drop_moves_back_and_forth_on_the_path(monkeypatch):
 	"""Tests that the small move before the release goes 2 pixels back towards the source, whatever the direction."""
 	mouse = _FakeMouse(monkeypatch, {"Source||Pane": (500, 500), "Destination||Pane": (530, 540)})
 	player.drag_and_drop("Source||Pane", "Destination||Pane", duration=0, button=player.ButtonLocation.right)
-	assert mouse.positions_after_the_arrival() == [(529, 538), (530, 540)]
+	assert mouse.positions_after_the_arrival() == [(529, 538), (530, 540)] * 2
 	assert mouse.log[1] == player.MOUSEEVENTF_RIGHTDOWN
 	assert mouse.log[-1] == player.MOUSEEVENTF_RIGHTUP
 	assert mouse.cursor_pos == (530, 540)

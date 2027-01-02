@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete): three variants of the wait before a drop
+# Experiments on a Windows runner (branch to delete): the drag and drop of the branch in slow applications, and the tests
 name: Qt lab
 on:
   push:
@@ -6,13 +6,32 @@ on:
 permissions:
   contents: read
 jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [ "3.8", "3.11", "3.13" ]
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-python@v6
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Install
+      run: pip install -e ".[dev]" PySide6-Essentials${{ matrix.python-version == '3.11' && '==6.5.3' || '' }}
+    - name: Tests
+      run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -q
+    - name: Tests with a Qt application
+      if: always()
+      run: python -m pytest -c tests/pytest.ini tests/tests_qt.py -q
   drag:
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        variant: [ "A", "B", "C" ]
+        part: [ 1, 2 ]
         load: [ 0, 6 ]
         qt: [ "6.12.1", "6.5.3" ]
     steps:
@@ -24,18 +43,29 @@ jobs:
       run: pip install . PySide6-Essentials==${{ matrix.qt }}
     - name: Drag and drop
       shell: pwsh
-      env:
-        VARIANT: ${{ matrix.variant }}
       run: |
         New-Item -ItemType Directory C:\scenario | Out-Null
         Copy-Item lab\drag_*.py C:\scenario
         Copy-Item tests\qt_app.py C:\scenario
         Set-Location C:\scenario
         for ($i = 0; $i -lt ${{ matrix.load }}; $i++) { Start-Process python -ArgumentList "-c", "`"while True: pass`"" -WindowStyle Hidden }
-        $env:SLOW_PRESS = ""; $env:SLOW_ENTER = ""; $env:SLOW_TARGET = ""
-        python drag_repeat.py 5 tree
-        python drag_repeat.py sweep 0.40 0.74 0.01 1
-        $env:SLOW_ENTER = "0.3"
-        python drag_repeat.py sweep 0.40 0.70 0.02 1
-        $env:SLOW_ENTER = ""; $env:SLOW_START = "0.5"; $env:SLOW_TARGET = "0.5"
-        python drag_repeat.py 4 target
+        function Drag($press, $start, $enter, $target, $n, $destination) {
+          $env:SLOW_PRESS = $press; $env:SLOW_START = $start; $env:SLOW_ENTER = $enter; $env:SLOW_TARGET = $target
+          python drag_repeat.py $n $destination
+        }
+        if (${{ matrix.part }} -eq 1) {
+          Drag "" "" "" "" 15 tree
+          $env:SLOW_PRESS = ""; $env:SLOW_ENTER = ""; $env:SLOW_TARGET = ""
+          python drag_repeat.py sweep 0.30 0.90 0.01 1
+        } else {
+          foreach ($start in "1.5", "4") { Drag "" $start "" "" 3 tree }
+          foreach ($press in "0.5", "1", "2") { Drag $press "" "" "" 3 tree }
+          Drag "1" "0.7" "" "" 4 tree
+          Drag "0.7" "0.15" "" "" 4 tree
+          Drag "" "" "1" "" 4 tree
+          Drag "0.5" "0.5" "0.5" "" 4 tree
+          Drag "" "" "" "" 4 target
+          Drag "" "1" "" "" 4 target
+          Drag "" "" "" "1" 4 target
+          Drag "0.5" "0.5" "" "1" 4 target
+        }
