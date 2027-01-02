@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete): the drag and drop test, repeated after the test that comes before it
+# Experiments on a Windows runner (branch to delete): a drag and drop in an application that is slow to start it
 name: Qt lab
 on:
   push:
@@ -12,22 +12,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [ 1, 2, 3, 4 ]
-        python: [ "3.10", "3.13" ]
+        qt: [ "6.12.1", "6.5.3" ]
+        patient: [ "", "1" ]
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
-        python-version: ${{ matrix.python }}
+        python-version: "3.11"
     - name: Install
-      run: pip install -e ".[dev]" PySide6-Essentials pytest-repeat
+      run: pip install . PySide6-Essentials==${{ matrix.qt }}
     - name: Drag and drop
       shell: pwsh
+      env:
+        PATIENT: ${{ matrix.patient }}
       run: |
         New-Item -ItemType Directory C:\scenario | Out-Null
-        Copy-Item -Recurse tests C:\scenario\tests
-        python lab\drag_prepare.py C:/scenario/tests C:/scenario/drag.log
+        Copy-Item lab\drag_*.py C:\scenario
+        Copy-Item tests\qt_app.py C:\scenario
         Set-Location C:\scenario
-        python -m pytest -c tests/pytest.ini tests/tests_qt.py -q -k "tree_with_columns or drag_and_drop_of_items" --count 80 --repeat-scope session 2>&1 | Select-String -Pattern "passed|failed" | Select-Object -Last 3
-        python $env:GITHUB_WORKSPACE\lab\drag_report.py C:\scenario\drag.log
-        exit 0
+        foreach ($start in "0", "0.3", "0.5", "0.7", "1.5") {
+          $env:SLOW_START = $start; $env:SLOW_PRESS = "0"
+          python drag_repeat.py 5 0.5
+        }
+        foreach ($press in "0.5", "1", "2") {
+          $env:SLOW_START = "0"; $env:SLOW_PRESS = $press
+          python drag_repeat.py 5 0.5
+        }
+        $env:SLOW_START = "0.7"; $env:SLOW_PRESS = "1"
+        python drag_repeat.py 5 0.5

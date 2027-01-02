@@ -1,4 +1,5 @@
 """The application qt_app.py, which also writes what the tree receives during a drag and drop, with the time."""
+import os
 import sys
 import time
 
@@ -18,6 +19,7 @@ class LoggedTree(QtWidgets.QTreeWidget):
 
     def mousePressEvent(self, event):
         self.note("press", item=self.text_at(event))
+        time.sleep(float(os.environ.get("SLOW_PRESS", "0")))  # an application that does something when an item is selected
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
@@ -31,6 +33,7 @@ class LoggedTree(QtWidgets.QTreeWidget):
 
     def startDrag(self, actions):
         self.note("startDrag")
+        time.sleep(float(os.environ.get("SLOW_START", "0")))  # an application that is slow to start the drag
         super().startDrag(actions)
         self.note("end of startDrag")
 
