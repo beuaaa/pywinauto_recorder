@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete): a drag and drop in an application that is slow to start it
+# Experiments on a Windows runner (branch to delete): a drag and drop in applications that are slow
 name: Qt lab
 on:
   push:
@@ -8,35 +8,43 @@ permissions:
 jobs:
   drag:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         qt: [ "6.12.1", "6.5.3" ]
-        patient: [ "", "1" ]
+        version: [ "0.10.0", "branch" ]
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
         python-version: "3.11"
-    - name: Install
+    - name: Install the published version
+      if: matrix.version == '0.10.0'
+      run: pip install pywinauto-recorder==0.10.0 PySide6-Essentials==${{ matrix.qt }}
+    - name: Install the branch
+      if: matrix.version == 'branch'
       run: pip install . PySide6-Essentials==${{ matrix.qt }}
     - name: Drag and drop
       shell: pwsh
-      env:
-        PATIENT: ${{ matrix.patient }}
       run: |
         New-Item -ItemType Directory C:\scenario | Out-Null
         Copy-Item lab\drag_*.py C:\scenario
         Copy-Item tests\qt_app.py C:\scenario
         Set-Location C:\scenario
-        foreach ($start in "0", "0.3", "0.5", "0.7", "1.5") {
-          $env:SLOW_START = $start; $env:SLOW_PRESS = "0"
-          python drag_repeat.py 5 0.5
+        function Drag($press, $start, $enter, $target, $n, $destination, $click) {
+          $env:SLOW_PRESS = $press; $env:SLOW_START = $start; $env:SLOW_ENTER = $enter; $env:SLOW_TARGET = $target
+          if ($click) { python drag_repeat.py $n $destination click } else { python drag_repeat.py $n $destination }
         }
-        foreach ($press in "0.5", "1", "2") {
-          $env:SLOW_START = "0"; $env:SLOW_PRESS = $press
-          python drag_repeat.py 5 0.5
-        }
-        $env:SLOW_START = "0.7"; $env:SLOW_PRESS = "1"
-        python drag_repeat.py 5 0.5
+        Drag "" "" "" "" 20 tree
+        foreach ($start in "0.3", "0.5", "0.6", "0.7", "0.8", "1.5", "4") { Drag "" $start "" "" 6 tree }
+        foreach ($press in "0.5", "0.7", "1", "2") { Drag $press "" "" "" 5 tree }
+        Drag "1" "0.7" "" "" 5 tree
+        Drag "0.7" "0.15" "" "" 5 tree
+        Drag "" "" "1" "" 5 tree
+        Drag "0.5" "0.5" "0.5" "" 5 tree
+        Drag "" "" "" "" 5 target
+        Drag "" "1" "" "" 5 target
+        Drag "" "" "" "1" 5 target
+        Drag "0.5" "0.5" "" "1" 5 target
+        Drag "" "0.7" "" "" 3 tree click

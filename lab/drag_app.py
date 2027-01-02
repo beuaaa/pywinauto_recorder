@@ -1,4 +1,4 @@
-"""The application qt_app.py, which also writes what the tree receives during a drag and drop, with the time."""
+"""The application qt_app.py, which also writes what the tree receives during a drag and drop, and which can be slow."""
 import os
 import sys
 import time
@@ -7,9 +7,11 @@ import qt_app
 from PySide6 import QtWidgets
 
 
-class LoggedTree(QtWidgets.QTreeWidget):
-    moves = 0
+def slow(name):
+    time.sleep(float(os.environ.get(name) or "0"))
 
+
+class LoggedTree(qt_app.OptionsTree if hasattr(qt_app, "OptionsTree") else QtWidgets.QTreeWidget):
     def note(self, what, **values):
         qt_app.write_event("log", what=what, t=time.time(), **values)
 
@@ -19,11 +21,10 @@ class LoggedTree(QtWidgets.QTreeWidget):
 
     def mousePressEvent(self, event):
         self.note("press", item=self.text_at(event))
-        time.sleep(float(os.environ.get("SLOW_PRESS", "0")))  # an application that does something when an item is selected
+        slow("SLOW_PRESS")
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        self.moves += 1
         self.note("move", item=self.text_at(event), buttons=event.buttons().value)
         super().mouseMoveEvent(event)
 
@@ -33,26 +34,23 @@ class LoggedTree(QtWidgets.QTreeWidget):
 
     def startDrag(self, actions):
         self.note("startDrag")
-        time.sleep(float(os.environ.get("SLOW_START", "0")))  # an application that is slow to start the drag
+        slow("SLOW_START")
         super().startDrag(actions)
         self.note("end of startDrag")
 
     def dragEnterEvent(self, event):
         self.note("dragEnter", item=self.text_at(event))
+        slow("SLOW_ENTER")
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
         super().dragMoveEvent(event)
         self.note("dragMove", item=self.text_at(event), accepted=event.isAccepted())
 
-    def dragLeaveEvent(self, event):
-        self.note("dragLeave")
-        super().dragLeaveEvent(event)
-
     def dropEvent(self, event):
         self.note("drop", item=self.text_at(event))
         super().dropEvent(event)
 
 
-QtWidgets.QTreeWidget = LoggedTree
+qt_app.OptionsTree = QtWidgets.QTreeWidget = LoggedTree
 qt_app.main()

@@ -9,10 +9,12 @@ It writes an event in JSON on a line of its standard output when the user clicks
 --animated           the tree "Explorer" animates the expansion of its items
 --wide               the column of the tree "Explorer" is wider than the tree, which has a horizontal scroll bar
 --long-texts         the tree "Explorer" has 2000 more items of 100 characters at the first level
+--slow-drag          the tree "Options" needs 1 s to start a drag
 """
 
 import json
 import sys
+import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -33,6 +35,16 @@ TREE = [
 
 class ExplorerView(QtWidgets.QTreeView):
 	"""A class of the application: its name is the class of the element."""
+
+
+class OptionsTree(QtWidgets.QTreeWidget):
+	"""A tree that may be slow to start a drag, like the one of an application that prepares a lot of data."""
+
+	drag_delay = 0.0
+
+	def startDrag(self, actions):
+		time.sleep(self.drag_delay)
+		super().startDrag(actions)
 
 
 class ExplorerModel(QtGui.QStandardItemModel):
@@ -97,9 +109,10 @@ def explorer(options):
 	return dock
 
 
-def options_tree():
+def options_tree(options):
 	"""Returns the tree "Options": 2 columns, a header, check boxes, and items that can be dragged."""
-	tree = QtWidgets.QTreeWidget()
+	tree = OptionsTree()
+	tree.drag_delay = 1.0 if "--slow-drag" in options else 0.0
 	tree.setObjectName("options")
 	tree.setHeaderLabels(["Option", "Value"])
 	for name, value in (("Alpha", "1"), ("Beta", "2"), ("Gamma", "3")):
@@ -121,7 +134,7 @@ def main():
 	window.setWindowTitle("Qt test application")
 	dock = explorer(sys.argv[1:])
 	window.addDockWidget(QtCore.Qt.LeftDockWidgetArea, dock)
-	window.setCentralWidget(options_tree())
+	window.setCentralWidget(options_tree(sys.argv[1:]))
 	available = app.primaryScreen().availableGeometry()
 	window.setGeometry(available.left() + 20, available.top() + 40, 600, min(550, available.height() - 60))
 	window.resizeDocks([dock], [300], QtCore.Qt.Horizontal)
