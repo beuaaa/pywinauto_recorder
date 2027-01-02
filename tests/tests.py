@@ -2527,6 +2527,10 @@ def test_the_suggested_title_of_a_window(changed_applications):
 		"The closest element has the path 'Untitled - Notepad||Window->||Pane->Text editor||Document'.",
 		'If the title of the window changes from one run to the next, use "RegEx: .* - Notepad$||Window" instead.']
 	assert _find_in_blocks(["RegEx: .* - Notepad$||Window"], "||Pane->Text editor||Document")
+	changed_applications.element("Untitled - Notepad")._name = "*Untitled - Notepad"  # its text is modified
+	assert _suggestion([NOTEPAD], "||Pane->Text editor||Document").splitlines()[0] == \
+		'Suggestion: in the script, replace "Untitled - Notepad||Window" with "*Untitled - Notepad||Window".'
+	changed_applications.element("*Untitled - Notepad")._name = "Untitled - Notepad"
 	assert _suggestion(["notes.txt - Notepad||Window"], "*->Blah||Button") == (
 		"No window is found with 'notes.txt - Notepad||Window', but the title of 'Untitled - Notepad||Window' is close. "
 		"'Blah||Button' is not found in 'Untitled - Notepad||Window', where the elements of the type 'Button' are: 'Close'.")
@@ -2624,6 +2628,8 @@ def test_the_elements_that_look_like_the_searched_one(changed_applications):
 	# An element that has neither a name nor the same type is only designated by its place
 	assert '"||Group->||List"' in _suggestion(["Form||Window"], "||Group->||Tree")
 	assert _suggestion(["Form||Window"], "||Pane->||Tree") == "'||Pane' is not found in 'Form||Window'."
+	assert '"||Group->Address:||Edit"' in _suggestion(["Form||Window"], "||Group->||Edit")
+	assert _suggestion(["Form||Window"], "||Pane->||Edit") == "'||Pane' is not found in 'Form||Window'."
 
 
 def test_the_explanation_of_a_window_that_is_filtered(changed_applications, monkeypatch):
