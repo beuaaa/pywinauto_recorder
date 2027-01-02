@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete): a window whose title changes between two actions
+# Experiments on a Windows runner (branch to delete): a drag and drop in a Qt tree, repeated
 name: Qt lab
 on:
   push:
@@ -6,61 +6,26 @@ on:
 permissions:
   contents: read
 jobs:
-  tests:
+  drag:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        python-version: [ "3.8", "3.13" ]
+        part: [ 1, 2, 3, 4 ]
+        qt: [ "6.12.1", "6.5.3" ]
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
-        python-version: ${{ matrix.python-version }}
+        python-version: "3.11"
     - name: Install
-      run: pip install -e ".[dev]" PySide6-Essentials
-    - name: Tests
-      run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -q
-    - name: Tests with a Qt application
-      if: always()
-      run: python -m pytest -c tests/pytest.ini tests/tests_qt.py -q
-  title:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        version: [ "0.10.0", "branch" ]
-    steps:
-    - uses: actions/checkout@v5
-    - uses: actions/setup-python@v6
-      with:
-        python-version: "3.12"
-    - name: Install the published version
-      if: matrix.version == '0.10.0'
-      run: pip install pywinauto-recorder==0.10.0 PySide6-Essentials
-    - name: Install the branch
-      if: matrix.version == 'branch'
-      run: pip install . PySide6-Essentials
-    - name: Record and replay
+      run: pip install . PySide6-Essentials==${{ matrix.qt }}
+    - name: Drag and drop
       shell: pwsh
       run: |
         New-Item -ItemType Directory C:\scenario | Out-Null
-        Copy-Item lab\pages_*.py C:\scenario
-        Copy-Item lab\mouse_*.py C:\scenario
-        Copy-Item lab\windows_*.py C:\scenario
+        Copy-Item lab\drag_*.py C:\scenario
+        Copy-Item tests\qt_app.py C:\scenario
         Set-Location C:\scenario
-        echo "#### RECORDING mouse"
-        python mouse_record.py record back
-        python mouse_record.py replay
-        foreach ($scenario in "NPN jump", "NPN gap", "NPN move", "NNP move", "NNN jump", "PNN move") {
-          echo "#### RECORDING $scenario"
-          python pages_record.py record $scenario.Split(" ")
-          python pages_record.py replay
-        }
-        foreach ($targets in "E:OK W:OK", "W:Details E:Details W:OK") {
-          echo "#### RECORDING $targets"
-          python windows_record.py record $targets.Split(" ")
-          python windows_record.py replay
-        }
+        python drag_repeat.py 100 0.5
