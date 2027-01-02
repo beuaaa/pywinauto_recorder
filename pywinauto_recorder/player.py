@@ -6,6 +6,7 @@ from enum import Enum
 from typing import Optional, Sequence, Union, NewType
 import time
 import re
+import contextlib
 import inspect
 import ntpath
 import pathlib
@@ -1508,10 +1509,8 @@ def _answers_at_once(window_handle, timeout):
 	:param timeout: The maximum duration of the wait for the answer, in seconds
 	"""
 	t0 = time.time()
-	try:
+	with contextlib.suppress(Exception):  # the window was closed, or the application hangs: it is not waited for
 		win32gui_SendMessageTimeout(window_handle, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, max(1, int(1000 * timeout)))
-	except Exception:
-		pass  # the window was closed, or the application hangs: it is not waited for
 	return time.time() - t0 < _QUICK_ANSWER
 
 
