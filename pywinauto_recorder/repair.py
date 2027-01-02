@@ -166,8 +166,9 @@ def _similarity_of_words(old_words, new_words):
 
 def _title_similarity(old_title, new_title):
 	"""
-	Returns the similarity of the titles of two windows (see name_similarity): the titles of two documents of the same
-	application are close, like 'Untitled - Notepad' and 'notes.txt - Notepad'.
+	Returns the similarity of the titles of two windows (see name_similarity).
+
+	The titles of two documents of the same application are close, like 'Untitled - Notepad' and 'notes.txt - Notepad'.
 	"""
 	similarity = name_similarity(old_title, new_title)
 	old_parts, new_parts = (re.split(r'\s+[-\u2013\u2014|]\s+', title) for title in (old_title, new_title))
@@ -178,9 +179,10 @@ def _title_similarity(old_title, new_title):
 
 def _titles_regex(old_title, new_title):
 	"""
-	Returns a regular expression that matches the whole titles of two windows, or None if they have too little in common:
-	'.* - Notepad$' for 'Untitled - Notepad' and 'notes.txt - Notepad'. It has no backslash: the script can give it in any
-	string.
+	Returns a regular expression that matches the titles of two windows, or None if they have too little in common.
+
+	It is '.* - Notepad$' for 'Untitled - Notepad' and 'notes.txt - Notepad'. It matches the whole titles, and it has no
+	backslash: the script can give it in any string.
 	"""
 	n_start = 0
 	while n_start < min(len(old_title), len(new_title)) and old_title[n_start] == new_title[n_start]:
@@ -217,8 +219,9 @@ class _Entry(object):
 
 	def changed_to(self, entry):
 		"""
-		Returns the beginning of this entry, its name and its type, when it must match the entry of an element. The name
-		does not change if it already matches, like a regular expression. An entry without type does not get one.
+		Returns the beginning of this entry, its name and its type, when it must match the entry of an element.
+
+		The name does not change if it already matches, like a regular expression. An entry without type does not get one.
 		"""
 		name, entry_type, _, _ = core.get_entry(entry)
 		if self.similarity(name) == 1.0:
@@ -243,8 +246,9 @@ class _Entry(object):
 
 	def cost(self, entry):
 		"""
-		Returns the cost of the replacement of this entry by the one of an element, or None if they have nothing in
-		common. It is 0.0 if this entry matches the element.
+		Returns the cost of the replacement of this entry by the one of an element.
+
+		It is 0.0 if this entry matches the element, and None if they have nothing in common.
 
 		:param entry: The entry of the element, as a text
 		"""
@@ -282,6 +286,8 @@ class _Alignment(object):
 
 	def __init__(self, entries, element_entries):
 		"""
+		Aligns two paths.
+
 		:param entries: The _Entry objects of the searched path
 		:param element_entries: The entries of the path of the element from its window, as texts
 		"""
@@ -390,8 +396,9 @@ class _Correction(object):
 
 	def replacements(self, script_paths):
 		"""
-		Returns what must be replaced in the script: the list of (old path, new path). The new path is '' if the old one
-		must be removed.
+		Returns what must be replaced in the script: the list of (old path, new path).
+
+		The new path is '' if the old one must be removed.
 
 		:param script_paths: See path_suggestion
 		"""
@@ -440,8 +447,9 @@ class _SearchedPath(object):
 
 	def found_later(self):
 		"""
-		Returns the elements that have this path, in two lists: the visible ones, found after the timeout of the Player, and
-		the other ones, which the Player ignores.
+		Returns the elements that have this path now, in two lists: the visible ones, and the other ones.
+
+		The visible ones appeared after the timeout of the Player, which ignores the other ones.
 		"""
 		found = self._find(self.full_path, visible=None)
 		return [info for info in found if info.visible], [info for info in found if not info.visible]
@@ -453,8 +461,9 @@ class _SearchedPath(object):
 
 	def windows(self):
 		"""
-		Returns the windows where the element is searched: the ones that the first entry designates, or else the visible
-		ones whose title is close.
+		Returns the windows where the element is searched.
+
+		They are the ones that the first entry designates, or else the visible ones whose title is close.
 		"""
 		windows = core.get_window_candidates(self._path([self.entries[0].text]))
 		if windows:
@@ -584,9 +593,10 @@ class _SearchedPath(object):
 
 	def _checked_corrections(self, candidates):
 		"""
-		Returns the _Correction objects that make the searched path designate the closest elements, when the Player finds
-		them with the corrected paths. '*' replaces the entries added, unless it designates other elements too: it would
-		change the meaning of an index.
+		Returns the _Correction objects that make the searched path designate the closest elements.
+
+		The Player finds these elements with the corrected paths. '*' replaces the entries added, unless it designates other
+		elements too: it would change the meaning of an index.
 
 		:param candidates: The elements given by _candidates
 		"""
@@ -604,8 +614,9 @@ class _SearchedPath(object):
 
 	def with_regex(self, correction):
 		"""
-		Returns a _Correction with a regular expression that matches the old title of the window and the new one, or None if
-		the title did not change, or if this regular expression does not designate the element alone.
+		Returns a _Correction with a regular expression that matches the old title of the window and the new one.
+
+		It is None if the title did not change, or if this regular expression does not designate the element alone.
 		"""
 		old_window, (title, window_type, _, _) = self.entries[0], core.get_entry(correction.element_entries[0])
 		if old_window.is_any or old_window.is_regex or old_window.name == title:
@@ -623,8 +634,9 @@ class _SearchedPath(object):
 
 	def _searches(self):
 		"""
-		Gives the criteria of the searches of the elements (see Backend.find_elements): the elements that have the same type
-		or the same name, and then all the elements of the windows.
+		Gives the criteria of the successive searches of the elements (see Backend.find_elements).
+
+		The elements that have the same type or the same name are searched first, and then all the elements of the windows.
 		"""
 		if len(self.entries) > 1:
 			searches = [{'entry_type': self._element.type}] if self._element.type else []
@@ -655,8 +667,9 @@ class _SearchedPath(object):
 
 	def found_part(self):
 		"""
-		Returns what the Player finds of the path: the number of its first entries that designate elements, without the '*'
-		that follow them, and these elements. It is (0, []) if the window itself is not found.
+		Returns the number of the first entries that designate elements, and these elements.
+
+		The '*' that follow them are not counted. It returns (0, []) if the window itself is not found.
 		"""
 		for n in range(len(self.entries) - 1, 0, -1):
 			if not self.entries[n - 1].is_any:
@@ -786,8 +799,9 @@ def _with_time_limit(suggestion, *args):
 
 def path_suggestion(full_path, script_paths):
 	"""
-	Returns what the message of a FailedSearch suggests when no element is found with a path: the correction of the path, or
-	the part of the path that is found.
+	Returns what the message of a FailedSearch suggests when no element is found with a path.
+
+	It is the correction of the path, or the part of the path that is found.
 
 	:param full_path: The full path of the searched element, with the prefix of its backend
 	:param script_paths: The paths of the script whose entries make the full path: the ones of the UIPath blocks, from
@@ -815,8 +829,9 @@ def path_suggestion(full_path, script_paths):
 
 def menu_suggestion(full_path, menu_path, index):
 	"""
-	Returns what the message of a FailedSearch suggests when an item of an open menu is not found: the correction of the
-	path given to menu_click, or the names of the items.
+	Returns what the message of a FailedSearch suggests when an item of an open menu is not found.
+
+	It is the correction of the path given to menu_click, or the names of the items.
 
 	:param full_path: The full path of the searched item
 	:param menu_path: The path given to menu_click, like 'File->Save As...'
@@ -842,8 +857,9 @@ def menu_suggestion(full_path, menu_path, index):
 
 def _corrected_levels(level, names):
 	"""
-	Returns what may replace a level of an item path that designates nothing (see items.parse_item_path): the name that is
-	the closest, with the same #[n] as the level and then without it.
+	Returns what may replace a level of an item path that designates nothing (see items.parse_item_path).
+
+	It is the closest name, with the same #[n] as the level and then without it.
 
 	:param level: The level
 	:param names: The names of the items at this level, each one once
@@ -861,8 +877,9 @@ def _corrected_levels(level, names):
 
 def item_suggestion(backend, wrapper, item):
 	"""
-	Returns what the message of a FailedSearch suggests when no item of a tree is found with an item path: the correction
-	of the item path, or the items that have the same parent.
+	Returns what the message of a FailedSearch suggests when no item of a tree is found with an item path.
+
+	It is the correction of the item path, or the names of the items that have the same parent.
 
 	:param backend: The backend of the tree (see backends)
 	:param wrapper: The wrapper of the tree

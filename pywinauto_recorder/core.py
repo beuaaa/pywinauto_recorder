@@ -469,8 +469,10 @@ last_parent_backend = None
 
 def forget_parent_path():
 	"""
-	Forgets the path of the parent kept by get_element_info_path. It is called before each search: an ancestor of the
-	elements, like their window, may have another name since the last one.
+	Forgets the path of the parent kept by get_element_info_path.
+
+	It is called before each search: an ancestor of the elements, like their window, may have another name since the last
+	one.
 	"""
 	global last_parent_element_info, last_parent_element_info_path
 	last_parent_element_info, last_parent_element_info_path = None, None
