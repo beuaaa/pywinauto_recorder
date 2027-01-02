@@ -29,6 +29,32 @@ def logged_mouse_event(event, x, y, *args):
 player.win32api_mouse_event = logged_mouse_event
 
 
+def wait_variant(n_answers, pause, split):
+    """The wait before the drop, with moves before each message."""
+    def moves(x_source, y_source):
+        x, y = player.win32api_GetCursorPos()
+        length = player.math.hypot(x_source - x, y_source - y)
+        if length >= 2:
+            player._move(x, y, round(x + (x_source - x) * 2 / length), round(y + (y_source - y) * 2 / length), duration=0)
+            time.sleep(split)
+            player._move(0, 0, x, y, duration=0)
+
+    def wait(source_window_handle, x_source, y_source):
+        windows = {source_window_handle, player.win32gui_WindowFromPoint(player.win32api_GetCursorPos())}
+        deadline, n_quick_answers = time.time() + 10, 0
+        while n_quick_answers < n_answers and time.time() < deadline:
+            moves(x_source, y_source)
+            time.sleep(pause)
+            quick = all([player._answers_at_once(window, deadline - time.time()) for window in windows])
+            n_quick_answers = n_quick_answers + 1 if quick else 0
+    return wait
+
+
+VARIANTS = {"A": (2, 0.1, 0), "B": (3, 0.067, 0), "C": (2, 0.08, 0.02)}
+if os.environ.get("VARIANT"):
+    player._wait_before_the_drop = wait_variant(*VARIANTS[os.environ["VARIANT"]])
+
+
 class Application:
     def __init__(self, script):
         self.process = subprocess.Popen([sys.executable, os.path.join(HERE, script)], stdout=subprocess.PIPE, encoding="utf-8")
@@ -77,6 +103,24 @@ def one_drag_and_drop(destination, click):
         player.find_cache_clear()
 
 
+def sweep(first, last, step, number):
+    """Repeats the drag and drop with each duration of the start of the drag."""
+    missed, total, releases = [], 0, []
+    value = first
+    while value <= last + 1e-9:
+        os.environ["SLOW_START"] = "%.3f" % value
+        for _ in range(number):
+            ok, _, log, actions = one_drag_and_drop("tree", "")
+            t0 = next(t for t, name in actions if name == "PRESS")
+            releases.append(next(t for t, name in actions if name == "RELEASE") - t0)
+            total += 1
+            if not ok:
+                missed.append("%.2f" % value)
+        value += step
+    print("SWEEP variant %s, press %s, enter %s: missed %d of %d %s" % (
+        os.environ.get("VARIANT"), os.environ.get("SLOW_PRESS"), os.environ.get("SLOW_ENTER"), len(missed), total, missed), flush=True)
+
+
 def main(number, destination, click=""):
     missed, releases, lates = 0, [], []
     for i in range(number):
@@ -98,4 +142,7 @@ def main(number, destination, click=""):
         " | drops done by the next click: %s" % lates if click else ""), flush=True)
 
 
-main(int(sys.argv[1]), *sys.argv[2:])
+if sys.argv[1] == "sweep":
+    sweep(*[float(value) for value in sys.argv[2:5]], int(sys.argv[5]))
+else:
+    main(int(sys.argv[1]), *sys.argv[2:])
