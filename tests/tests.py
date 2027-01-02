@@ -1015,26 +1015,6 @@ def test_get_element_info_path_after_an_element_whose_name_has_a_path_separator(
 	assert core.get_element_info_path(two, calculator) == "Calculator||Window->||Custom->Number pad||Group->Two||Button"
 
 
-def test_an_element_whose_ancestors_have_another_name_is_found_again(desktop):
-	"""
-	Tests that an element is found with its new path, and not with the old one, when the title of its window or the name
-	of its group changes after it was found. A regular expression that matches the two titles finds it each time.
-
-	Before, the path of its parent was kept from one search to the next one: after a click on the button "Next" of
-	"Page 1", this button was not found with the path that begins with "Page 2", the new title of the window.
-	"""
-	calculator, number_pad = desktop.element("Calculator"), desktop.element("Calculator->->Number pad")
-	path, regex_path = (title + "||Window->||Custom->Number pad||Group->One||Button" for title in ("Calculator", "RegEx: Calc"))
-	assert _names(core.find_elements(path)) == ["One"]
-	calculator._name = "Calculator - Scientific"
-	assert _names(core.find_elements("Calculator - Scientific||Window->*->One||Button")) == ["One"]
-	assert core.find_elements(path) == []
-	assert _names(core.find_elements(regex_path)) == ["One"]
-	number_pad._name = "Keypad"
-	assert core.find_elements(regex_path) == []
-	assert _names(core.find_elements(regex_path.replace("Number pad", "Keypad"))) == ["One"]
-
-
 def test_find_elements_after_the_search_of_a_window_with_a_regular_expression(desktop):
 	"""
 	Tests the search of an element after the search of its window with a regular expression.
@@ -1217,6 +1197,28 @@ def test_the_element_of_an_inner_block_stays_the_same_when_the_name_of_its_windo
 			desktop.element("Calculator")._name = "Calculator - renamed"
 			assert player.find("Two||Button").element_info is desktop.element("Calculator - renamed->->Number pad->Two")
 		assert player._search_elements(UIPath.get_full_path("*->Plus||Button"), one_element=True) == []
+
+
+def test_an_element_is_found_with_the_new_title_of_its_window(desktop):
+	"""
+	Tests the searches after a change of the title of a window, and then of the name of a group: a path that gives the new
+	name designates the element, like a regular expression that matches the two names.
+
+	Before, the path kept for the parent of the last element found had the old name: after a click on the button "Next" of
+	"Page 1", this button was not found in "Page 2".
+	"""
+	one = desktop.element("Calculator->->Number pad->One")
+	with UIPath("Calculator||Window"):
+		assert player.find("||Custom->Number pad||Group->One||Button").element_info is one
+	desktop.element("Calculator")._name = "Calculator - Scientific"
+	with UIPath("Calculator - Scientific||Window"):
+		assert player.find("||Custom->Number pad||Group->One||Button").element_info is one
+	with UIPath("RegEx: Calc.*||Window"):
+		assert player.find("||Custom->Number pad||Group->One||Button").element_info is one
+	assert player.exists("Calculator||Window->||Custom->Number pad||Group->One||Button", timeout=0.01) is None
+	desktop.element("Calculator - Scientific->->Number pad")._name = "Keypad"
+	assert player.exists("RegEx: Calc.*||Window->||Custom->Keypad||Group->One||Button", timeout=0.01).element_info is one
+	assert _names(player.find_all("RegEx: Calc.*||Window->||Custom->Keypad||Group->One||Button")) == ["One"]
 
 
 def test_the_ancestors_of_an_element_that_vanished_are_not_kept(desktop):

@@ -29,7 +29,7 @@ from win32con import IDC_WAIT, MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE, MOUSEEVEN
 from .core import type_separator, path_separator, get_entry, get_entry_list, find_elements, find_elements_in, \
 	get_window_candidates, get_sorted_region, get_wrapper_path, is_int, is_absolute_path, set_native_window_handle, \
 	get_native_window_handle, find_window_candidates, SPECIAL_CHARACTERS, get_element_entry, split_backend_prefix, \
-	add_backend_prefix
+	add_backend_prefix, forget_parent_path
 from .backends import backend_of, get_backend, TreeItem
 from .items import displayed_item_path
 from . import repair
@@ -704,6 +704,16 @@ def _search_elements(full_element_path, one_element=False):
 		they are all needed by find_all and by the [] operator.
 	:return: The elements found
 	"""
+	elements = _search_elements_once(full_element_path, one_element)
+	if not elements and forget_parent_path():
+		# The path kept for the parent of the last element found has the old title of the window, if this title changed
+		# since: an element of this parent is not found with the new title, until this path is computed again
+		elements = _search_elements_once(full_element_path, one_element)
+	return elements
+
+
+def _search_elements_once(full_element_path, one_element):
+	"""Returns the elements found with full_element_path, see _search_elements."""
 	levels = _open_blocks(full_element_path) if one_element and PlayerSettings.keep_block_elements else []
 	if not levels:
 		return find_elements(full_element_path)

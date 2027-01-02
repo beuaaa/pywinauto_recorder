@@ -440,6 +440,7 @@ class _SearchedPath(object):
 	def _find(self, path, **criteria):
 		"""Returns the element_info objects that the Player finds with a path."""
 		self._clock.check()
+		core.forget_parent_path()
 		return [wrapper.element_info for wrapper in _found_elements(core.find_elements, path, **criteria)]
 
 	def _path(self, texts):

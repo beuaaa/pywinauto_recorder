@@ -1,4 +1,4 @@
-"""Records two clicks on "Next" (the title of the window changes at each click), then replays the script in a new application."""
+"""Records clicks on "Next" (N) and "Previous" (P): the title changes at each click. Then replays the script."""
 import os
 import subprocess
 import sys
@@ -14,7 +14,7 @@ def start_application():
     return application
 
 
-def record():
+def record(buttons):
     import win32api
     import win32con
     from pywinauto_recorder import player
@@ -23,13 +23,15 @@ def record():
     application = start_application()
     try:
         with player.UIPath("Page 1 - Application||Window"):
-            rectangle = player.find("*->Next||Button").rectangle()
-        x, y = rectangle.mid_point()
+            points = {name[0]: player.find("*->" + name + "||Button").rectangle().mid_point() for name in ("Next", "Previous")}
+        x, y = points["N"]
         win32api.SetCursorPos((x - 30, y - 100))
         recorder = Recorder()
         time.sleep(5)
         recorder.start_recording()
-        for dx in (0, 8, 16):
+        for i, letter in enumerate(buttons):
+            x, y = points[letter]
+            dx = 8 * i
             for step in range(-3, 1):
                 win32api.SetCursorPos((x + dx + step, y))
                 time.sleep(0.3)
@@ -65,7 +67,7 @@ def replay(name):
 
 if __name__ == "__main__":
     if sys.argv[1] == "record":
-        name = record()
+        name = record(sys.argv[2])
         print("SCRIPT")
         print(open(name, encoding="utf-8", errors="replace").read())
         print("END OF SCRIPT")
