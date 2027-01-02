@@ -20,7 +20,7 @@ import pytest
 import pywintypes
 
 from pywinauto_recorder import backends, items, player, qt_server, qt_trees, recorder
-from pywinauto_recorder.player import FailedSearch, PlayerSettings, RepairMode, UIPath
+from pywinauto_recorder.player import FailedSearch, PlayerSettings, UIPath
 from pywinauto_recorder.qt_trees import Row, ShownRows
 
 COLLAPSED, EXPANDED, LEAF = 0, 1, 3
@@ -440,13 +440,12 @@ def test_items_not_found(qt_application, monkeypatch):
 	assert not application.server_is_loaded()
 
 
-def test_suggested_corrections(qt_application, monkeypatch):
+def test_suggested_corrections(qt_application):
 	"""
 	Tests RepairMode.suggest with UI Automation and with the Qt server: the path of a tree whose dock has another name,
 	another title of the window, a level that does not exist, and the items of a collapsed item.
 	"""
 	qt_application()
-	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
 
 	def suggestion(window, path, item=None):
 		with UIPath(window), pytest.raises(FailedSearch) as exc_info:
@@ -592,11 +591,20 @@ def test_connections_with_the_qt_server(qt_application):
 		assert waiting.poll() is None
 	assert waiting.communicate()[0].split()[-1] == str(pid)
 
+	from injectlib.channel import InjectedBrokenPipeError
 	from pywinauto.qt.qt6_element_info import Qt6ElementInfo
-	assert [window.name for window in Qt6ElementInfo().children(process=pid)] == ["Qt test application"]
+
+	def windows_given_by_pywinauto():
+		for _ in range(100):
+			try:
+				return [window.name for window in Qt6ElementInfo().children(process=pid)]
+			except InjectedBrokenPipeError:
+				time.sleep(0.05)  # injectlib does not wait for the server, which is closing the last connection
+
+	assert windows_given_by_pywinauto() == ["Qt test application"]
 	with qt_server.connection(pid) as server:
 		assert server.request("Ping")["pid"] == pid
-	assert [window.name for window in Qt6ElementInfo().children(process=pid)] == ["Qt test application"]
+	assert windows_given_by_pywinauto() == ["Qt test application"]
 	qt_server._release_pipe_of_pywinauto(pid)
 	assert connect_from_another_process(5).communicate()[0].split()[-1] == str(pid)
 

@@ -15,7 +15,7 @@ import pywinauto
 from pywinauto import findwindows
 from pywinauto_recorder import backends, core
 from pywinauto_recorder.player import _translate_pywinauto_kwargs, connect_application, find_main_windows, UIPath, find, \
-	FailedSearch, PlayerSettings, RepairMode
+	FailedSearch
 
 UNLIKELY_NAME = "Pywinauto Recorder CI - no such window 9f3c2a"
 TEST_WINDOW_NAME = "Pywinauto Recorder CI - win32 window 5d1e"
@@ -306,7 +306,7 @@ def test_the_item_of_a_tree_view_of_win32_at_a_point(win32_test_window):
 		rectangle.left, rectangle.top, rectangle.right, rectangle.bottom)
 
 
-def test_the_suggested_corrections_with_real_windows(win32_test_window, monkeypatch):
+def test_the_suggested_corrections_with_real_windows(win32_test_window):
 	"""
 	Tests RepairMode.suggest with real windows and the backend win32: a button that has another name, a level that does not
 	exist any more, another title of the window, a hidden button, and the items of a tree view.
@@ -314,7 +314,6 @@ def test_the_suggested_corrections_with_real_windows(win32_test_window, monkeypa
 	import win32gui
 	window, button = win32_test_window
 	_create_tree_view(window, [("Root", [("Child A", []), ("Child B", [])])])
-	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
 
 	def suggestion(path, title=TEST_WINDOW_NAME, item=None):
 		with UIPath(title + "||Static", backend="win32"), pytest.raises(FailedSearch) as exc_info:

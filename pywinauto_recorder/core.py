@@ -469,8 +469,10 @@ last_parent_backend = None
 
 def forget_parent_path():
 	"""
-	Forgets the path of the parent kept by get_element_info_path. It is called before each search: an ancestor of the
-	elements, like their window, may have another name since the last one.
+	Forgets the path of the parent kept by get_element_info_path.
+
+	It is called before each search: an ancestor of the elements, like their window, may have another name since the last
+	one.
 	"""
 	global last_parent_element_info, last_parent_element_info_path
 	last_parent_element_info, last_parent_element_info_path = None, None
@@ -537,8 +539,9 @@ def filter_with_match_entry_list(window, descendants, entry_list, relative=False
 	"""
 	result = []
 	ds = {}
-	# Before, the path of the last parent was kept from one search to the next one: after a change of the title of the
-	# window, an element that had the same parent as the last one found was not found, or was found with its old path
+	# Before, the path of the last parent was kept from one search to the next one. After a change of the title of the
+	# window, a path with the new title designated nothing if the element had the same parent as the last one found: it
+	# was compared with the old title.
 	forget_parent_path()
 	for d in descendants:
 		wp = get_element_info_path(d, window, backend)

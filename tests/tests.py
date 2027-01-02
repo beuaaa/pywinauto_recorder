@@ -1017,21 +1017,22 @@ def test_get_element_info_path_after_an_element_whose_name_has_a_path_separator(
 
 def test_an_element_whose_ancestors_have_another_name_is_found_again(desktop):
 	"""
-	Tests that an element is found with its new path, and no longer with the old one, when the title of its window or the
-	name of its group changes after it was found.
+	Tests that an element is found with its new path, and not with the old one, when the title of its window or the name
+	of its group changes after it was found. A regular expression that matches the two titles finds it each time.
 
-	Before, the path of its parent was kept from one search to the next one: the button "Next" of a window whose title
-	gives the number of the page was clicked once, and then it was not found in the next page.
+	Before, the path of its parent was kept from one search to the next one: after a click on the button "Next" of
+	"Page 1", this button was not found with the path that begins with "Page 2", the new title of the window.
 	"""
 	calculator, number_pad = desktop.element("Calculator"), desktop.element("Calculator->->Number pad")
-	old_path = "RegEx: Calc||Window->||Custom->Number pad||Group->One||Button"
-	assert _names(core.find_elements("Calculator||Window->||Custom->Number pad||Group->One||Button")) == ["One"]
+	path, regex_path = (title + "||Window->||Custom->Number pad||Group->One||Button" for title in ("Calculator", "RegEx: Calc"))
+	assert _names(core.find_elements(path)) == ["One"]
 	calculator._name = "Calculator - Scientific"
 	assert _names(core.find_elements("Calculator - Scientific||Window->*->One||Button")) == ["One"]
-	assert _names(core.find_elements(old_path)) == ["One"]
+	assert core.find_elements(path) == []
+	assert _names(core.find_elements(regex_path)) == ["One"]
 	number_pad._name = "Keypad"
-	assert core.find_elements(old_path) == []
-	assert _names(core.find_elements("RegEx: Calc||Window->||Custom->Keypad||Group->One||Button")) == ["One"]
+	assert core.find_elements(regex_path) == []
+	assert _names(core.find_elements(regex_path.replace("Number pad", "Keypad"))) == ["One"]
 
 
 def test_find_elements_after_the_search_of_a_window_with_a_regular_expression(desktop):
@@ -2417,9 +2418,8 @@ def _add_elements(parent, tree):
 def changed_applications(desktop, monkeypatch):
 	"""
 	Adds to the fake desktop a part of Paint and of Notepad of Windows 11, where the paths recorded with Windows 10
-	designate nothing any more, and activates RepairMode.suggest.
+	designate nothing any more.
 	"""
-	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
 	monkeypatch.setattr(core, "core_settings", core.CoreSettings())
 	monkeypatch.setattr(time, "sleep", lambda seconds: None)
 	monkeypatch.setattr(player, "_print_progress", lambda symbol: None)
@@ -2696,7 +2696,6 @@ def test_the_suggestion_of_an_item_of_a_menu(changed_applications, monkeypatch):
 
 def test_the_suggestions_with_the_backend_win32(win32_desktop, monkeypatch):
 	"""Tests the messages with the backend win32: for an element, and for an item of a tree view."""
-	monkeypatch.setattr(PlayerSettings, "repair_mode", RepairMode.suggest)
 	monkeypatch.setattr(time, "sleep", lambda seconds: None)
 	monkeypatch.setattr(player, "_print_progress", lambda symbol: None)
 
@@ -2730,9 +2729,10 @@ def test_the_suggestions_with_the_backend_win32(win32_desktop, monkeypatch):
 
 def test_repair_mode_only_adds_a_text_to_the_error_of_a_search(changed_applications, monkeypatch):
 	"""
-	Tests that nothing is searched after the timeout by default, nor by exists and find_all, whose search may fail without
-	an error, and that an error of the search of a correction does not replace the FailedSearch.
+	Tests that a correction is searched by default, and that RepairMode.off does not search it, nor exists and find_all,
+	whose search may fail without an error. An error of the search of a correction does not replace the FailedSearch.
 	"""
+	assert PlayerSettings.repair_mode is RepairMode.suggest
 	suggestions = []
 
 	def path_suggestion(*args):

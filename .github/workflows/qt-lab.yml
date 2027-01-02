@@ -1,4 +1,4 @@
-# Experiments on a Windows runner (branch to delete): the suggestions of RepairMode.suggest
+# Experiments on a Windows runner (branch to delete): a window whose title changes between two actions
 name: Qt lab
 on:
   push:
@@ -6,37 +6,48 @@ on:
 permissions:
   contents: read
 jobs:
-  measure:
+  title:
     runs-on: windows-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [ "0.10.0", "branch" ]
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
         python-version: "3.12"
-    - name: Install
-      run: pip install -e ".[dev]" PySide6-Essentials
-    - name: Try the suggestions with real applications
-      run: python lab/measure_repair.py
+    - name: Install the published version
+      if: matrix.version == '0.10.0'
+      run: pip install pywinauto-recorder==0.10.0 PySide6-Essentials
+    - name: Install the branch
+      if: matrix.version == 'branch'
+      run: pip install . PySide6-Essentials
+    - name: Scenarios
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory C:\scenario | Out-Null
+        Copy-Item lab\title_*.py C:\scenario
+        Set-Location C:\scenario
+        python -c "import pywinauto_recorder, importlib.metadata as m; print('VERSION', m.version('pywinauto-recorder'), pywinauto_recorder.__file__)"
+        foreach ($name in "new_title", "new_title_other_button", "new_title_without_cache", "regular_expression", "old_title_same_block", "old_title_same_block_other_button", "old_title_new_block", "old_title_new_block_other_button", "old_title_new_block_without_cache") {
+          python title_scenario.py $name
+        }
   tests:
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-        - python-version: "3.8"
-        - python-version: "3.11"
-          pyside6-version: "==6.5.3"
-        - python-version: "3.14"
+        python-version: [ "3.8", "3.12" ]
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
         python-version: ${{ matrix.python-version }}
-        allow-prereleases: true
     - name: Install
-      run: pip install -e ".[dev]" "PySide6-Essentials${{ matrix.pyside6-version }}"
+      run: pip install -e ".[dev]" PySide6-Essentials
     - name: Tests
       run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -q
     - name: Tests with a Qt application
