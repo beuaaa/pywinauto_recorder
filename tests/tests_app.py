@@ -2641,6 +2641,56 @@ def test_process_events_click_without_element(default_mouse_thresholds, capsys):
 	assert capsys.readouterr().out == "A mouse click is not recorded: no element was found under the mouse cursor.\n"
 
 
+@pytest.mark.parametrize("button", ["left", "middle", "right"])
+@pytest.mark.parametrize("presses", [["down"], ["down", "double"], ["down", "double", "double"]])
+def test_the_script_clicks_with_the_recorded_mouse_button(default_mouse_thresholds, monkeypatch, button, presses):
+	"""
+	Tests the replay of a click, of a double click and of a triple click with each mouse button.
+
+	Before, the Recorder wrote functions that the Player did not have, like 'middle_click' and 'double_right_click'.
+	"""
+	from pywinauto_recorder import player
+	events = [_move(10, 10), _A]
+	for i, press in enumerate(presses):
+		events += [_button(press, 1.0 + i / 5, button), _button("up", 1.1 + i / 5, button)]
+	recorder._process_events(events)
+	clicks = []
+	monkeypatch.setattr(player, "move", lambda *args, **kwargs: None)
+	monkeypatch.setattr(player, "wait_is_ready_try1", lambda *args, **kwargs: None)
+	monkeypatch.setattr(player, "_win32api_mouse_click", lambda *args: clicks.append(args))
+	exec(recorder._get_script(events), {})
+	assert clicks == [(player.ButtonLocation[button], len(presses))]
+
+
+@pytest.mark.parametrize("button", ["left", "middle", "right"])
+def test_the_script_drags_with_the_recorded_mouse_button(default_mouse_thresholds, monkeypatch, button):
+	"""Tests the replay of a drag and drop with each mouse button: before, the script always used the left one."""
+	from pywinauto_recorder import player
+	events = [_move(10, 10), _A, _button("down", 1.0, button), _move(250, 21), _B, _button("up", 1.4, button)]
+	recorder._process_events(events)
+	button_events = []
+	monkeypatch.setattr(player, "move", lambda *args, **kwargs: None)
+	monkeypatch.setattr(player, "win32api_GetCursorPos", lambda: (0, 0))
+	monkeypatch.setattr(player, "_DRAG_AND_DROP_PAUSE", 0)
+	monkeypatch.setattr(player, "_wait_before_the_drop", lambda *args: None)
+	monkeypatch.setattr(player, "win32api_mouse_event", lambda event, x, y: button_events.append(event))
+	exec(recorder._get_script(events), {})
+	name = "MOUSEEVENTF_" + button.upper()
+	assert button_events == [getattr(player, name + "DOWN"), getattr(player, name + "UP")]
+
+
+def test_a_click_of_another_mouse_button_is_not_recorded(default_mouse_thresholds, capsys):
+	"""
+	Tests that a click of the button "back" of a mouse is ignored, with a message: the Player cannot press this button.
+
+	Before, the script called the function 'x_click', which does not exist.
+	"""
+	events = [
+		_move(10, 10), _A, _button("down", 1.0, "x"), _button("up", 1.1, "x"), _button("down", 2.0), _button("up", 2.1)]
+	assert _clicks(events) == [recorder.ClickEvent("left", 1, "W||Window->A||Button", -0.82, -0.55, 2.1)]
+	assert capsys.readouterr().out == "A mouse click is not recorded: the player cannot press the mouse button 'x'.\n"
+
+
 _MODIFIER_SCAN_CODES = {"shift": 42, "ctrl": 29, "alt": 56, "alt gr": 541, "windows": 91}
 """The scan codes of the modifier keys in the keyboard events of Windows (541: the left ctrl sent with alt gr)."""
 

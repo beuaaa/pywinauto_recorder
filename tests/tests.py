@@ -1222,6 +1222,23 @@ def test_an_element_is_found_with_the_new_title_of_its_window(desktop):
 	assert find_one("RegEx: Calc.*||Window", "Number pad") is None
 
 
+def test_the_recorder_finds_an_element_after_a_change_of_the_title_of_its_window(desktop):
+	"""
+	Tests the searches of the Recorder when a click on a button changes the title of the window: this button and the next
+	one, which have the same parent, are found with the new title.
+
+	Before, they were not found: a click on the next button was recorded as a click on the last button found.
+	"""
+	from pywinauto_recorder import recorder
+	recorder.find_elements.cache_clear()
+	path = "||Window->||Custom->Number pad||Group->"
+	assert _names(recorder.find_elements("Calculator" + path + "One||Button")) == ["One"]
+	desktop.element("Calculator")._name = "Calculator - Scientific"
+	assert _names(recorder.find_elements("Calculator - Scientific" + path + "One||Button")) == ["One"]
+	assert _names(recorder.find_elements("Calculator - Scientific" + path + "Two||Button")) == ["Two"]
+	recorder.find_elements.cache_clear()
+
+
 def test_a_search_that_finds_nothing_changes_nothing_for_the_next_ones(desktop, monkeypatch):
 	"""
 	Tests the searches in a block after a change of the name of a group.
@@ -3008,7 +3025,7 @@ def test_drag_and_drop_sequence(monkeypatch):
 	pause = player._DRAG_AND_DROP_PAUSE
 	assert pause > 0
 	assert player.drag_and_drop("Source||Pane", "Destination||Pane", duration=0) == "Destination||Pane"
-	messages = [entry for entry in mouse.log if entry[:1] == ("message to",)]
+	messages = [entry for entry in mouse.log if isinstance(entry, tuple) and entry[0] == "message to"]
 	assert sorted(messages) == [("message to", (100, 100))] * 2 + [("message to", (300, 100))] * 2
 	assert [entry for entry in mouse.log if entry not in messages] == [
 		("move to", "Source||Pane"),

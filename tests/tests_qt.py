@@ -554,7 +554,8 @@ def test_drag_and_drop_in_a_slow_application(qt_application):
 	"""
 	Tests a drag and drop in an application that needs 1 s to start it: the button is released when it is ready.
 
-	Before, the button was released too early, and the application missed the drop.
+	Before, the button was released too early, and the application missed the drop. It happened sometimes in the CI with an
+	application that is not slow: the first drag and drop since the start of Windows is slower than the next ones.
 	"""
 	application = qt_application("--slow-drag")
 	player.drag_and_drop(OPTIONS, OPTIONS, item1=r"Alpha\Child of Alpha", item2="Gamma", duration=0.5)
