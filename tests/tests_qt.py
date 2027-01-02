@@ -527,7 +527,8 @@ def test_drag_and_drop_of_items(qt_application):
 	"""
 	Tests a drag and drop from an item to another one.
 
-	A very busy computer may miss a quick drag and drop, as it happened once in the CI: it is then done again more slowly.
+	The first one since the start of Windows is slower, because Windows loads what it needs: in the CI, the button is sometimes
+	released before the application is ready. The drag and drop is then done again more slowly.
 	"""
 	application = qt_application()
 
