@@ -103,7 +103,7 @@ class RepairMode(str, Enum):
 	suggest = "suggest"
 	"""The search fails too, but the message also suggests what to change in the script, if an element is close to the
 	searched one: its name, its type or its ancestors changed. Otherwise, it gives the part of the path that is found.
-	The correction is searched after the timeout, and this search is given up after 10 seconds."""
+	The correction is searched after the timeout, and this search is given up after about 10 seconds."""
 
 
 class PlayerSettings:

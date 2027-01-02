@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-The correction of a path that designates nothing any more: what the message of a FailedSearch suggests with
-RepairMode.suggest (see player.PlayerSettings.repair_mode).
+The correction of a path that designates nothing any more.
 
+It is what the message of a FailedSearch suggests with RepairMode.suggest (see player.PlayerSettings.repair_mode).
 An application that changes breaks the paths of a script: a button is renamed, the type of an element changes, a level
 is added between two elements, or the title of a window gives the name of another file. The correction is searched
 without LLM, after the search of the Player failed:
@@ -31,7 +31,7 @@ __all__ = ['name_similarity', 'path_suggestion', 'menu_suggestion', 'item_sugges
 _SEARCH_DURATION = 10.0
 """
 The maximum duration, in seconds, of the search of a correction. An application that is always busy answers slowly: the
-search is given up after this duration.
+search is given up after this duration, at the end of the request in progress.
 """
 _QUICK_SEARCH_DURATION = 3.0
 """
@@ -62,10 +62,11 @@ one begins with the words of the other one, or contains them, the one of two tit
 application, and the one of two names that only differ by their numbers.
 """
 
-_UNRELATED_NAME, _NAME_ADDED, _OTHER_TYPE = 2.5, 1.5, 1.5
+_UNRELATED_NAME, _NAME_ADDED, _OTHER_TYPE, _UNNAMED_OTHER_TYPE = 2.5, 1.5, 1.5, 1.0
 """
-The costs of an entry replaced by another one: with an unrelated name, with a name when it had none, and with the same
-name but another type. The cost of a close name depends on its similarity (see _Entry.cost).
+The costs of an entry replaced by another one: with an unrelated name, with a name when it had none, with the same name
+but another type, and with another type when none of them has a name. The cost of a close name depends on its similarity
+(see _Entry.cost).
 """
 _LEVEL_ADDED, _NEXT_LEVEL_ADDED, _LEVEL_REMOVED, _UNNAMED_LEVEL_REMOVED = 1.0, 0.25, 3.0, 1.0
 """The costs of an entry added, of each one added next to it, and of an entry removed, with or without a name."""
@@ -257,6 +258,8 @@ class _Entry(object):
 		if self.type and self.type != entry_type:
 			if similarity < _SAME_WORDS or entry_type in _LABEL_TYPES:
 				return None
+			if not name:
+				return _UNNAMED_OTHER_TYPE
 			return _OTHER_TYPE if similarity == 1.0 else _OTHER_TYPE + 1.0
 		if similarity == 1.0:
 			return 0.0
@@ -528,6 +531,7 @@ class _SearchedPath(object):
 			cost_if_alone = None
 		other_types = set(_FRAME_TYPES) - {entry.type for entry in self.entries}
 		candidates = []
+		core.forget_parent_path()
 		for cost, window, info in close_elements[:_MAX_CANDIDATES]:
 			self._clock.check()
 			path = core.get_element_info_path(info, window.element_info, self._backend)
@@ -543,11 +547,12 @@ class _SearchedPath(object):
 		"""Returns True if the ancestors of an element are close enough to the ones of the searched one."""
 		if len(self.entries) == 1:
 			return True  # a window
-		other_changes = alignment.cost - self._element.cost(element_entries[-1])
+		cost = self._element.cost(element_entries[-1])
+		other_changes = alignment.cost - cost
 		if self.close_window is not None:
 			other_changes -= self.entries[0].cost(element_entries[0]) or 0.0  # the title changed, whatever the element is
-		if not self._element.name and self._element.type not in (None, core.get_entry(element_entries[-1])[1]):
-			return other_changes == 0.0  # it has neither a name nor the same type: only its place designates it
+		if cost and self._element.accepts_any_name():
+			return other_changes == 0.0  # its name or its type was added or changed: only its place designates it
 		return other_changes < _MAX_OTHER_CHANGES
 
 	def n_found(self, path, element_info):
