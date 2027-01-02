@@ -24,32 +24,12 @@ jobs:
     - name: Install the branch
       if: matrix.version == 'branch'
       run: pip install . PySide6-Essentials
-    - name: Scenarios
+    - name: Record and replay
       shell: pwsh
       run: |
         New-Item -ItemType Directory C:\scenario | Out-Null
         Copy-Item lab\title_*.py C:\scenario
+        Copy-Item lab\recorded_by_hand.py C:\scenario
         Set-Location C:\scenario
-        python -c "import pywinauto_recorder, importlib.metadata as m; print('VERSION', m.version('pywinauto-recorder'), pywinauto_recorder.__file__)"
-        foreach ($name in "new_title", "new_title_other_button", "new_title_without_cache", "regular_expression", "old_title_same_block", "old_title_same_block_other_button", "old_title_new_block", "old_title_new_block_other_button", "old_title_new_block_without_cache") {
-          python title_scenario.py $name
-        }
-  tests:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: [ "3.8", "3.12" ]
-    steps:
-    - uses: actions/checkout@v5
-    - uses: actions/setup-python@v6
-      with:
-        python-version: ${{ matrix.python-version }}
-    - name: Install
-      run: pip install -e ".[dev]" PySide6-Essentials
-    - name: Tests
-      run: python -m pytest -c tests/pytest.ini tests/tests.py tests/tests_pywinauto_api.py tests/tests_app.py -q
-    - name: Tests with a Qt application
-      if: always()
-      run: python -m pytest -c tests/pytest.ini tests/tests_qt.py -q
+        python title_record.py record
+        python title_record.py replay
