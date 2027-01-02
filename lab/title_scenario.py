@@ -83,6 +83,50 @@ def new_title_without_cache():
     new_title()
 
 
+def old_title_same_block_after_exists():
+    with UIPath(page(1)):
+        click("*->Next||Button")
+        time.sleep(0.5)
+        player.exists("*->Absent||Button", timeout=0.1)
+        click("*->Next||Button")
+
+
+def old_title_same_block_after_an_error():
+    with UIPath(page(1)):
+        click("*->Next||Button")
+        time.sleep(0.5)
+        try:
+            find("*->Nexte||Button", timeout=0.1)
+        except player.FailedSearch as error:
+            print("      caught: " + str(error).replace("\n", "\n      "))
+        click("*->Next||Button")
+
+
+def regular_expression_after_an_error():
+    with UIPath(REGEX):
+        click("*->Next||Button")
+        time.sleep(0.5)
+        try:
+            find("*->Nexte||Button", timeout=0.1)
+        except player.FailedSearch as error:
+            print("      caught: " + str(error).replace("\n", "\n      "))
+        click("*->Next||Button")
+
+
+def duration_of_an_empty_search():
+    PlayerSettings.use_cache = False
+    for keep in (True, False):
+        PlayerSettings.keep_block_elements = keep
+        with UIPath(REGEX):
+            durations = []
+            for _ in range(10):
+                find("*->Next||Button")
+                t0 = time.perf_counter()
+                player._search_elements(UIPath.get_full_path("*->Absent||Button"), one_element=True)
+                durations.append(1000 * (time.perf_counter() - t0))
+        print("      empty search, keep_block_elements=%s: %s ms" % (keep, " ".join("%.0f" % d for d in durations)))
+
+
 if __name__ == "__main__":
     name = sys.argv[1]
     application = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "title_app.py")])

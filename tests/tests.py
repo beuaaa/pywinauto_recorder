@@ -1207,18 +1207,54 @@ def test_an_element_is_found_with_the_new_title_of_its_window(desktop):
 	Before, the path kept for the parent of the last element found had the old name: after a click on the button "Next" of
 	"Page 1", this button was not found in "Page 2".
 	"""
+	def find_one(window_path, group="Number pad"):
+		with UIPath(window_path):
+			return player.exists("||Custom->" + group + "||Group->One||Button", timeout=0.01)
+
 	one = desktop.element("Calculator->->Number pad->One")
-	with UIPath("Calculator||Window"):
-		assert player.find("||Custom->Number pad||Group->One||Button").element_info is one
+	assert find_one("Calculator||Window").element_info is one
 	desktop.element("Calculator")._name = "Calculator - Scientific"
-	with UIPath("Calculator - Scientific||Window"):
-		assert player.find("||Custom->Number pad||Group->One||Button").element_info is one
-	with UIPath("RegEx: Calc.*||Window"):
-		assert player.find("||Custom->Number pad||Group->One||Button").element_info is one
-	assert player.exists("Calculator||Window->||Custom->Number pad||Group->One||Button", timeout=0.01) is None
+	assert find_one("Calculator - Scientific||Window").element_info is one
+	assert find_one("RegEx: Calc.*||Window").element_info is one
+	assert find_one("Calculator||Window") is None
 	desktop.element("Calculator - Scientific->->Number pad")._name = "Keypad"
-	assert player.exists("RegEx: Calc.*||Window->||Custom->Keypad||Group->One||Button", timeout=0.01).element_info is one
-	assert _names(player.find_all("RegEx: Calc.*||Window->||Custom->Keypad||Group->One||Button")) == ["One"]
+	assert find_one("RegEx: Calc.*||Window", "Keypad").element_info is one
+	assert find_one("RegEx: Calc.*||Window", "Number pad") is None
+
+
+def test_a_search_that_finds_nothing_changes_nothing_for_the_next_ones(desktop, monkeypatch):
+	"""
+	Tests the searches in a block after a change of the name of a group.
+
+	The elements that have the same parent as the last one found are still found with the old name: the scripts of the
+	Recorder may need it, because it writes the next clicks in the same block. A search that finds nothing does not change
+	this, nor the search of a correction. And the elements are searched again only if a name changed.
+	"""
+	searches = []
+	search = player._search_elements_once
+
+	def counted_search(*args):
+		searches.append(args)
+		return search(*args)
+
+	def number_of_searches(path):
+		searches.clear()
+		assert player._search_elements(UIPath.get_full_path(path), one_element=True) == []
+		return len(searches)
+
+	monkeypatch.setattr(player, "_search_elements_once", counted_search)
+	monkeypatch.setattr(player, "_print_progress", lambda symbol: None)
+	monkeypatch.setattr(time, "sleep", lambda seconds: None)
+	group = "||Custom->Number pad||Group->"
+	with UIPath("Calculator||Window"):
+		assert player.find(group + "One||Button").element_info.name == "One"
+		assert number_of_searches(group + "Four||Button") == 1
+		desktop.element("Calculator->->Number pad")._name = "Keypad"
+		assert number_of_searches(group + "Four||Button") == 2
+		assert player.find(group + "Two||Button").element_info.name == "Two"
+		with pytest.raises(FailedSearch, match="Suggestion"):
+			player.find(group + "Thre||Button", timeout=0.01)
+		assert player.find(group + "Three||Button").element_info.name == "Three"
 
 
 def test_the_ancestors_of_an_element_that_vanished_are_not_kept(desktop):

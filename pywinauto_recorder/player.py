@@ -29,7 +29,7 @@ from win32con import IDC_WAIT, MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE, MOUSEEVEN
 from .core import type_separator, path_separator, get_entry, get_entry_list, find_elements, find_elements_in, \
 	get_window_candidates, get_sorted_region, get_wrapper_path, is_int, is_absolute_path, set_native_window_handle, \
 	get_native_window_handle, find_window_candidates, SPECIAL_CHARACTERS, get_element_entry, split_backend_prefix, \
-	add_backend_prefix, forget_parent_path
+	add_backend_prefix, get_element_info_path, get_kept_parent, set_kept_parent
 from .backends import backend_of, get_backend, TreeItem
 from .items import displayed_item_path
 from . import repair
@@ -704,11 +704,20 @@ def _search_elements(full_element_path, one_element=False):
 		they are all needed by find_all and by the [] operator.
 	:return: The elements found
 	"""
+	parent, parent_path, top_level_parent, backend = get_kept_parent()
 	elements = _search_elements_once(full_element_path, one_element)
-	if not elements and forget_parent_path():
-		# The path kept for the parent of the last element found has the old title of the window, if this title changed
-		# since: an element of this parent is not found with the new title, until this path is computed again
-		elements = _search_elements_once(full_element_path, one_element)
+	if elements or parent is None or not backend.keeps_parent_path(parent):
+		return elements
+	# The path kept for the parent of the last element found has an old name if, for example, the title of the window
+	# changed since: the elements of this parent are not found with the new title. They are searched again in this case.
+	kept_parent = get_kept_parent()
+	set_kept_parent()
+	try:
+		if get_element_info_path(parent, top_level_parent, backend) not in ("", parent_path):
+			elements = _search_elements_once(full_element_path, one_element)
+	finally:
+		if not elements:
+			set_kept_parent(*kept_parent)  # a search that finds nothing changes nothing for the next ones
 	return elements
 
 
@@ -750,10 +759,13 @@ def _add_suggestion(error, suggestion, *args):
 	"""
 	if PlayerSettings.repair_mode != RepairMode.suggest or not error.not_found:
 		return
+	kept_parent = get_kept_parent()
 	try:
 		text = suggestion(*args)
 	except Exception:
 		return  # the user interface is changing, or it cannot be read: only the search that failed matters
+	finally:
+		set_kept_parent(*kept_parent)  # the script may catch the error: this search changes nothing for the next ones
 	if text:
 		error.args = (str(error) + "\n" + text,)
 

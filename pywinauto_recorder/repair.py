@@ -440,7 +440,7 @@ class _SearchedPath(object):
 	def _find(self, path, **criteria):
 		"""Returns the element_info objects that the Player finds with a path."""
 		self._clock.check()
-		core.forget_parent_path()
+		core.set_kept_parent()
 		return [wrapper.element_info for wrapper in _found_elements(core.find_elements, path, **criteria)]
 
 	def _path(self, texts):
@@ -541,7 +541,7 @@ class _SearchedPath(object):
 			cost_if_alone = None
 		other_types = set(_FRAME_TYPES) - {entry.type for entry in self.entries}
 		candidates = []
-		core.forget_parent_path()
+		core.set_kept_parent()
 		for cost, window, info in close_elements[:_MAX_CANDIDATES]:
 			self._clock.check()
 			path = core.get_element_info_path(info, window.element_info, self._backend)
