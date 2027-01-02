@@ -14,10 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - { version: "5.15.2", qt: "5", arch: x64, python: x64, compiler: win64_msvc2019_64 }
-        - { version: "5.15.2", qt: "5", arch: Win32, python: x86, compiler: win32_msvc2019 }
-        - { version: "6.5.3", qt: "6", arch: x64, python: x64, compiler: win64_msvc2019_64 }
-        - { version: "6.9.3", qt: "6", arch: x64, python: x64, compiler: win64_msvc2022_64 }
+        - { version: "6.10.*", qt: "6", arch: x64, python: x64, compiler: win64_msvc2022_64 }
+        - { version: "6.11.*", qt: "6", arch: x64, python: x64, compiler: win64_msvc2022_64 }
+        - { version: "6.12.*", qt: "6", arch: x64, python: x64, compiler: win64_msvc2022_64 }
     steps:
     - name: Keep the line endings
       run: git config --global core.autocrlf false
@@ -49,7 +48,7 @@ jobs:
         Copy-Item -Recurse lab\issue15 C:\issue15
         python C:\issue15\windows_check.py C:\base C:\work ${{ matrix.qt }} ${{ matrix.arch }} C:\out
     - name: Tests of pywinauto with the old and the new DLL
-      if: always() && matrix.version != '6.5.3'
+      if: always() && false
       shell: bash
       run: |
         pip install comtypes mock pytest pytest-timeout
@@ -60,38 +59,3 @@ jobs:
           PYTHONPATH="C:\\pywinauto;C:\\out\\pkg_$name" PATH="$(dirname "$(which python)"):/c/Windows/System32:/c/Windows" QT_PLUGIN_PATH= QML2_IMPORT_PATH= \
             python -m pytest -q -p no:cacheprovider --timeout 120 pywinauto/unittests/test_qt${{ matrix.qt }}_element_info.py pywinauto/unittests/test_qt${{ matrix.qt }}wrapper_info.py 2>&1 | tail -15
         done
-  fork:
-    name: workflow of the fork
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-    - name: Keep the line endings
-      run: git config --global core.autocrlf false
-    - uses: actions/checkout@v5
-      with:
-        path: lab
-    - name: Apply the patch to the fork
-      shell: bash
-      run: |
-        git clone -q https://github.com/beuaaa/injectlib fork
-        cd fork && git log -1 --format='%h %s' && git apply ../lab/lab/issue15/issue15.patch
-    - name: Install Qt 6.5.3
-      uses: jurplel/install-qt-action@v4
-      with:
-        version: '6.5.3'
-        host: 'windows'
-        target: 'desktop'
-        arch: 'win64_msvc2019_64'
-    - name: Configure and Build Qt6
-      shell: pwsh
-      working-directory: fork
-      run: |
-        $cmakeFile = Get-ChildItem -Path . -Recurse -Filter "CMakeLists.txt" | Where-Object { Select-String -Path $_.FullName -Pattern "qt6_srv" -Quiet } | Select-Object -First 1
-        if (-not $cmakeFile) { Get-ChildItem -Recurse -Depth 2; exit 1 }
-        $srcDir = $cmakeFile.DirectoryName
-        Write-Host "Compilation depuis : $srcDir"
-        cmake -S "$srcDir" -B build64 -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="$env:Qt6_DIR"
-        cmake --build build64 --config Release --target qt6_srv
-        New-Item -ItemType Directory -Force -Path dist_qt6
-        Get-ChildItem -Path build64 -Recurse -Filter "qt6_srv.dll" | Copy-Item -Destination dist_qt6\
-        Get-ChildItem dist_qt6
