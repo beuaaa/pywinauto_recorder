@@ -592,11 +592,20 @@ def test_connections_with_the_qt_server(qt_application):
 		assert waiting.poll() is None
 	assert waiting.communicate()[0].split()[-1] == str(pid)
 
+	from injectlib.channel import InjectedBrokenPipeError
 	from pywinauto.qt.qt6_element_info import Qt6ElementInfo
-	assert [window.name for window in Qt6ElementInfo().children(process=pid)] == ["Qt test application"]
+
+	def windows_given_by_pywinauto():
+		for _ in range(100):
+			try:
+				return [window.name for window in Qt6ElementInfo().children(process=pid)]
+			except InjectedBrokenPipeError:
+				time.sleep(0.05)  # injectlib does not wait for the server, which is closing the last connection
+
+	assert windows_given_by_pywinauto() == ["Qt test application"]
 	with qt_server.connection(pid) as server:
 		assert server.request("Ping")["pid"] == pid
-	assert [window.name for window in Qt6ElementInfo().children(process=pid)] == ["Qt test application"]
+	assert windows_given_by_pywinauto() == ["Qt test application"]
 	qt_server._release_pipe_of_pywinauto(pid)
 	assert connect_from_another_process(5).communicate()[0].split()[-1] == str(pid)
 
