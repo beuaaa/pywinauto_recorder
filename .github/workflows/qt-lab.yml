@@ -1,101 +1,68 @@
-# One copy of the C++ sources for the Qt5 and Qt6 servers of injectlib: comparison of the DLLs before and after
+# Test of the workflow build_qt.yml for injectlib: the same steps on several versions of the sources (branch to delete)
 name: Qt lab
 on:
   push:
     branches: [ claude/qt-tree-lab ]
+
 permissions:
   contents: read
+
+env:
+  BUILD_TYPE: Release
+
 jobs:
-  servers:
-    name: ${{ matrix.version }} ${{ matrix.arch }}
+  build:
+    name: ${{matrix.sources.name}}, ${{matrix.build.backend}} ${{matrix.build.arch}} (Qt ${{matrix.build.qt}})
     runs-on: windows-2022
-    timeout-minutes: 60
+
     strategy:
+      # Show all the versions that fail, not only the first one
       fail-fast: false
       matrix:
-        include:
-        - { version: "5.15.2", qt: "5", arch: x64, python: x64, compiler: win64_msvc2019_64 }
-        - { version: "5.15.2", qt: "5", arch: Win32, python: x86, compiler: win32_msvc2019 }
-        - { version: "6.5.3", qt: "6", arch: x64, python: x64, compiler: win64_msvc2019_64 }
-        - { version: "6.9.3", qt: "6", arch: x64, python: x64, compiler: win64_msvc2022_64 }
-        - { version: "6.10.3", qt: "6", arch: x64, python: x64, compiler: win64_msvc2022_64 }
+        sources:
+        - {name: master, repository: pywinauto/injectlib, ref: 8d0e6418116fbcfb7dee05aa9616d34dac75f78e, error: none}
+        - {name: one copy, repository: beuaaa/injectlib, ref: shared-qt-sources, error: none}
+        - {name: written for Qt6 only, repository: beuaaa/injectlib, ref: shared-qt-sources, error: qt6_only}
+        - {name: written for Qt5 only, repository: beuaaa/injectlib, ref: shared-qt-sources, error: qt5_only}
+        build:
+        - {backend: qt5, arch: x64, qt: 5.15.2, qt_arch: win64_msvc2019_64, platform: x64}
+        - {backend: qt5, arch: x86, qt: 5.15.2, qt_arch: win32_msvc2019, platform: Win32}
+        - {backend: qt6, arch: x64, qt: 6.9.3, qt_arch: win64_msvc2022_64, platform: x64}
+
     steps:
-    - name: Keep the line endings
-      run: git config --global core.autocrlf false
-    - uses: actions/checkout@v5
-    - uses: actions/setup-python@v6
+    - uses: actions/checkout@v7
       with:
-        python-version: "3.12"
-        architecture: ${{ matrix.python }}
+        repository: ${{matrix.sources.repository}}
+        ref: ${{matrix.sources.ref}}
+
+    - name: Add an error
+      if: matrix.sources.error != 'none'
+      shell: bash
+      run: |
+        file=backends/qt/src/winmsg_listener/qt_utils.cpp
+        if [ ${{matrix.sources.error}} = qt6_only ]; then
+          sed -i 's/switch (value.userType())/switch (value.metaType().id())/' $file
+        else
+          sed -i 's/QDateTime::fromString(text, Qt::ISODate)/QDateTime::fromString(text, Qt::SystemLocaleDate)/' $file
+        fi
+        git diff --stat
+
     - name: Install Qt
       uses: jurplel/install-qt-action@v4
       with:
-        version: ${{ matrix.version }}
-        host: windows
-        target: desktop
-        arch: ${{ matrix.compiler }}
-        setup-python: false
-    - name: Get the old and the new sources
-      shell: bash
-      run: |
-        pip install pywin32 psutil
-        git clone -q https://github.com/pywinauto/injectlib /c/base
-        git -C /c/base checkout -q 8d0e641
-        git clone -q -b shared-qt-sources https://github.com/beuaaa/injectlib /c/work
-        git -C /c/base log -1 --format='before: %h %s'
-        git -C /c/work log -1 --format='after:  %h %s'
-    - name: Build and compare
-      shell: pwsh
-      run: |
-        $env:CMAKE_PREFIX_PATH = $env:QT_ROOT_DIR
-        Copy-Item -Recurse lab\issue15 C:\issue15
-        python C:\issue15\windows_check.py C:\base C:\work ${{ matrix.qt }} ${{ matrix.arch }} C:\out
-    # The Qt6 applications of pywinauto come with an older Qt than 6.10: they cannot load a server built with 6.10
-    - name: Tests of pywinauto with the old and the new DLL
-      if: always() && matrix.version != '6.10.3'
-      shell: bash
-      run: |
-        pip install comtypes mock pytest pytest-timeout
-        git clone -q --depth 1 https://github.com/pywinauto/pywinauto /c/pywinauto
-        cd /c/pywinauto && git log -1 --format='%h %s'
-        for name in base work; do
-          echo "== $name"
-          PYTHONPATH="C:\\pywinauto;C:\\out\\pkg_$name" PATH="$(dirname "$(which python)"):/c/Windows/System32:/c/Windows" QT_PLUGIN_PATH= QML2_IMPORT_PATH= \
-            python -m pytest -q -p no:cacheprovider --timeout 120 pywinauto/unittests/test_qt${{ matrix.qt }}_element_info.py pywinauto/unittests/test_qt${{ matrix.qt }}wrapper_info.py 2>&1 | tail -15
-        done
-  fork:
-    name: workflow of the fork
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-    - name: Keep the line endings
-      run: git config --global core.autocrlf false
-    - uses: actions/checkout@v5
+        version: ${{matrix.build.qt}}
+        arch: ${{matrix.build.qt_arch}}
+        archives: qtbase qtdeclarative
+
+    - name: Configure CMake
+      run: cmake -G "Visual Studio 17 2022" -A ${{matrix.build.platform}} -S backends/${{matrix.build.backend}} -B build -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+
+    - name: Build
+      run: cmake --build build --config ${{env.BUILD_TYPE}}
+
+    - name: Collecting artifacts
+      uses: actions/upload-artifact@v7
       with:
-        path: lab
-    - name: Apply the patch to the fork
-      shell: bash
-      run: |
-        git clone -q https://github.com/beuaaa/injectlib fork
-        cd fork && git log -1 --format='%h %s'
-        git -c user.name=lab -c user.email=lab@localhost merge -q -m merge origin/shared-qt-sources && git log -1 --format='%h %s'
-    - name: Install Qt 6.5.3
-      uses: jurplel/install-qt-action@v4
-      with:
-        version: '6.5.3'
-        host: 'windows'
-        target: 'desktop'
-        arch: 'win64_msvc2019_64'
-    - name: Configure and Build Qt6
-      shell: pwsh
-      working-directory: fork
-      run: |
-        $cmakeFile = Get-ChildItem -Path . -Recurse -Filter "CMakeLists.txt" | Where-Object { Select-String -Path $_.FullName -Pattern "qt6_srv" -Quiet } | Select-Object -First 1
-        if (-not $cmakeFile) { Get-ChildItem -Recurse -Depth 2; exit 1 }
-        $srcDir = $cmakeFile.DirectoryName
-        Write-Host "Compilation depuis : $srcDir"
-        cmake -S "$srcDir" -B build64 -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="$env:Qt6_DIR"
-        cmake --build build64 --config Release --target qt6_srv
-        New-Item -ItemType Directory -Force -Path dist_qt6
-        Get-ChildItem -Path build64 -Recurse -Filter "qt6_srv.dll" | Copy-Item -Destination dist_qt6\
-        Get-ChildItem dist_qt6
+        name: ${{matrix.sources.name}}_${{matrix.build.backend}}_${{matrix.build.arch}}
+        path: build/src/winmsg_listener/${{env.BUILD_TYPE}}/${{matrix.build.backend}}_srv.dll
+        if-no-files-found: error
