@@ -6,6 +6,7 @@ from enum import Enum
 from typing import Optional, Sequence, Union, NewType
 import time
 import re
+import inspect
 import ntpath
 import pathlib
 import warnings
@@ -1402,13 +1403,14 @@ def click(
 
 
 def wrapped_partial(func, *args, **kwargs):
+	"""Returns a partial function of func, whose docstring gives the values of its arguments before the one of func."""
 	partial_func = partial(func, *args, **kwargs)
 	update_wrapper(partial_func, func)
 	partial_func.__doc__ = "This function is a partial function derived from the :func:`" + func.__name__
-	partial_func.__doc__ += "` general function.\nThe parameters of the function are set with the following values:"
+	partial_func.__doc__ += "` general function.\nThe parameters of the function are set with the following values:\n"
 	for key in kwargs.keys():
-		partial_func.__doc__ += "\n    - " + str(key) + "=" + str(kwargs[key])
-	partial_func.__doc__ += "\n\n" + func.__doc__
+		partial_func.__doc__ += "\n- " + str(key) + "=" + str(kwargs[key])
+	partial_func.__doc__ += "\n\n" + inspect.cleandoc(func.__doc__ or "")
 	return partial_func
 
 
