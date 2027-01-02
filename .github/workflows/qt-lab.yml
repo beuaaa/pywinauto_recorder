@@ -19,6 +19,8 @@ jobs:
         - { version: "6.5.3", qt: "6", arch: x64, python: x64, compiler: win64_msvc2019_64 }
         - { version: "6.9.3", qt: "6", arch: x64, python: x64, compiler: win64_msvc2022_64 }
     steps:
+    - name: Keep the line endings
+      run: git config --global core.autocrlf false
     - uses: actions/checkout@v5
     - uses: actions/setup-python@v6
       with:
@@ -36,7 +38,6 @@ jobs:
       shell: bash
       run: |
         pip install pywin32 psutil
-        git config --global core.autocrlf false
         git clone -q https://github.com/pywinauto/injectlib /c/base
         git -C /c/base checkout -q 8d0e641
         cp -r /c/base /c/work
@@ -64,13 +65,14 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
+    - name: Keep the line endings
+      run: git config --global core.autocrlf false
     - uses: actions/checkout@v5
       with:
         path: lab
     - name: Apply the patch to the fork
       shell: bash
       run: |
-        git config --global core.autocrlf false
         git clone -q https://github.com/beuaaa/injectlib fork
         cd fork && git log -1 --format='%h %s' && git apply ../lab/lab/issue15/issue15.patch
     - name: Install Qt 6.5.3
