@@ -271,7 +271,7 @@ def _get_script(events, relative_coordinate_mode=False):
 			new_common_path = _find_new_common_path_in_next_user_events(events, i)
 			if new_common_path != common_path:
 				common_path = new_common_path
-				uipath_lines, common_window, common_region = _get_uipath_lines(common_path, common_window, common_region)
+				uipath_lines, common_window, common_region = _get_uipath_lines(common_path, common_window)
 				script += uipath_lines
 		if isinstance(e_i, _SCRIPT_EVENT_TYPES):
 			if common_window:
@@ -282,13 +282,15 @@ def _get_script(events, relative_coordinate_mode=False):
 	return script
 
 
-def _get_uipath_lines(common_path, common_window, common_region):
+def _get_uipath_lines(common_path, common_window):
 	"""
 	Returns the "with UIPath(...)" lines written when the common path of the next events changes.
 
-	:param common_path: The new common path
+	The block of the region is inside the one of the window, so it is written again after a change of window. Before, it
+	was not written when the two windows had the same region, like two message boxes: the script could not be replayed.
+
+	:param common_path: The new common path, which is not the one of the previous events
 	:param common_window: The window of the UIPath block of the previous events, or ''
-	:param common_region: The region of the UIPath block of the previous events, or ''
 	:return: The lines, the window and the region of the UIPath blocks of the next events
 	"""
 	lines = ''
@@ -296,12 +298,9 @@ def _get_uipath_lines(common_path, common_window, common_region):
 	if entry_list[0] != common_window:
 		common_window = entry_list[0]
 		lines += '\n' + _ui_path_line(common_window)
-	region = path_separator.join(entry_list[1:])
-	if region != common_region and region:
-		common_region = region
+	common_region = path_separator.join(entry_list[1:])
+	if common_region:
 		lines += '\twith UIPath(u"' + _escape_special_char(common_region) + '"):\n'
-	else:
-		common_region = ''
 	return lines, common_window, common_region
 
 
